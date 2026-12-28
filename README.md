@@ -52,3 +52,17 @@ npm run vitest
 npm test
 npm run test:host
 ```
+
+## Full stack with Docker Compose
+
+Compose builds backend, frontend, and code editor, plus a gateway on
+`http://127.0.0.1:8090` (editor at `/`, chat embedded from `/chat/`,
+API and WebSocket proxied with the token injected server-side).
+
+```bash
+WORKSPACE_DIR=/path/to/workspace docker compose up --build
+```
+
+Frontend and editor build contexts default to their GitHub `devel`
+branches. For local checkouts set `FRONTEND_CONTEXT` and
+`EDITOR_CONTEXT` to local paths. Stop with `docker compose down`.
