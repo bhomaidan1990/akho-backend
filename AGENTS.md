@@ -10,6 +10,10 @@ extension live in their own repos and connect over the API in README.md.
 Default branch is `devel`, protected, PR required. Regenerate contracts with
 `npm run contracts` after protocol changes.
 
+## Plugin packages
+
+Use Agent Plugins 1.1.0 for MCP integrations: root `plugin.json` and `mcp.json`, with standard `skills/<name>/SKILL.md` when included. Backend settings use `com.akho.backend` extensions, legacy `com.akho.desktop` extensions are read for compatibility, credentials stay in the secret store, and schemas are validated locally, never fetched at runtime. The pinned akho-plugins package is consumed in Docker; hooks are not executed by default.
+
 ## Skill gate
 
 - Failure that created this gate, 2026-12-27: a computer-control task acted on an assumed model, machine, app path and proof format. Skills existed but no trigger fired before delegation, worker briefs omitted skill paths, and vague completion criteria accepted a screenshot slideshow as a recording.

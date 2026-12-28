@@ -462,7 +462,6 @@ export interface ContextItemUri {
   value: string;
 }
 
-
 export interface ContextItem {
   content: string;
   modelContent?: string;
@@ -788,7 +787,6 @@ export interface DiffChar extends DiffObject {
   newLineIndex?: number;
 }
 
-
 export interface Thread {
   name: string;
   id: number;
@@ -932,7 +930,6 @@ export interface IDE {
 
   subprocess(command: string, cwd?: string): Promise<[string, string]>;
 
-
   getBranch(dir: string): Promise<string>;
 
   getTags(artifactId: string): Promise<IndexTag[]>;
@@ -956,7 +953,6 @@ export interface IDE {
     message: string,
     ...otherParams: any[]
   ): Promise<any>;
-
 
   /**
    * Execute one validated computer control action (issue #216). Only
@@ -1431,6 +1427,15 @@ export interface MCPTool {
   };
 }
 
+export interface AgentPluginRuntime {
+  root: string;
+  instanceId: string;
+  scope: "workspace" | "user";
+  pluginName: string;
+  serverKey: string;
+  workingDirectory?: string;
+}
+
 type BaseInternalMCPOptions = {
   id: string;
   name: string;
@@ -1440,6 +1445,7 @@ type BaseInternalMCPOptions = {
   timeout?: number;
   requestOptions?: RequestOptions;
   sourceFile?: string;
+  agentPlugin?: AgentPluginRuntime;
 };
 
 export type InternalStdioMcpOptions = BaseInternalMCPOptions & {
