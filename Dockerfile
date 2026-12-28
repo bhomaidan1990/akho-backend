@@ -4,8 +4,9 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 ENV CI=true PUPPETEER_SKIP_DOWNLOAD=true
 WORKDIR /src
-ARG AKHO_PLUGINS_VERSION=v0.1.0
-RUN git clone --quiet --depth 1 --branch $AKHO_PLUGINS_VERSION https://github.com/bhomaidan1990/akho-plugins.git /plugins/akho && python3 /plugins/akho/scripts/validate.py
+ARG AKHO_PLUGINS_VERSION=0.1.1
+ARG AKHO_PLUGINS_SHA=1076b37de24a3ff9bf3cdd9d02aa9347994bbe2f
+RUN git init --quiet /plugins/akho && git -C /plugins/akho remote add origin https://github.com/bhomaidan1990/akho-plugins.git && git -C /plugins/akho fetch --quiet --depth 1 origin $AKHO_PLUGINS_SHA && git -C /plugins/akho checkout --quiet FETCH_HEAD && test "$(git -C /plugins/akho rev-parse HEAD)" = "$AKHO_PLUGINS_SHA" && AKHO_PLUGINS_VERSION=$AKHO_PLUGINS_VERSION python3 -c "import json,os,sys; v=json.load(open('/plugins/akho/plugin.json'))['version']; r=json.load(open('/plugins/akho/registry.json'))['version']; sys.exit(0 if v==r==os.environ['AKHO_PLUGINS_VERSION'] else 1)" && python3 /plugins/akho/scripts/validate.py
 COPY package.json package-lock.json ./
 COPY vendor ./vendor
 RUN npm ci --ignore-scripts
@@ -15,6 +16,8 @@ RUN npm rebuild @vscode/sqlite3 node-pty esbuild \
  && npm prune --omit=dev --ignore-scripts
 
 FROM node:24.24.0-bookworm-slim
+ARG AKHO_PLUGINS_VERSION=0.1.1
+ARG AKHO_PLUGINS_SHA=1076b37de24a3ff9bf3cdd9d02aa9347994bbe2f
 RUN apt-get update \
  && apt-get install -y --no-install-recommends git ca-certificates ffmpeg ripgrep \
  && rm -rf /var/lib/apt/lists/*
@@ -27,7 +30,9 @@ ENV NODE_ENV=production \
     AKHO_WORKSPACE_ROOT=/workspace \
     CONTINUE_GLOBAL_DIR=/data/global \
     CONTINUE_USER_DATA_DIR=/data/global \
-    AKHO_PLUGINS_DIR=/app/plugins/akho
+    AKHO_PLUGINS_DIR=/app/plugins/akho \
+    AKHO_PLUGINS_VERSION=$AKHO_PLUGINS_VERSION \
+    AKHO_PLUGINS_SHA=$AKHO_PLUGINS_SHA
 WORKDIR /app
 COPY --from=build /src/package.json ./
 COPY --from=build /src/node_modules ./node_modules
