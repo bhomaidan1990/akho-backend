@@ -12,30 +12,12 @@ import { test } from "node:test";
 
 import { installBundledSkills } from "../main/bundledSkills.ts";
 
-const shippedSkills = join(import.meta.dirname, "..", "..", "skills");
+const shippedSkills = join(import.meta.dirname, "..", "..", "plugins-fixture", "skills");
 
 test("installs every shipped skill into an empty skills folder", () => {
   const target = join(mkdtempSync(join(tmpdir(), "bundled-skills-")), "skills");
   installBundledSkills(shippedSkills, target);
-  assert.deepEqual(readdirSync(target).sort(), [
-    "chrome-devtools",
-    "code-review",
-    "diagnosing-bugs",
-    "ffmpeg",
-    "grill-me",
-    "handoff",
-    "hit-miss-pick",
-    "lfm3",
-    "multi-step-plan",
-    "penpot",
-    "ponytail",
-    "ponytail-audit",
-    "ponytail-review",
-    "prototype",
-    "random-pick",
-    "research",
-    "tdd",
-  ]);
+  assert.deepEqual(readdirSync(target).sort(), ["demo-skill"]);
   for (const name of readdirSync(shippedSkills)) {
     assert.match(
       readFileSync(join(target, name, "SKILL.md"), "utf8"),
@@ -46,30 +28,12 @@ test("installs every shipped skill into an empty skills folder", () => {
 
 test("never overwrites a skill the user already has", () => {
   const target = mkdtempSync(join(tmpdir(), "bundled-skills-"));
-  mkdirSync(join(target, "lfm3"));
-  writeFileSync(join(target, "lfm3", "SKILL.md"), "user edit");
+  mkdirSync(join(target, "demo-skill"));
+  writeFileSync(join(target, "demo-skill", "SKILL.md"), "user edit");
   installBundledSkills(shippedSkills, target);
   assert.equal(
-    readFileSync(join(target, "lfm3", "SKILL.md"), "utf8"),
+    readFileSync(join(target, "demo-skill", "SKILL.md"), "utf8"),
     "user edit",
   );
-  assert.deepEqual(readdirSync(target).sort(), [
-    "chrome-devtools",
-    "code-review",
-    "diagnosing-bugs",
-    "ffmpeg",
-    "grill-me",
-    "handoff",
-    "hit-miss-pick",
-    "lfm3",
-    "multi-step-plan",
-    "penpot",
-    "ponytail",
-    "ponytail-audit",
-    "ponytail-review",
-    "prototype",
-    "random-pick",
-    "research",
-    "tdd",
-  ]);
+  assert.deepEqual(readdirSync(target).sort(), ["demo-skill"]);
 });
