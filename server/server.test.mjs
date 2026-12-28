@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -79,6 +79,16 @@ test("backend server health, auth, workspace files, websocket streamChat", async
   mkdirSync(workspace, { recursive: true });
   mkdirSync(join(dataDir, "global"), { recursive: true });
   writeFileSync(join(workspace, "a.txt"), "hello\n");
+  writeFileSync(
+    join(workspace, "img.png"),
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]),
+  );
+  writeFileSync(join(workspace, "doc.pdf"), "%PDF-1.4 test");
+  execFileSync("git", ["init", "-q", "-b", "work"], { cwd: workspace });
+  execFileSync("git", ["config", "user.email", "test@example.com"], {
+    cwd: workspace,
+  });
+  execFileSync("git", ["config", "user.name", "Test"], { cwd: workspace });
   writeFileSync(
     join(dataDir, "global", "app-config.yaml"),
     [
@@ -184,6 +194,154 @@ test("backend server health, auth, workspace files, websocket streamChat", async
     });
     assert.equal(put.status, 200);
     assert.equal(readFileSync(join(workspace, "b.txt"), "utf8"), "written\n");
+    const caps = await (
+      await fetch(`${base}/api/capabilities`, { headers: auth })
+    ).json();
+    assert.equal(caps.fileRename, true);
+    assert.equal(caps.shell.rawShell, false);
+    assert.equal(caps.ssh.connect, false);
+    assert.ok(caps.git.deferred.includes("push"));
+    const ssh = await (
+      await fetch(`${base}/api/ssh/status`, { headers: auth })
+    ).json();
+    assert.equal(ssh.capability, false);
+    assert.equal(
+      (
+        await fetch(`${base}/api/ssh/connect`, {
+          method: "POST",
+          headers: auth,
+          body: "{}",
+        })
+      ).status,
+      501,
+    );
+    const binary = await (
+      await fetch(`${base}/api/workspaces/${id}/binary?path=img.png`, {
+        headers: auth,
+      })
+    ).json();
+    assert.equal(binary.contentType, "image/png");
+    assert.equal(Buffer.from(binary.base64, "base64")[0], 0x89);
+    const pdf = await (
+      await fetch(`${base}/api/workspaces/${id}/binary?path=doc.pdf`, {
+        headers: auth,
+      })
+    ).json();
+    assert.equal(pdf.contentType, "application/pdf");
+    assert.equal(
+      (
+        await fetch(`${base}/api/workspaces/${id}/binary?path=a.txt`, {
+          headers: auth,
+        })
+      ).status,
+      415,
+    );
+    const renamed = await fetch(
+      `${base}/api/workspaces/${id}/file?path=b.txt`,
+      {
+        method: "PATCH",
+        headers: auth,
+        body: JSON.stringify({ newPath: "c.txt" }),
+      },
+    );
+    assert.equal(renamed.status, 200);
+    assert.equal(readFileSync(join(workspace, "c.txt"), "utf8"), "written\n");
+    assert.equal(
+      (
+        await fetch(`${base}/api/workspaces/${id}/file?path=c.txt`, {
+          method: "PATCH",
+          headers: auth,
+          body: JSON.stringify({ newPath: "a.txt" }),
+        })
+      ).status,
+      400,
+    );
+    const git = (body) =>
+      fetch(`${base}/api/workspaces/${id}/git`, {
+        method: "POST",
+        headers: auth,
+        body: JSON.stringify(body),
+      });
+    let gitResult = await (await git({ action: "state" })).json();
+    assert.equal(gitResult.ok, true);
+    assert.equal(gitResult.state.isRepo, true);
+    assert.equal(gitResult.state.branch, "work");
+    gitResult = await (await git({ action: "stage", path: "a.txt" })).json();
+    assert.equal(gitResult.ok, true, JSON.stringify(gitResult));
+    gitResult = await (
+      await git({ action: "diff", path: "a.txt", staged: true })
+    ).json();
+    assert.equal(gitResult.ok, true);
+    assert.match(gitResult.diff.modified, /hello/);
+    gitResult = await (
+      await git({ action: "commit", message: "test commit" })
+    ).json();
+    assert.equal(gitResult.ok, true, JSON.stringify(gitResult));
+    assert.equal((await git({ action: "push" })).status, 501);
+    assert.equal(
+      (await git({ action: "discard", path: "a.txt", confirm: true })).status,
+      501,
+    );
+    const shellStart = await fetch(`${base}/api/workspaces/${id}/shell/argv`, {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({
+        executable: "node",
+        args: ["-e", "console.log('shell-ok')"],
+      }),
+    });
+    assert.equal(shellStart.status, 202);
+    const { runId } = await shellStart.json();
+    let shellPoll;
+    for (let i = 0; i < 50; i++) {
+      shellPoll = await (
+        await fetch(`${base}/api/workspaces/${id}/shell/${runId}`, {
+          headers: auth,
+        })
+      ).json();
+      if (shellPoll.done) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    assert.equal(shellPoll.done, true);
+    assert.match(shellPoll.outcome.stdout, /shell-ok/);
+    assert.equal(
+      (
+        await fetch(`${base}/api/workspaces/${id}/shell/raw`, {
+          method: "POST",
+          headers: auth,
+          body: JSON.stringify({ command: "echo hi" }),
+        })
+      ).status,
+      501,
+    );
+    const dangerous = await fetch(`${base}/api/workspaces/${id}/shell/argv`, {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({ executable: "rm", args: ["a.txt"] }),
+    });
+    assert.equal(dangerous.status, 202);
+    const dangerousId = (await dangerous.json()).runId;
+    let dangerousPoll;
+    for (let i = 0; i < 50; i++) {
+      dangerousPoll = await (
+        await fetch(`${base}/api/workspaces/${id}/shell/${dangerousId}`, {
+          headers: auth,
+        })
+      ).json();
+      if (dangerousPoll.done) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    assert.equal(dangerousPoll.ok, false);
+    assert.equal(readFileSync(join(workspace, "a.txt"), "utf8"), "hello\n");
+    assert.equal(
+      (
+        await fetch(`${base}/api/workspaces/${id}/file?path=c.txt`, {
+          method: "DELETE",
+          headers: auth,
+        })
+      ).status,
+      200,
+    );
 
     const messages = [];
     const ws = new WebSocket(`ws://127.0.0.1:${port}/ws?workspace=${id}`, {

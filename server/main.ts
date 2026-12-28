@@ -22,10 +22,15 @@ import { WebSocketServer, type WebSocket } from "ws";
 import { validateEnvelope, IPC_SCHEMA_VERSION } from "../host/ipc/envelope";
 import { workspaceIdForPath } from "../host/ipc/workspaceId";
 import { EngineManager, type EngineMessage } from "../host/main/engineManager";
+import { handleGitRequest, type GitRequest } from "../host/main/gitService";
+import { ShellRunManager, ShellServiceError } from "../host/main/shellService";
 import { createWorkspaceFsPolicy } from "../host/security/workspaceFsPolicy";
 import {
+  deleteAuthorized,
   listAuthorized,
+  readAuthorizedBytes,
   readAuthorizedText,
+  renameAuthorized,
   writeAuthorizedText,
 } from "../host/security/safeFs";
 
@@ -238,6 +243,87 @@ async function readBody(req: IncomingMessage): Promise<string> {
   return Buffer.concat(chunks).toString("utf8");
 }
 
+const BINARY_TYPES: Record<
+  string,
+  { contentType: string; magic: (b: Uint8Array) => boolean }
+> = {
+  png: {
+    contentType: "image/png",
+    magic: (b) => b[0] === 0x89 && b[1] === 0x50,
+  },
+  jpg: {
+    contentType: "image/jpeg",
+    magic: (b) => b[0] === 0xff && b[1] === 0xd8,
+  },
+  jpeg: {
+    contentType: "image/jpeg",
+    magic: (b) => b[0] === 0xff && b[1] === 0xd8,
+  },
+  gif: {
+    contentType: "image/gif",
+    magic: (b) => String.fromCharCode(...b.slice(0, 3)) === "GIF",
+  },
+  webp: {
+    contentType: "image/webp",
+    magic: (b) => String.fromCharCode(...b.slice(0, 4)) === "RIFF",
+  },
+  pdf: {
+    contentType: "application/pdf",
+    magic: (b) => String.fromCharCode(...b.slice(0, 4)) === "%PDF",
+  },
+};
+
+export function capabilities() {
+  return {
+    schemaVersion: IPC_SCHEMA_VERSION,
+    pairing: true,
+    websocketSubprotocol: "akho.v1",
+    fileRename: true,
+    fileDelete: true,
+    fileBinary: Object.keys(BINARY_TYPES),
+    git: {
+      actions: [
+        "state",
+        "diff",
+        "commitDiff",
+        "stage",
+        "unstage",
+        "stageHunk",
+        "unstageHunk",
+        "commit",
+        "switchBranch",
+      ],
+      deferred: [
+        "discard",
+        "deleteUntracked",
+        "discardHunk",
+        "fetch",
+        "pull",
+        "push",
+        "stashPush",
+        "stashApply",
+        "stashPop",
+        "stashDrop",
+      ],
+      reason:
+        "Destructive and network git actions need a native confirmation and credential channel the HTTP API does not have.",
+    },
+    shell: {
+      argv: true,
+      rawShell: false,
+      cancel: true,
+      reason:
+        "Raw shell and destructive argv need per-run native confirmation; the HTTP API has no such channel.",
+    },
+    ssh: {
+      status: false,
+      connect: false,
+      reason:
+        "SSH tunnels stay host-side; the backend container holds no user SSH keys or agent. Use an SSH or Tailscale tunnel that ends on loopback.",
+    },
+  };
+}
+
 export function createBackendServer(options: ServerOptions) {
   const registry = new WorkspaceRegistry(
     options.workspaceRoot,
@@ -250,6 +336,11 @@ export function createBackendServer(options: ServerOptions) {
     attempts: 0,
     used: false,
   };
+  const shellManager = new ShellRunManager();
+  const shellRuns = new Map<
+    string,
+    { workspaceId: string; outcome?: unknown; error?: string }
+  >();
   const managers = new Map<string, EngineManager>();
   const clients = new Map<string, Set<WebSocket>>();
 
@@ -340,6 +431,23 @@ export function createBackendServer(options: ServerOptions) {
       if (!authorized(req, options.token)) {
         return sendJson(res, 401, { error: "unauthorized" });
       }
+      if (url.pathname === "/api/capabilities" && req.method === "GET") {
+        return sendJson(res, 200, capabilities());
+      }
+      if (url.pathname === "/api/ssh/status" && req.method === "GET") {
+        return sendJson(res, 200, {
+          capability: false,
+          state: "disconnected",
+          detail: capabilities().ssh.reason,
+        });
+      }
+      if (url.pathname === "/api/ssh/connect" && req.method === "POST") {
+        return sendJson(res, 501, {
+          ok: false,
+          error: capabilities().ssh.reason,
+          capability: "ssh.connect",
+        });
+      }
       if (url.pathname === "/api/workspaces" && req.method === "GET") {
         return sendJson(res, 200, { workspaces: registry.list() });
       }
@@ -348,8 +456,94 @@ export function createBackendServer(options: ServerOptions) {
         const entry = registry.add(String(body.path ?? ""));
         return sendJson(res, 201, { workspace: entry });
       }
+      const actionMatch = url.pathname.match(
+        /^\/api\/workspaces\/([^/]+)\/(git|shell\/argv|shell\/raw|shell\/cancel|shell\/([^/]+))$/,
+      );
+      if (actionMatch) {
+        const entry = registry.get(decodeURIComponent(actionMatch[1]));
+        if (!entry) return sendJson(res, 404, { error: "unknown workspace" });
+        const action = actionMatch[2];
+        if (action === "git" && req.method === "POST") {
+          const body = JSON.parse(await readBody(req)) as GitRequest;
+          const allowed = new Set(capabilities().git.actions);
+          if (!allowed.has(body?.action)) {
+            return sendJson(res, 501, {
+              ok: false,
+              error: capabilities().git.reason,
+              capability: `git.${String(body?.action ?? "unknown")}`,
+            });
+          }
+          return sendJson(res, 200, await handleGitRequest(entry.path, body));
+        }
+        if (action === "shell/raw" && req.method === "POST") {
+          return sendJson(res, 501, {
+            ok: false,
+            error: capabilities().shell.reason,
+            capability: "shell.raw",
+          });
+        }
+        if (action === "shell/argv" && req.method === "POST") {
+          const body = JSON.parse(await readBody(req));
+          try {
+            const handle = shellManager.startArgv(entry.path, body);
+            const record: {
+              workspaceId: string;
+              outcome?: unknown;
+              error?: string;
+            } = { workspaceId: entry.id };
+            shellRuns.set(handle.runId, record);
+            void handle.done.then(
+              (outcome) => {
+                record.outcome = outcome;
+              },
+              (error) => {
+                record.error = String(error?.message ?? error);
+              },
+            );
+            return sendJson(res, 202, { runId: handle.runId, kind: "argv" });
+          } catch (error) {
+            const status =
+              error instanceof ShellServiceError &&
+              error.code === "RAW_SHELL_NOT_GRANTED"
+                ? 403
+                : 400;
+            return sendJson(res, status, {
+              ok: false,
+              error: String((error as Error)?.message ?? error),
+            });
+          }
+        }
+        if (action === "shell/cancel" && req.method === "POST") {
+          const body = JSON.parse(await readBody(req));
+          return sendJson(res, 200, {
+            cancelled: shellManager.cancel(String(body?.runId ?? "")),
+          });
+        }
+        if (action.startsWith("shell/") && req.method === "GET") {
+          const record = shellRuns.get(
+            decodeURIComponent(actionMatch[3] ?? ""),
+          );
+          if (!record || record.workspaceId !== entry.id) {
+            return sendJson(res, 404, { error: "unknown shell run" });
+          }
+          if (record.error)
+            return sendJson(res, 200, {
+              done: true,
+              ok: false,
+              error: record.error,
+            });
+          if (record.outcome)
+            return sendJson(res, 200, {
+              done: true,
+              ok: true,
+              outcome: record.outcome,
+            });
+          return sendJson(res, 200, { done: false });
+        }
+        return sendJson(res, 405, { error: "method not allowed" });
+      }
       const fileMatch = url.pathname.match(
-        /^\/api\/workspaces\/([^/]+)\/(file|files)$/,
+        /^\/api\/workspaces\/([^/]+)\/(file|files|binary)$/,
       );
       if (fileMatch) {
         const entry = registry.get(decodeURIComponent(fileMatch[1]));
@@ -364,9 +558,46 @@ export function createBackendServer(options: ServerOptions) {
               .map((e) => ({ name: e.name, isDir: e.isDirectory() })),
           });
         }
-        if (req.method === "GET") {
+        if (fileMatch[2] === "file" && req.method === "GET") {
           const content = await readAuthorizedText(policy, relPath);
           return sendJson(res, 200, { path: relPath, content });
+        }
+        if (fileMatch[2] === "binary" && req.method === "GET") {
+          const ext = relPath.split(".").pop()?.toLowerCase() ?? "";
+          const type = BINARY_TYPES[ext];
+          if (!type) {
+            return sendJson(res, 415, {
+              error: "binary endpoint serves image and PDF files only",
+            });
+          }
+          const bytes = await readAuthorizedBytes(
+            policy,
+            relPath,
+            16 * 1024 * 1024,
+          );
+          if (!type.magic(bytes)) {
+            return sendJson(res, 415, {
+              error: "file content does not match its extension",
+            });
+          }
+          return sendJson(res, 200, {
+            path: relPath,
+            contentType: type.contentType,
+            size: bytes.length,
+            base64: Buffer.from(bytes).toString("base64"),
+          });
+        }
+        if (fileMatch[2] === "file" && req.method === "PATCH") {
+          const body = JSON.parse(await readBody(req));
+          const newPath = String(body.newPath ?? "");
+          if (!newPath)
+            return sendJson(res, 400, { error: "newPath is required" });
+          await renameAuthorized(policy, relPath, newPath);
+          return sendJson(res, 200, { path: relPath, newPath, renamed: true });
+        }
+        if (fileMatch[2] === "file" && req.method === "DELETE") {
+          await deleteAuthorized(policy, relPath);
+          return sendJson(res, 200, { path: relPath, deleted: true });
         }
         if (req.method === "PUT") {
           const body = JSON.parse(await readBody(req));
