@@ -3,7 +3,7 @@ import type { TabAutocompleteOptions } from "../..";
 export type {
   RecentlyEditedRange,
   AutocompleteInput,
-} from "@continuedev/shared/contracts/autocomplete";
+} from "../../internal/contracts/autocomplete";
 
 export interface AutocompleteOutcome extends TabAutocompleteOptions {
   accepted?: boolean;

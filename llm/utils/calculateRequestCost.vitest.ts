@@ -5,7 +5,7 @@ import type { Usage } from "../..";
 import {
   calculateRequestCost,
   CostBreakdown,
-} from "@continuedev/shared/llm/utils/calculateRequestCost";
+} from "../../internal/llm/utils/calculateRequestCost";
 
 interface TestCase {
   provider: string;

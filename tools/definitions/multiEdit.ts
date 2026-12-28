@@ -1,13 +1,13 @@
-import { multiEditTool as metadata } from "@continuedev/shared/tools/definitions/multiEdit";
+import { multiEditTool as metadata } from "../../internal/tools/definitions/multiEdit";
 import type { Tool } from "../..";
-import { validateMultiEdit } from "@continuedev/shared/edit/searchAndReplace/multiEditValidation";
-import { executeMultiFindAndReplace } from "@continuedev/shared/edit/searchAndReplace/performReplace";
-import { validateSearchAndReplaceFilepath } from "@continuedev/shared/edit/searchAndReplace/validateArgs";
+import { validateMultiEdit } from "../../internal/edit/searchAndReplace/multiEditValidation";
+import { executeMultiFindAndReplace } from "../../internal/edit/searchAndReplace/performReplace";
+import { validateSearchAndReplaceFilepath } from "../../internal/edit/searchAndReplace/validateArgs";
 
 export type {
   EditOperation,
   MultiEditArgs,
-} from "@continuedev/shared/tools/definitions/multiEdit";
+} from "../../internal/tools/definitions/multiEdit";
 
 export const multiEditTool: Tool = {
   ...metadata,

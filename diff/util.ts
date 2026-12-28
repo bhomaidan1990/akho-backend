@@ -1,7 +1,7 @@
 import { distance } from "fastest-levenshtein";
 
 import { ChatMessage } from "../index.js";
-import { renderChatMessage } from "@continuedev/shared/util/messageContent";
+import { renderChatMessage } from "../internal/util/messageContent";
 
 export type LineStream = AsyncGenerator<string>;
 

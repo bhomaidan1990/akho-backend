@@ -7,3 +7,5 @@ test/.continue-test
 coverage
 # Sentry Config File
 .sentryclirc
+out
+.akho-data

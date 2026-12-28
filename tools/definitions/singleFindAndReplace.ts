@@ -1,10 +1,10 @@
-import { singleFindAndReplaceTool as metadata } from "@continuedev/shared/tools/definitions/singleFindAndReplace";
+import { singleFindAndReplaceTool as metadata } from "../../internal/tools/definitions/singleFindAndReplace";
 import type { Tool } from "../..";
-import { validateSingleEdit } from "@continuedev/shared/edit/searchAndReplace/findAndReplaceUtils";
-import { executeFindAndReplace } from "@continuedev/shared/edit/searchAndReplace/performReplace";
-import { validateSearchAndReplaceFilepath } from "@continuedev/shared/edit/searchAndReplace/validateArgs";
+import { validateSingleEdit } from "../../internal/edit/searchAndReplace/findAndReplaceUtils";
+import { executeFindAndReplace } from "../../internal/edit/searchAndReplace/performReplace";
+import { validateSearchAndReplaceFilepath } from "../../internal/edit/searchAndReplace/validateArgs";
 
-export type { SingleFindAndReplaceArgs } from "@continuedev/shared/tools/definitions/singleFindAndReplace";
+export type { SingleFindAndReplaceArgs } from "../../internal/tools/definitions/singleFindAndReplace";
 
 export const singleFindAndReplaceTool: Tool = {
   ...metadata,

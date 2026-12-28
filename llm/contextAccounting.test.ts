@@ -1,5 +1,5 @@
-import { lsTool } from "@continuedev/shared/tools/definitions/ls";
-import { readFileTool } from "@continuedev/shared/tools/definitions/readFile";
+import { lsTool } from "../internal/tools/definitions/ls";
+import { readFileTool } from "../internal/tools/definitions/readFile";
 import { ChatMessage, Tool } from "../index.js";
 import {
   CONTEXT_TOKEN_CATEGORIES,

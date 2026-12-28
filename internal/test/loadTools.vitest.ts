@@ -6,9 +6,8 @@ import {
   loadToolsTool,
   toolsForRequest,
 } from "../tools/definitions/loadTools";
-import { rememberFactTool } from "../tools/definitions/memory";
+import { recallMemoryTool, rememberFactTool } from "../tools/definitions/memory";
 import { readFileTool } from "../tools/definitions/readFile";
-import { takeScreenshotTool } from "../tools/definitions/takeScreenshot";
 
 const names = (tools: Tool[]) => tools.map((tool) => tool.function.name);
 
@@ -41,7 +40,7 @@ describe("toolsForRequest", () => {
   const active = [
     readFileTool,
     rememberFactTool,
-    takeScreenshotTool,
+    recallMemoryTool,
     loadToolsTool,
   ];
 
@@ -55,7 +54,7 @@ describe("toolsForRequest", () => {
     expect(description).toContain(
       "- remember_fact: Store a durable fact in this workspace only.",
     );
-    expect(description).toContain("- take_screenshot: ");
+    expect(description).toContain("- recall_memory: ");
     expect(description).not.toContain("read_file");
     expect(loadToolsTool.function.description).not.toContain("Available");
   });
@@ -79,12 +78,12 @@ describe("toolsForRequest", () => {
     ]);
 
     const multiple = toolsForRequest(active, [
-      loadCall("remember_fact, take_screenshot"),
+      loadCall("remember_fact, recall_memory"),
     ]);
     expect(names(multiple)).toEqual([
       BuiltInToolNames.ReadFile,
       BuiltInToolNames.RememberFact,
-      BuiltInToolNames.TakeScreenshot,
+      BuiltInToolNames.RecallMemory,
     ]);
   });
 
@@ -100,12 +99,12 @@ describe("toolsForRequest", () => {
   it("drops load_tools when everything is loaded", () => {
     const sent = toolsForRequest(active, [
       loadCall(["remember_fact"]),
-      loadCall(["take_screenshot"]),
+      loadCall(["recall_memory"]),
     ]);
     expect(names(sent)).toEqual([
       BuiltInToolNames.ReadFile,
       BuiltInToolNames.RememberFact,
-      BuiltInToolNames.TakeScreenshot,
+      BuiltInToolNames.RecallMemory,
     ]);
   });
 

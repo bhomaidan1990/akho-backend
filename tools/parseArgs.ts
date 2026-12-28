@@ -1,5 +1,5 @@
 import { ToolCallDelta } from "..";
-import { coerceMcpArgsToSchema } from "@continuedev/shared/tools/mcpArgumentValidation";
+import { coerceMcpArgsToSchema } from "../internal/tools/mcpArgumentValidation";
 
 /** Shared with frontend pre-approval validation (issue 438). */
 export const coerceArgsToSchema = coerceMcpArgsToSchema as (

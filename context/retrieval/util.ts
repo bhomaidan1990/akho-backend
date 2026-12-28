@@ -1,5 +1,5 @@
 import { Chunk } from "../../index";
-import { deduplicateArray } from "@continuedev/shared/util";
+import { deduplicateArray } from "../../internal/util/index";
 
 export function deduplicateChunks(chunks: Chunk[]): Chunk[] {
   return deduplicateArray(chunks, (a, b) => {

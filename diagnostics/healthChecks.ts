@@ -11,8 +11,8 @@ import * as path from "node:path";
 import type {
   HealthCheckResult,
   HealthStatus,
-} from "@continuedev/shared/contracts/diagnostics";
-import { redactSecrets } from "@continuedev/shared/util/errorReport";
+} from "../internal/contracts/diagnostics";
+import { redactSecrets } from "../internal/util/errorReport";
 
 export interface HealthDeps {
   /** Resolves when config parses, rejects or returns errors otherwise. */

@@ -13,7 +13,7 @@ import { localPathToUri } from "../util/pathToUri";
 import {
   getUriPathBasename,
   joinPathsToUri,
-} from "@continuedev/shared/util/uri";
+} from "../internal/util/uri";
 import { SYSTEM_PROMPT_DOT_FILE } from "./getWorkspaceContinueRuleDotFiles";
 import { SUPPORTED_AGENT_FILES } from "../llm/rules/constants";
 

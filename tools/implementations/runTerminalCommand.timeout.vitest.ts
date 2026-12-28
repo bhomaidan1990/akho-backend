@@ -78,7 +78,6 @@ describe("runTerminalCommand timeout functionality", () => {
       readFile: vi.fn(),
       readRangeInFile: vi.fn(),
       isTelemetryEnabled: vi.fn(),
-      getProblems: vi.fn(),
       subprocess: vi.fn(),
       getWorkspaceConfigs: vi.fn(),
       showToast: vi.fn(),

@@ -123,13 +123,7 @@ export class RootPathContextService {
     endPosition: Point,
     language: LanguageName,
   ): Promise<AutocompleteSnippetDeprecated[]> {
-    const definitions = await this.ide.gotoDefinition({
-      filepath,
-      position: {
-        line: endPosition.row,
-        character: endPosition.column,
-      },
-    });
+    const definitions: import("../../../index").RangeInFile[] = [];
     const newSnippets = await Promise.all(
       definitions
         .filter((definition) => {

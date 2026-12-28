@@ -16,7 +16,7 @@ import { randomUUID } from "node:crypto";
 import {
   encodeNativeMessage,
   NativeMessageDecoder,
-} from "../../nativeHost/protocol.mjs";
+} from "./protocol.mjs";
 
 export interface BrowserBridgeDescriptor {
   installationId: string;

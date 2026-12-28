@@ -10,7 +10,7 @@ import {
   FQSN,
   PackageIdentifier,
 } from "../interfaces/slugs.js";
-import { AssistantUnrolled } from "@continuedev/shared/config/yaml-schema/schemas/index";
+import { AssistantUnrolled } from "../../../internal/config/yaml-schema/schemas/index";
 import {
   fillTemplateVariables,
   getTemplateVariables,

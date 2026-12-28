@@ -31,12 +31,12 @@ import {
   renameAuthorized,
   statAuthorized,
   writeAuthorizedText,
-} from "../src/security/safeFs.ts";
+} from "../security/safeFs.ts";
 import {
   createWorkspaceFsPolicy,
   WorkspaceFsPolicyError,
   type WorkspaceFsPolicy,
-} from "../src/security/workspaceFsPolicy.ts";
+} from "../security/workspaceFsPolicy.ts";
 
 let base: string;
 let ws: string;

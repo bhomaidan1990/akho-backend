@@ -1,4 +1,4 @@
-import { readFileTool as metadata } from "@continuedev/shared/tools/definitions/readFile";
+import { readFileTool as metadata } from "../../internal/tools/definitions/readFile";
 import type { ToolPolicy } from "../terminalSecurity";
 import type { Tool } from "../..";
 import { type ResolvedPath, resolveInputPath } from "../../util/pathResolver";

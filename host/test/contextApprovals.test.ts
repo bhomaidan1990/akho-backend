@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { Message } from "@continuedev/shared/protocol/messenger";
-import type { MessageBoxOptions, MessageBoxReturnValue } from "electron";
+import type { Message } from "../../internal/protocol/messenger/index.ts";
+type MessageBoxOptions = { message: string; detail?: string; buttons?: string[]; defaultId?: number; cancelId?: number; signal?: AbortSignal };
+type MessageBoxReturnValue = { response: number; checkboxChecked?: boolean };
 
-import { IPCMessengerBase } from "../src/engine/IpcMessenger.ts";
+import { IPCMessengerBase } from "../engine/IpcMessenger.ts";
 import {
   createContextApprovals,
   forgetContextApprovals,
-} from "../src/main/contextApprovals.ts";
+} from "../main/contextApprovals.ts";
 
 const growth = {
   apiBase: "http://localhost:11434/",
@@ -195,7 +196,7 @@ test("managed SSH uses the remote destination across local port changes without 
       host: "gpu01",
       user: "private-user",
       sshPort: 22,
-      remotePort: 11434,
+      remotePort: 11434, autoConnect: false,
     },
     sshStatus: { state: "connected" as const, port: 2020, detail: "" },
   };
@@ -283,11 +284,11 @@ test("engine forwards chat approval only while interactive, and abort rejects la
   });
   ipc.receive({ messageId: "chat", messageType: "llm/compileChat" });
   const [sent] = frames;
-  assert.equal(sent.messageType, "desktop/requestContextGrowth");
+  assert.equal(sent.messageType, "host/requestContextGrowth");
   assert.equal(sent.data.chatId, "chat");
   assert.deepEqual(sent.data.request, growth);
   controller.abort();
-  assert.equal(frames[1].messageType, "desktop/cancelContextGrowth");
+  assert.equal(frames[1].messageType, "host/cancelContextGrowth");
   assert.equal(frames[1].messageId, sent.messageId);
   ipc.receive({ ...sent, data: true });
   assert.equal(await result.promise, false);

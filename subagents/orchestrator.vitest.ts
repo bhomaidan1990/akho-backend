@@ -3,7 +3,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
-import type { CapacitySnapshot } from "@continuedev/shared/subagents/capacityTelemetry";
+import type { CapacitySnapshot } from "../internal/subagents/capacityTelemetry";
 
 import { WorkerJournal } from "./journal";
 import {
@@ -16,7 +16,7 @@ import {
   SubagentOrchestrator,
   WorkerToolExecutor,
 } from "./orchestrator";
-import { resolveModelOrigin } from "@continuedev/shared/llm/modelOrigin";
+import { resolveModelOrigin } from "../internal/llm/modelOrigin";
 
 type Turn =
   | { text: string }

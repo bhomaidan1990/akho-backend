@@ -1,6 +1,6 @@
 import type { ContextItem } from "..";
-import { BuiltInToolNames } from "@continuedev/shared/tools/builtIn";
-import { redactSecrets } from "@continuedev/shared/util/errorReport";
+import { BuiltInToolNames } from "../internal/tools/builtIn";
+import { redactSecrets } from "../internal/util/errorReport";
 
 import { compressCode } from "./codeCompressor";
 import { compressCommandOutput } from "./commands";

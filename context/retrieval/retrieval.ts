@@ -1,5 +1,5 @@
 import { ContextItem, ContinueConfig, FetchFunction, IDE, ILLM } from "../../";
-import { getUriDescription } from "@continuedev/shared/util/uri";
+import { getUriDescription } from "../../internal/util/uri";
 import { pruneStringFromBottom } from "../../llm/countTokens";
 import { formatGrepSearchResults } from "../../util/grepSearch";
 import { RETRIEVAL_PARAMS } from "../../util/parameters";

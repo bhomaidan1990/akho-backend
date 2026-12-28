@@ -2,9 +2,8 @@ import { ToolImpl } from ".";
 import {
   LOAD_ON_REQUEST_TOOLS,
   normalizeLoadToolNames,
-} from "@continuedev/shared/tools/definitions/loadTools";
-import { BuiltInToolNames } from "@continuedev/shared/tools/builtIn";
-import { canSeeImages, visionLimitationResult } from "./readImage";
+} from "../../internal/tools/definitions/loadTools";
+import { BuiltInToolNames } from "../../internal/tools/builtIn";
 
 export const loadToolsImpl: ToolImpl = async (args, extras) => {
   const names = normalizeLoadToolNames(args?.names);
@@ -37,32 +36,6 @@ export const loadToolsImpl: ToolImpl = async (args, extras) => {
     throw new Error(
       `Cannot load ${unknown.join(", ")}.${hint} Tools that load on request: ${[...LOAD_ON_REQUEST_TOOLS].join(", ")}.`,
     );
-  }
-  const wantsScreenshot = names.includes(BuiltInToolNames.TakeScreenshot);
-  const config = (extras as { config?: unknown } | undefined)?.config;
-  if (
-    wantsScreenshot &&
-    config &&
-    !canSeeImages(config as Parameters<typeof canSeeImages>[0])
-  ) {
-    const others = [...loadable, ...alreadyDirect].filter(
-      (name) => name !== BuiltInToolNames.TakeScreenshot,
-    );
-    const limitation = visionLimitationResult(
-      config as Parameters<typeof visionLimitationResult>[0],
-      "take_screenshot was not loaded and no screenshot was captured.",
-    );
-    if (!others.length) {
-      return limitation;
-    }
-    return [
-      {
-        name: "Loaded tools",
-        description: others.join(", "),
-        content: `Loaded ${others.join(", ")}. Call them directly now.`,
-      },
-      ...limitation,
-    ];
   }
   const parts: string[] = [];
   if (loadable.length) {

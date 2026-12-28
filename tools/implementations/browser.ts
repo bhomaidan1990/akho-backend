@@ -7,8 +7,8 @@ import {
   untrustedBrowserText,
   type BrowserOperation,
   type BrowserResult,
-} from "@continuedev/shared/contracts/browser";
-import { BuiltInToolNames } from "@continuedev/shared/tools/builtIn";
+} from "../../internal/contracts/browser";
+import { BuiltInToolNames } from "../../internal/tools/builtIn";
 
 const OPERATION_BY_TOOL: Record<
   string,

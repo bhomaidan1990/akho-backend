@@ -1,4 +1,4 @@
-import { lsTool as metadata } from "@continuedev/shared/tools/definitions/ls";
+import { lsTool as metadata } from "../../internal/tools/definitions/ls";
 import type { Tool } from "../..";
 import type { ToolPolicy } from "../terminalSecurity";
 import { type ResolvedPath, resolveInputPath } from "../../util/pathResolver";

@@ -13,7 +13,7 @@ import { test } from "node:test";
 import {
   readSettingsFile,
   writeSettingsFile,
-} from "../src/main/settingsFile.ts";
+} from "../main/settingsFile.ts";
 
 const defaults = {
   ollamaUrl: "http://localhost:11434",

@@ -7,7 +7,7 @@ import type {
   ILLM,
   Tool,
   ToolCallDelta,
-} from "@continuedev/shared";
+} from "../internal/index";
 import {
   capTotalResults,
   clampMaxWorkers,
@@ -21,10 +21,10 @@ import {
   WorkerRunSnapshot,
   WorkerSnapshot,
   WorkerStatus,
-} from "@continuedev/shared/subagents/workerResult";
-import type { CapacitySnapshot } from "@continuedev/shared/subagents/capacityTelemetry";
-import { resolveModelOrigin } from "@continuedev/shared/llm/modelOrigin";
-import { redactSecrets } from "@continuedev/shared/util/errorReport";
+} from "../internal/subagents/workerResult";
+import type { CapacitySnapshot } from "../internal/subagents/capacityTelemetry";
+import { resolveModelOrigin } from "../internal/llm/modelOrigin";
+import { redactSecrets } from "../internal/util/errorReport";
 
 import { getContinueGlobalPath } from "../util/paths";
 import { makeCheckpoint, WorkerJournal } from "./journal";

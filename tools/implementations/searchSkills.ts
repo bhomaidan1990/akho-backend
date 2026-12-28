@@ -1,5 +1,5 @@
 import type { Skill } from "../..";
-import { capSkillDescription } from "@continuedev/shared/tools/definitions/readSkill";
+import { capSkillDescription } from "../../internal/tools/definitions/readSkill";
 import { loadMarkdownSkills } from "../../config/markdown/loadMarkdownSkills";
 import { getStringArg } from "../parseArgs";
 import { ToolImpl } from ".";

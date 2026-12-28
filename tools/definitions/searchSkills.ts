@@ -1,1 +1,1 @@
-export { searchSkillsTool } from "@continuedev/shared/tools/definitions/searchSkills";
+export { searchSkillsTool } from "../../internal/tools/definitions/searchSkills";

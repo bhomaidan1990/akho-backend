@@ -1,4 +1,4 @@
-import type { FailureEvent } from "@continuedev/shared/contracts/diagnostics";
+import type { FailureEvent } from "../internal/contracts/diagnostics";
 import { describe, expect, it } from "vitest";
 import { canExplain, classifyNode } from "./dependencyGraph";
 import {

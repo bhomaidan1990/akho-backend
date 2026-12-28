@@ -1,5 +1,5 @@
-import { getFailureLedger } from "../../../../backend/diagnostics/failureLedger.ts";
-import type { ErrorReport } from "@continuedev/shared/util/errorReport";
+import { getFailureLedger } from "../../../diagnostics/failureLedger.ts";
+import type { ErrorReport } from "../../../internal/util/errorReport.ts";
 import { join } from "node:path";
 
 /**

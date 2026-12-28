@@ -6,7 +6,7 @@ import { walkDirs } from "../indexing/walkDir";
 import { pruneLinesFromTop } from "../llm/countTokens";
 
 import { getRepoMapFilePath } from "./paths";
-import { findUriInDirs } from "@continuedev/shared/util/uri";
+import { findUriInDirs } from "../internal/util/uri";
 
 export interface RepoMapOptions {
   includeSignatures?: boolean;

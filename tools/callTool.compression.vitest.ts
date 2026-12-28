@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { BuiltInToolNames } from "@continuedev/shared/tools/builtIn";
-import { callMcpToolTool } from "@continuedev/shared/tools/definitions/callMcpTool";
-import { expandToolOutputTool } from "@continuedev/shared/tools/definitions/expandToolOutput";
-import { modifyAnyConfigWithSharedConfig } from "@continuedev/shared/config/sharedConfig";
+import { BuiltInToolNames } from "../internal/tools/builtIn";
+import { callMcpToolTool } from "../internal/tools/definitions/callMcpTool";
+import { expandToolOutputTool } from "../internal/tools/definitions/expandToolOutput";
+import { modifyAnyConfigWithSharedConfig } from "../internal/config/sharedConfig";
 import { resolveToolOutputCompressionSettings } from "../compression/settings";
 import { MCPManagerSingleton } from "../context/mcp/MCPManagerSingleton";
 import { callTool, encodeMCPToolUri } from "./callTool";

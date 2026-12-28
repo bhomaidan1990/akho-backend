@@ -12,8 +12,8 @@ import {
   PendingRequests,
   stampEnvelope,
   validateEnvelope,
-} from "../src/ipc/envelope.ts";
-import { IPCMessengerBase } from "../src/engine/IpcMessenger.ts";
+} from "../ipc/envelope.ts";
+import { IPCMessengerBase } from "../engine/IpcMessenger.ts";
 
 const good = { messageType: "chat", messageId: "m1", data: { x: 1 } };
 

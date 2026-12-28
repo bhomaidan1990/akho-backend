@@ -1,6 +1,6 @@
 import { SlashCommandWithSource } from "..";
 import { RULES_MARKDOWN_FILENAME } from "../llm/rules/constants";
-import { BuiltInToolNames } from "@continuedev/shared/tools/builtIn";
+import { BuiltInToolNames } from "../internal/tools/builtIn";
 
 const initFilename = "CONTINUE.md";
 

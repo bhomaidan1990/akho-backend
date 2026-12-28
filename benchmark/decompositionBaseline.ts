@@ -1,8 +1,8 @@
 import {
   DecompositionPlan,
   validateDecompositionPlan,
-} from "@continuedev/shared/subagents/decompositionPlan";
-import { WorkerResult } from "@continuedev/shared/subagents/workerResult";
+} from "../internal/subagents/decompositionPlan";
+import { WorkerResult } from "../internal/subagents/workerResult";
 
 import {
   executeSequentialPlan,

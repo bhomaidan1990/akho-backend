@@ -6,7 +6,7 @@ import {
   getWorkspaceContinueIgArray,
 } from "../../indexing/continueignore";
 import { getConfigJsonPath } from "../../util/paths";
-import { findUriInDirs } from "@continuedev/shared/util/uri";
+import { findUriInDirs } from "../../internal/util/uri";
 import { HelperVars } from "../util/HelperVars";
 
 async function isDisabledForFile(

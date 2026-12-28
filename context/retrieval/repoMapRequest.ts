@@ -1,8 +1,8 @@
 import { Chunk, ContinueConfig, IDE, ILLM } from "../..";
 import { getModelByRole } from "../../config/util";
 import generateRepoMap from "../../util/generateRepoMap";
-import { resolveRelativePathInDir } from "@continuedev/shared/util/ideUtils";
-import { renderChatMessage } from "@continuedev/shared/util/messageContent";
+import { resolveRelativePathInDir } from "../../internal/util/ideUtils";
+import { renderChatMessage } from "../../internal/util/messageContent";
 
 /**
  * Repo-map file selection is capability metadata: an explicitly

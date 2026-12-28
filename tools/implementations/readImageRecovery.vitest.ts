@@ -1,7 +1,7 @@
 import ignore from "ignore";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 
-import { readImageTool } from "@continuedev/shared/tools/definitions/readImage";
+import { readImageTool } from "../../internal/tools/definitions/readImage";
 
 import { ToolExtras } from "../..";
 import { resetMissingPathRecordsForTests } from "./missingFileRecovery";
@@ -337,22 +337,16 @@ describe("read_image missing-file recovery (issue #143)", () => {
 });
 
 describe("read_image tool prompt grounding", () => {
-  test("description forbids invented prefixes, keeps screenshot split", () => {
+  test("description forbids invented prefixes", () => {
     const description = readImageTool.function.description ?? "";
     expect(description).toContain("Copy the exact relative filename");
     expect(description).toContain("Never invent a folder or tilde prefix");
     expect(description).toContain("~/photos/photo_0005.jpeg");
-    expect(description).toContain(
-      "take_screenshot only shows the user's desktop, never file contents",
-    );
     expect(
       readImageTool.function.parameters?.properties?.filepath.description,
     ).toContain("only when the user gave that exact path");
     expect(readImageTool.systemMessageDescription?.prefix).toContain(
       "never invent folder or tilde prefixes",
-    );
-    expect(readImageTool.systemMessageDescription?.prefix).toContain(
-      "never take_screenshot for files on disk",
     );
   });
 });

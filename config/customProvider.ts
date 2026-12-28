@@ -17,7 +17,7 @@ import type {
   UpdateCustomProviderModelInput,
   UpdateCustomProviderModelResult,
   RemoveCustomProviderModelResult,
-} from "@continuedev/shared/contracts/customProvider";
+} from "../internal/contracts/customProvider";
 
 /**
  * Custom OpenAI-compatible provider support for the Settings GUI.
@@ -38,7 +38,7 @@ import type {
  * entry awaiting explicit migration).
  */
 
-export type * from "@continuedev/shared/contracts/customProvider";
+export type * from "../internal/contracts/customProvider";
 
 const DEFAULT_TIMEOUT_MS = 10_000;
 

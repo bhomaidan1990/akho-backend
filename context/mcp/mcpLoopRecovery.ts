@@ -15,8 +15,8 @@
  */
 import { createHash } from "crypto";
 
-import { mcpLoopAccountingUnavailableStop } from "@continuedev/shared/contracts/diagnostics";
-import type { McpLoopStop } from "@continuedev/shared/tools/operations";
+import { mcpLoopAccountingUnavailableStop } from "../../internal/contracts/diagnostics";
+import type { McpLoopStop } from "../../internal/tools/operations";
 import {
   MCP_CONSECUTIVE_FAILURE_BUDGET,
   MCP_IDENTICAL_FAILURE_LIMIT,

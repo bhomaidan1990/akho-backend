@@ -4,8 +4,8 @@ import { HelperVars } from "../autocomplete/util/HelperVars";
 export type {
   AutocompleteInput,
   RecentlyEditedRange,
-} from "@continuedev/shared/contracts/autocomplete";
-export type { NextEditOutcome } from "@continuedev/shared/contracts/nextEdit";
+} from "../internal/contracts/autocomplete";
+export type { NextEditOutcome } from "../internal/contracts/nextEdit";
 
 export interface PromptMetadata {
   prompt: UserPrompt;

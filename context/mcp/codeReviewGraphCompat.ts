@@ -13,7 +13,7 @@
  * "code-review-graph"); unrelated MCP servers are untouched.
  */
 
-import { CODE_REVIEW_GRAPH_ALLOWED_TOOLS } from "@continuedev/shared/context/mcp/mcpPresets";
+import { CODE_REVIEW_GRAPH_ALLOWED_TOOLS } from "../../internal/context/mcp/mcpPresets";
 import type { McpPromptResult, McpToolCallResult } from "./mcpAdapter";
 
 /**

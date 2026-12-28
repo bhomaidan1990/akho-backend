@@ -1,0 +1,28 @@
+name: CI
+on:
+  push:
+    branches: [devel]
+  pull_request:
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.24.0
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run contracts && git diff --exit-code contracts
+      - run: npx tsc -p . --noEmit
+      - run: npm run build
+      - run: npm run test:server
+      - name: Docker build and health
+        run: |
+          docker build -t akho-backend:ci .
+          docker run -d --name akho-backend-ci -e AKHO_TOKEN=ci-token -p 127.0.0.1:18080:8080 akho-backend:ci
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:18080/healthz && break; sleep 2; done
+          curl -fsS http://127.0.0.1:18080/healthz
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/api/workspaces)" = "401"
+          curl -fsS -H "Authorization: Bearer ci-token" http://127.0.0.1:18080/api/workspaces
+          docker rm -f akho-backend-ci

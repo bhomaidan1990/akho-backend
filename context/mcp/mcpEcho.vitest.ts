@@ -18,7 +18,7 @@ import {
 import { filterUntrustedWorkspaceServers } from "./workspaceTrust";
 
 /**
- * Acceptance-level checks against the desktop echo fixture:
+ * Acceptance-level checks against the shipped echo fixture:
  * a GUI-added stdio server connects, its tool is callable, disabling
  * removes its tools, and a broken command surfaces error + stderr
  * instead of crashing.
@@ -28,15 +28,12 @@ const echoFixtureSource = path.join(
   here,
   "..",
   "..",
-  "..",
-  "desktop",
   "test",
   "fixtures",
   "mcp-echo.mjs",
 );
 
-// The fixture imports @modelcontextprotocol/sdk and zod. In the desktop
-// app those resolve from desktop/node_modules; here, run a copy next
+// The fixture imports @modelcontextprotocol/sdk and zod. Run a copy next
 // to a symlink to the workspace node_modules so the test is self-contained.
 const fixtureDirs: string[] = [];
 function stagedEchoFixture(): string {
@@ -45,7 +42,7 @@ function stagedEchoFixture(): string {
   const fixture = path.join(dir, "mcp-echo.mjs");
   fs.copyFileSync(echoFixtureSource, fixture);
   fs.symlinkSync(
-    path.join(here, "..", "..", "..", "node_modules"),
+    path.join(here, "..", "..", "node_modules"),
     path.join(dir, "node_modules"),
     "dir",
   );

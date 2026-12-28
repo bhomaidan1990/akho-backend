@@ -3,7 +3,6 @@ import { ContextRetrievalService } from "../../autocomplete/context/ContextRetri
 import { getAllSnippetsWithoutRace } from "../../autocomplete/snippets/getAllSnippets";
 import { AutocompleteCodeSnippet } from "../../autocomplete/snippets/types";
 import { renderPrompt } from "../../autocomplete/templating";
-import { GetLspDefinitionsFunction } from "../../autocomplete/types";
 import { HelperVars } from "../../autocomplete/util/HelperVars";
 import {
   AutocompleteInput,
@@ -23,7 +22,6 @@ import { DEFAULT_AUTOCOMPLETE_OPTS } from "../../util/parameters";
  * @param pos - The position in the file where context is being requested
  * @param ide - The IDE interface for file system operations
  * @param configHandler - The config handler to load user configuration
- * @param getDefinitionsFromLsp - Function to get LSP definitions (can be a no-op function if not needed)
  * @param autocompleteModel - Optional autocomplete model to use (if not provided, uses configured autocomplete model)
  * @param recentlyEditedRanges - Recently edited ranges (defaults to empty array)
  * @param recentlyVisitedRanges - Recently visited ranges (if not provided, will fetch current live data like real autocomplete)
@@ -36,7 +34,6 @@ export const getAutocompleteContext = async (
   pos: Position,
   ide: IDE,
   configHandler: ConfigHandler,
-  getDefinitionsFromLsp: GetLspDefinitionsFunction = async () => [],
   recentlyEditedRanges: RecentlyEditedRange[],
   recentlyVisitedRanges: AutocompleteCodeSnippet[],
   maxPromptTokens: number,
@@ -129,7 +126,6 @@ export const getAutocompleteContext = async (
     getAllSnippetsWithoutRace({
       helper,
       ide: ide,
-      getDefinitionsFromLsp: getDefinitionsFromLsp,
       contextRetrievalService: contextRetrievalService,
     }),
     ide.getWorkspaceDirs(),

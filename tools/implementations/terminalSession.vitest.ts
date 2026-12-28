@@ -5,7 +5,7 @@ import { afterAll, describe, expect, it, vi } from "vitest";
 import { terminalSessionTool } from "../definitions/terminalSession";
 import { terminalSessionImpl, terminalSessionManager } from "./terminalSession";
 import { callTool } from "../callTool";
-import { terminalSessionTool as sharedTerminalSessionTool } from "@continuedev/shared/tools/definitions/terminalSession";
+import { terminalSessionTool as sharedTerminalSessionTool } from "../../internal/tools/definitions/terminalSession";
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "terminal-session-impl-"));
 fs.mkdirSync(path.join(dir, "sub"));

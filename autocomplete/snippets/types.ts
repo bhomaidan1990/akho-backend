@@ -5,4 +5,4 @@ export {
   type AutocompleteDiffSnippet,
   type AutocompleteClipboardSnippet,
   type AutocompleteStaticSnippet,
-} from "@continuedev/shared/contracts/autocomplete";
+} from "../../internal/contracts/autocomplete";

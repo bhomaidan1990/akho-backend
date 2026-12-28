@@ -1,5 +1,5 @@
 import { resolveInputPath } from "../../util/pathResolver";
-import { getUriPathBasename } from "@continuedev/shared/util/uri";
+import { getUriPathBasename } from "../../internal/util/uri";
 
 import { ToolImpl } from ".";
 import { throwIfFileIsSecurityConcern } from "../../indexing/ignore";

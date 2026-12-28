@@ -1,29 +1,29 @@
 import { ContextItem, ContinueConfig, ILLM } from "../..";
 
-import { clampMaxWriters } from "@continuedev/shared/subagents/workerResult";
-import { deriveOrchestrationAvailability } from "@continuedev/shared/subagents/orchestrationAvailability";
-import { phaseBWriteWorkerRunId } from "@continuedev/shared/subagents/writeRunIdentity";
-import { validateDecompositionPlan } from "@continuedev/shared/subagents/decompositionPlan";
+import { clampMaxWriters } from "../../internal/subagents/workerResult";
+import { deriveOrchestrationAvailability } from "../../internal/subagents/orchestrationAvailability";
+import { phaseBWriteWorkerRunId } from "../../internal/subagents/writeRunIdentity";
+import { validateDecompositionPlan } from "../../internal/subagents/decompositionPlan";
 import {
   ApprovalState,
   decideApproval,
-} from "@continuedev/shared/subagents/repairReplan";
+} from "../../internal/subagents/repairReplan";
 import {
   buildWritePlanApprovalRequest,
   writePlanApprovalPrompt,
   writePlanApprovalsSatisfied,
   WritePlanApprovalDecision,
   WritePlanApprovalKind,
-} from "@continuedev/shared/subagents/writePlan";
+} from "../../internal/subagents/writePlan";
 import {
   emptyWorkerResult,
   WorkerRunSnapshot,
   WorkerSnapshot,
-} from "@continuedev/shared/subagents/workerResult";
+} from "../../internal/subagents/workerResult";
 import {
   assessApplyVerification,
   verifyDeterministically,
-} from "@continuedev/shared/subagents/verification";
+} from "../../internal/subagents/verification";
 
 import { capacitySnapshotForModel } from "../../config/capacityTelemetry";
 import { modelOrigin } from "../../config/chatModelRouting";

@@ -7,12 +7,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { IDE, InternalMcpOptions } from "../..";
 import { DurableAuditLog } from "../../audit/durableAuditLog";
-import { applyAuditGate } from "@continuedev/shared/tools/permissions/autonomyPolicy";
+import { applyAuditGate } from "../../internal/tools/permissions/autonomyPolicy";
 import {
   decidePermission,
   makeAuditEntry,
   outcomeForPolicy,
-} from "@continuedev/shared/tools/permissions/permissionModes";
+} from "../../internal/tools/permissions/permissionModes";
 import { loadJsonMcpConfigs } from "./json/loadJsonMcpConfigs";
 import { isMcpServerDisabled } from "./mcpDisabledStore";
 import { mcpServerFingerprint } from "./mcpFingerprint";

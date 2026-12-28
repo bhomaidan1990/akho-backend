@@ -17,12 +17,12 @@ import {
   MCP_LOOP_FAILURE_CODES,
   type FailureEvent,
   type McpLoopFailureCode,
-} from "@continuedev/shared/contracts/diagnostics";
+} from "../internal/contracts/diagnostics";
 import {
   normalizeModelKindClass,
   type ModelKindClass,
-} from "@continuedev/shared/llm/modelKind";
-import { redactSecrets } from "@continuedev/shared/util/errorReport";
+} from "../internal/llm/modelKind";
+import { redactSecrets } from "../internal/util/errorReport";
 
 import {
   MCP_ERROR_CODES,

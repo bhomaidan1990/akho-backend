@@ -1,6 +1,6 @@
-import type { IDE } from "@continuedev/shared";
-import type { SshStatus } from "@continuedev/shared/editor";
-import type { Message } from "@continuedev/shared/protocol/messenger";
+import type { IDE } from "../../internal/index.ts";
+import type { SshStatus } from "../../internal/editor.ts";
+import type { Message } from "../../internal/protocol/messenger/index.ts";
 import { createHash } from "node:crypto";
 
 import { isContextGrowthSource } from "../engine/IpcMessenger.ts";

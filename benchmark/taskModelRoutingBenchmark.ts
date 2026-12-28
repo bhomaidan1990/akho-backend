@@ -3,7 +3,7 @@ import {
   routeModel,
   RoutableModel,
   RoutingRequirements,
-} from "@continuedev/shared/llm/modelRouter";
+} from "../internal/llm/modelRouter";
 
 export const TASK_MODEL_ROUTING_BENCHMARK_VERSION = 1;
 

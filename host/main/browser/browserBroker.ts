@@ -23,7 +23,7 @@ import {
   toBase64,
   verifyTranscript,
   type EncryptedBrowserFrame,
-} from "@continuedev/shared/contracts/browserCrypto";
+} from "../../../internal/contracts/browserCrypto.ts";
 import {
   browserConsoleSchema,
   browserEvaluationSchema,
@@ -33,8 +33,8 @@ import {
   type BrowserOperation,
   type BrowserRequest,
   type BrowserResult,
-} from "@continuedev/shared/contracts/browser";
-import type { BrowserAuditAppendInput } from "@continuedev/shared/contracts/audit";
+} from "../../../internal/contracts/browser.ts";
+import type { BrowserAuditAppendInput } from "../../../internal/contracts/audit.ts";
 
 import type { SecretStore } from "../secretStore";
 import {

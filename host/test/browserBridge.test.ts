@@ -6,11 +6,11 @@ import * as os from "node:os";
 import * as path from "node:path";
 import test, { afterEach } from "node:test";
 
-import { BrowserBridgeServer } from "../src/main/browser/browserBridge.ts";
+import { BrowserBridgeServer } from "../main/browser/browserBridge.ts";
 import {
   encodeNativeMessage,
   NativeMessageDecoder,
-} from "../src/nativeHost/protocol.mjs";
+} from "../main/browser/protocol.mjs";
 
 const runtimeDirectories: string[] = [];
 const previousRuntimeDirectory = process.env.XDG_RUNTIME_DIR;

@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { EditOperation } from "../../tools/definitions/multiEdit";
-import { ContinueErrorReason } from "@continuedev/shared/util/errors";
-import { validateMultiEdit } from "@continuedev/shared/edit/searchAndReplace/multiEditValidation";
-import { executeMultiFindAndReplace } from "@continuedev/shared/edit/searchAndReplace/performReplace";
+import { ContinueErrorReason } from "../../internal/util/errors";
+import { validateMultiEdit } from "../../internal/edit/searchAndReplace/multiEditValidation";
+import { executeMultiFindAndReplace } from "../../internal/edit/searchAndReplace/performReplace";
 
 describe("multiEdit shared validation", () => {
   describe("validateMultiEdit", () => {

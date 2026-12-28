@@ -11,7 +11,7 @@ import type {
   ILLM,
   LLMFullCompletionOptions,
 } from "../index.js";
-import { truncateSkillContent } from "@continuedev/shared/tools/definitions/readSkill";
+import { truncateSkillContent } from "../internal/tools/definitions/readSkill";
 import { loadMarkdownSkills } from "../config/markdown/loadMarkdownSkills.js";
 import { countChatMessageTokens } from "../llm/countTokens.js";
 import { TransformersJsEmbeddingsProvider } from "../llm/llms/TransformersJsEmbeddingsProvider.js";

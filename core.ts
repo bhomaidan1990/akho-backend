@@ -43,8 +43,8 @@ import {
   listRecoveredWriteRuns,
   rejectPendingDiff,
 } from "./subagents/worktree";
-import { classifyOperation } from "@continuedev/shared/tools/operations";
-import type { InternalToolCallOptions } from "@continuedev/shared";
+import { classifyOperation } from "./internal/tools/operations";
+import type { InternalToolCallOptions } from "./internal/index";
 import { resolveWorkingDirectory } from "./tools/implementations/runTerminalCommand";
 import { describeAttachedImages } from "./tools/implementations/readImage";
 import {
@@ -73,7 +73,7 @@ import {
   sanitizeMcpFailureReport,
   sanitizeMcpLoopFailureReport,
 } from "./diagnostics/mcpFailureLedger";
-import { mcpLoopAccountingUnavailableStop } from "@continuedev/shared/contracts/diagnostics";
+import { mcpLoopAccountingUnavailableStop } from "./internal/contracts/diagnostics";
 import { recordMcpLoopFailure } from "./context/mcp/mcpLoopRecovery";
 import { runHealthChecks } from "./diagnostics/healthChecks";
 import {
@@ -144,7 +144,7 @@ import {
   setupLocalConfig,
   setupProviderConfig,
   setupQuickstartConfig,
-} from "@continuedev/shared/config/onboarding";
+} from "./internal/config/onboarding";
 import {
   createNewGlobalRuleFile,
   createNewWorkspaceBlockFile,
@@ -184,13 +184,13 @@ import type { IMessenger, Message } from "./protocol/messenger";
 import {
   ContinueError,
   ContinueErrorReason,
-} from "@continuedev/shared/util/errors";
+} from "./internal/util/errors";
 import {
   describeError,
   errorLogLine,
   errorNotice,
-} from "@continuedev/shared/util/errorReport";
-import { SessionTransfers } from "@continuedev/shared/util/sessionChunks";
+} from "./internal/util/errorReport";
+import { SessionTransfers } from "./internal/util/sessionChunks";
 import { Logger } from "./util/Logger.js";
 
 function unavailableTool(name: string) {
@@ -344,7 +344,6 @@ export class Core {
         ide,
         getLlm,
         (e) => {},
-        (..._) => Promise.resolve([]),
       );
 
       const codebaseRulesCache = CodebaseRulesCache.getInstance();
@@ -368,7 +367,6 @@ export class Core {
         ide,
         getLlm,
         (e) => {},
-        (..._) => Promise.resolve([]),
         "fineTuned",
       );
 
@@ -1679,7 +1677,6 @@ export class Core {
             cursorPosBeforeEdit,
             cursorPosAfterPrevEdit,
             this.configHandler,
-            () => Promise.resolve([]),
             this.ide,
           );
         },
@@ -1689,7 +1686,6 @@ export class Core {
       const instance = EditAggregator.getInstance();
       (instance as any).latestContextData = {
         configHandler: this.configHandler,
-        getDefsFromLspFunction: () => Promise.resolve([]),
         recentlyEditedRanges: [],
         recentlyVisitedRanges: [],
         workspaceDir: actions[0].workspaceDir,

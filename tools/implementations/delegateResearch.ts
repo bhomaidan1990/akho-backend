@@ -2,10 +2,10 @@ import { ContextItem, ILLM } from "../..";
 import type {
   CloudApprovalRequest,
   RoutingRequirements,
-} from "@continuedev/shared/llm/modelRouter";
-import { modelSelectionKey } from "@continuedev/shared/llm/modelSelection";
-import { validateDecompositionPlan } from "@continuedev/shared/subagents/decompositionPlan";
-import { deriveOrchestrationAvailability } from "@continuedev/shared/subagents/orchestrationAvailability";
+} from "../../internal/llm/modelRouter";
+import { modelSelectionKey } from "../../internal/llm/modelSelection";
+import { validateDecompositionPlan } from "../../internal/subagents/decompositionPlan";
+import { deriveOrchestrationAvailability } from "../../internal/subagents/orchestrationAvailability";
 import {
   ApprovalState,
   assessVerificationFailure,
@@ -13,13 +13,13 @@ import {
   RepairReplanState,
   replanApprovalPrompt,
   validateReplanProposal,
-} from "@continuedev/shared/subagents/repairReplan";
-import type { SubtaskExecutionRecord } from "@continuedev/shared/subagents/sequentialExecution";
+} from "../../internal/subagents/repairReplan";
+import type { SubtaskExecutionRecord } from "../../internal/subagents/sequentialExecution";
 import {
   parseCheckRecords,
   VerificationReport,
   verifyDeterministically,
-} from "@continuedev/shared/subagents/verification";
+} from "../../internal/subagents/verification";
 import {
   capTotalResults,
   clampMaxWorkers,
@@ -29,7 +29,7 @@ import {
   WorkerSchedulingState,
   WorkerSnapshot,
   WorkerStatus,
-} from "@continuedev/shared/subagents/workerResult";
+} from "../../internal/subagents/workerResult";
 
 import {
   modelLocation,
@@ -48,7 +48,7 @@ import { WorkerJournal } from "../../subagents/journal";
 import {
   ReservationManager,
   requirementFromSnapshot,
-} from "@continuedev/shared/subagents/admission";
+} from "../../internal/subagents/admission";
 
 import { capacitySnapshotForModel } from "../../config/capacityTelemetry";
 import {

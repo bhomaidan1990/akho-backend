@@ -1,5 +1,5 @@
-import type { ContinueConfig } from "@continuedev/shared";
-import type { CriticVerdict } from "@continuedev/shared/subagents/verification";
+import type { ContinueConfig } from "../internal/index";
+import type { CriticVerdict } from "../internal/subagents/verification";
 
 import {
   CloudApprovalHandler,

@@ -1,25 +1,27 @@
 {
-  "name": "@continuedev/core",
+  "name": "akho-backend",
   "version": "1.1.0",
-  "description": "Shared core engine for the Continue desktop app",
+  "description": "Akho backend: agent core, host services, HTTP and WebSocket transport",
   "scripts": {
     "test": "cross-env NODE_OPTIONS=--experimental-vm-modules jest",
     "vitest": "vitest run",
     "test:live": "vitest run --config vitest.live.config.ts",
     "test:coverage": "cross-env NODE_OPTIONS=--experimental-vm-modules jest --coverage",
     "tsc:check": "tsc -p ./ --noEmit",
-    "prebuild": "node -e \"require('node:fs').rmSync('dist', {recursive: true, force: true})\"",
-    "build": "tsc -p ./tsconfig.npm.json",
+    "build": "node scripts/build-server.mjs",
     "lint": "eslint . --ext ts",
     "lint:fix": "eslint . --ext ts --fix",
     "test:all": "npm run vitest -- --coverage && npm test -- --coverage",
-    "test:audit-benchmark": "node audit/browserAuditBenchmark.mjs"
+    "test:audit-benchmark": "node audit/browserAuditBenchmark.mjs",
+    "start": "node out/server.cjs",
+    "test:host": "node --test host/test/*.test.ts host/test/*.test.mjs",
+    "test:server": "node --test server/server.test.mjs",
+    "contracts": "node scripts/generate-contracts.mjs",
+    "format:check": "prettier --check \"server/**/*.ts\" \"scripts/*.mjs\" \"*.json\" \"*.md\" \".github/**/*.yml\""
   },
   "type": "module",
-  "author": "Continue Dev, Inc",
   "license": "Apache-2.0",
   "devDependencies": {
-    "@continuedev/shared": "1.0.0",
     "@types/follow-redirects": "^1.14.4",
     "@types/jest": "^30.0.0",
     "@types/jsdom": "^30.0.0",
@@ -43,7 +45,10 @@
     "ts-jest": "^29.4.15",
     "typescript": "^6.0.3",
     "vite": "^8.4.5",
-    "vitest": "^5.1.2"
+    "vitest": "^5.1.2",
+    "@types/ws": "^8.18.1",
+    "prettier": "3.10.3",
+    "fast-check": "5.0.1"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.25.0",
@@ -104,10 +109,35 @@
     "winston": "^3.19.0",
     "workerpool": "^10.0.3",
     "yaml": "^2.9.1",
-    "zod": "^4.6.7"
+    "zod": "^4.6.7",
+    "minimatch": "^11.0.21",
+    "partial-json": "^0.1.7",
+    "node-pty": "1.2.0-beta.19",
+    "@vscode/ripgrep": "^1.18.0",
+    "apache-arrow": "^21.2.0",
+    "ws": "^8.18.3",
+    "node-domexception": "file:vendor/node-domexception"
   },
   "engine-strict": true,
   "engines": {
-    "node": ">=22.14.0"
+    "node": ">=24.0.0"
+  },
+  "private": true,
+  "overrides": {
+    "picomatch": "^4.0.4",
+    "glob": "^15.0.3",
+    "minimatch": "$minimatch",
+    "tar": "^8.1.8",
+    "protobufjs": "^7.6.6",
+    "css-what": "^8.1.0",
+    "dompurify": "^3.5.1",
+    "katex": "^0.18.2",
+    "node-domexception": "file:vendor/node-domexception",
+    "qs": "^6.17.2",
+    "parse5": "^8.1.1",
+    "domutils": "^4.1.2",
+    "node-forge": "^1.5.0",
+    "semver": "^7.8.6",
+    "global-agent": "^4.1.10"
   }
 }

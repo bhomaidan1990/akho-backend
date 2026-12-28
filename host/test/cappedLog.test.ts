@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import { openCappedLog } from "../src/main/cappedLog.ts";
+import { openCappedLog } from "../main/cappedLog.ts";
 
 test("a long session rotates the log instead of growing it without limit", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "continue-log-"));

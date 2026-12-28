@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { SystemMessageToolCodeblocksFramework } from "@continuedev/shared/tools/systemMessageTools/toolCodeblocks";
+import { SystemMessageToolCodeblocksFramework } from "../../../internal/tools/systemMessageTools/toolCodeblocks/index";
 import { AssistantChatMessage, ChatMessage, PromptLog } from "../../..";
-import { interceptSystemToolCalls } from "@continuedev/shared/tools/systemMessageTools/interceptSystemToolCalls";
+import { interceptSystemToolCalls } from "../../../internal/tools/systemMessageTools/interceptSystemToolCalls";
 
 describe("interceptSystemToolCalls", () => {
   let abortController: AbortController;

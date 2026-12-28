@@ -30,9 +30,9 @@ import { safeParseToolCallArgs } from "../../tools/parseArgs.js";
 import {
   renderChatMessage,
   stripImages,
-} from "@continuedev/shared/util/messageContent";
+} from "../../internal/util/messageContent";
 import { extractBase64FromDataUrl } from "../../util/url.js";
-import { DEFAULT_REASONING_TOKENS } from "@continuedev/shared/llm/constants";
+import { DEFAULT_REASONING_TOKENS } from "../../internal/llm/constants";
 import { BaseLLM } from "../index.js";
 
 class Anthropic extends BaseLLM {

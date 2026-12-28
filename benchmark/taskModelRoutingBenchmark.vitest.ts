@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import type { RoutableModel } from "@continuedev/shared/llm/modelRouter";
+import type { RoutableModel } from "../internal/llm/modelRouter";
 import {
   runTaskModelRoutingBenchmark,
   TASK_MODEL_ROUTING_BENCHMARK_CASES,

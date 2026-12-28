@@ -35,21 +35,16 @@ import {
   PERMISSION_REASONS,
   TOOL_RISKS,
   redactAuditSummary,
-} from "@continuedev/shared/tools/permissions/permissionModes";
+} from "../internal/tools/permissions/permissionModes";
 import { getAuditLogPath } from "../util/paths.js";
 import {
-  COMPUTER_CONTROL_AUDIT_EVENTS,
   type AuditAppendInput,
   type DurableAuditEntry,
   type AuditVerification,
   type AuditListResult,
-} from "@continuedev/shared/contracts/audit";
-import {
-  COMPUTER_CONTROL_ACTION_CLASSES,
-  COMPUTER_CONTROL_ERROR_CODES,
-} from "@continuedev/shared/contracts/computerControl";
+} from "../internal/contracts/audit";
 
-export type * from "@continuedev/shared/contracts/audit";
+export type * from "../internal/contracts/audit";
 
 export const MAX_DURABLE_AUDIT_ENTRIES = 5000;
 export const MAX_DURABLE_AUDIT_BYTES = 5 * 1024 * 1024;
@@ -71,93 +66,11 @@ function hashEntry(e: Omit<DurableAuditEntry, "hash">): string {
     e.sessionFingerprint ?? "",
     e.prevHash,
   ];
-  // Computer-control fields (issue #216) extend the canonical form only
-  // when present, so entries written before this extension still verify
-  // against their original hash.
-  const hasComputerFields =
-    e.computerEvent !== undefined ||
-    e.actionClass !== undefined ||
-    e.leaseFingerprint !== undefined ||
-    e.workspaceFingerprint !== undefined ||
-    e.adapter !== undefined ||
-    e.displayId !== undefined ||
-    e.correlationId !== undefined ||
-    e.errorCode !== undefined;
-  const canonical = JSON.stringify(
-    hasComputerFields
-      ? [
-          ...base,
-          e.computerEvent ?? "",
-          e.actionClass ?? "",
-          e.leaseFingerprint ?? "",
-          e.workspaceFingerprint ?? "",
-          e.adapter ?? "",
-          e.displayId ?? "",
-          e.correlationId ?? "",
-          e.errorCode ?? "",
-        ]
-      : base,
-  );
-  return crypto.createHash("sha256").update(canonical).digest("hex");
+  return crypto.createHash("sha256").update(JSON.stringify(base)).digest("hex");
 }
 
 const FINGERPRINT_RE = /^[0-9a-f]{16}$/;
 const SHORT_ID_RE = /^[A-Za-z0-9._-]{1,64}$/;
-
-function sanitizeComputerFields(
-  input: AuditAppendInput,
-): Partial<DurableAuditEntry> {
-  const out: Partial<DurableAuditEntry> = {};
-  if (input.computerEvent !== undefined) {
-    if (
-      !(COMPUTER_CONTROL_AUDIT_EVENTS as readonly string[]).includes(
-        input.computerEvent,
-      )
-    ) {
-      throw new Error("Audit entry computerEvent is invalid");
-    }
-    out.computerEvent = input.computerEvent;
-  }
-  if (input.actionClass !== undefined) {
-    if (
-      !(COMPUTER_CONTROL_ACTION_CLASSES as readonly string[]).includes(
-        input.actionClass,
-      )
-    ) {
-      throw new Error("Audit entry actionClass is invalid");
-    }
-    out.actionClass = input.actionClass;
-  }
-  if (input.errorCode !== undefined) {
-    if (
-      !(COMPUTER_CONTROL_ERROR_CODES as readonly string[]).includes(
-        input.errorCode,
-      )
-    ) {
-      throw new Error("Audit entry errorCode is invalid");
-    }
-    out.errorCode = input.errorCode;
-  }
-  for (const key of ["leaseFingerprint", "workspaceFingerprint"] as const) {
-    const value = input[key];
-    if (value !== undefined) {
-      if (typeof value !== "string" || !FINGERPRINT_RE.test(value)) {
-        throw new Error(`Audit entry ${key} is invalid`);
-      }
-      out[key] = value;
-    }
-  }
-  for (const key of ["adapter", "displayId", "correlationId"] as const) {
-    const value = input[key];
-    if (value !== undefined) {
-      if (typeof value !== "string" || !SHORT_ID_RE.test(value)) {
-        throw new Error(`Audit entry ${key} is invalid`);
-      }
-      out[key] = value;
-    }
-  }
-  return out;
-}
 
 function sessionFingerprint(sessionId?: string): string | undefined {
   if (!sessionId) {
@@ -220,7 +133,6 @@ export function sanitizeAuditAppendInput(
       typeof input.argSummary === "string" ? input.argSummary : "",
     ),
     ...(fingerprint ? { sessionFingerprint: fingerprint } : {}),
-    ...sanitizeComputerFields(input),
   };
 }
 
@@ -233,14 +145,6 @@ const DURABLE_ENTRY_KEYS = new Set([
   "outcome",
   "argSummary",
   "sessionFingerprint",
-  "computerEvent",
-  "actionClass",
-  "leaseFingerprint",
-  "workspaceFingerprint",
-  "adapter",
-  "displayId",
-  "correlationId",
-  "errorCode",
   "seq",
   "prevHash",
   "hash",
@@ -281,29 +185,7 @@ function isDurableEntry(value: unknown): value is DurableAuditEntry {
     typeof entry.argSummary === "string" &&
     (entry.sessionFingerprint === undefined ||
       (typeof entry.sessionFingerprint === "string" &&
-        SESSION_FINGERPRINT_RE.test(entry.sessionFingerprint))) &&
-    (entry.computerEvent === undefined ||
-      (COMPUTER_CONTROL_AUDIT_EVENTS as readonly unknown[]).includes(
-        entry.computerEvent,
-      )) &&
-    (entry.actionClass === undefined ||
-      (COMPUTER_CONTROL_ACTION_CLASSES as readonly unknown[]).includes(
-        entry.actionClass,
-      )) &&
-    (entry.errorCode === undefined ||
-      (COMPUTER_CONTROL_ERROR_CODES as readonly unknown[]).includes(
-        entry.errorCode,
-      )) &&
-    ["leaseFingerprint", "workspaceFingerprint"].every(
-      (key) =>
-        entry[key] === undefined ||
-        (typeof entry[key] === "string" && FINGERPRINT_RE.test(entry[key])),
-    ) &&
-    ["adapter", "displayId", "correlationId"].every(
-      (key) =>
-        entry[key] === undefined ||
-        (typeof entry[key] === "string" && SHORT_ID_RE.test(entry[key])),
-    )
+        SESSION_FINGERPRINT_RE.test(entry.sessionFingerprint)))
   );
 }
 

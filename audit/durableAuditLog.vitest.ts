@@ -381,47 +381,7 @@ describe("DurableAuditLog", () => {
   });
 });
 
-describe("computer control audit fields (issue #216)", () => {
-  it("persists metadata-only fields and keeps the chain verifiable", async () => {
-    const log = new DurableAuditLog(file);
-    await log.append(entry());
-    const cc = await log.append(
-      entry({
-        toolName: "computer_control",
-        risk: "sensitive",
-        reason: "computer-control-ask",
-        outcome: "ask",
-        argSummary: "args: action, displayId",
-        computerEvent: "action-requested",
-        actionClass: "click",
-        leaseFingerprint: "0123456789abcdef",
-        workspaceFingerprint: "fedcba9876543210",
-        adapter: "x11",
-        displayId: "display-1",
-        correlationId: "corr-1",
-      }),
-    );
-    expect(cc.computerEvent).toBe("action-requested");
-    expect(cc.actionClass).toBe("click");
-    const reopened = new DurableAuditLog(file);
-    expect((await reopened.verify()).ok).toBe(true);
-    expect((await reopened.list(10)).entries[1].leaseFingerprint).toBe(
-      "0123456789abcdef",
-    );
-  });
-
-  it("rejects off-spec computer fields instead of persisting them", async () => {
-    const log = new DurableAuditLog(file);
-    await expect(
-      log.append(entry({ computerEvent: "typed-text" as never })),
-    ).rejects.toThrow(/computerEvent/);
-    await expect(
-      log.append(entry({ leaseFingerprint: "raw-lease-id" })),
-    ).rejects.toThrow(/leaseFingerprint/);
-    await expect(
-      log.append(entry({ adapter: "x11; rm -rf /" })),
-    ).rejects.toThrow(/adapter/);
-  });
+describe("concurrent appends", () => {
   it("60 concurrent appends all land with unique seq, no SQLITE_BUSY", async () => {
     const log = new DurableAuditLog(file);
     const results = await Promise.all(

@@ -1,11 +1,6 @@
 import type { ToIdeFromWebviewOrCoreProtocol } from "./ide";
 import type { ToWebviewFromIdeOrCoreProtocol } from "./webview";
 import type { PlanPanelState, ReviewState } from "../editor";
-import type {
-  ComputerControlActionClass,
-  ComputerControlEnableResult,
-  ComputerControlPublicState,
-} from "../contracts/computerControl";
 
 import type {
   AcceptOrRejectDiffPayload,
@@ -44,31 +39,15 @@ export interface DesktopNotice {
 }
 
 export type ToIdeFromWebviewProtocol = ToIdeFromWebviewOrCoreProtocol & {
-  "desktop/noticeAction": [{ noticeId: string; actionId: string }, void];
+  "host/noticeAction": [{ noticeId: string; actionId: string }, void];
   openUrl: [string, void];
   applyToFile: [ApplyToFilePayload, void];
   showFile: [ShowFilePayload, void];
   toggleDevTools: [undefined, void];
-  "desktop/reviewState": [ReviewState, void];
-  "desktop/planState": [PlanPanelState, void];
-  "desktop/modeState": [{ mode: string }, void];
-  "desktop/computerControlEnable": [
-    {
-      sessionId: string;
-      sessionTitle?: string;
-      grantedClasses?: ComputerControlActionClass[];
-    },
-    ComputerControlEnableResult,
-  ];
-  "desktop/computerControlStop": [
-    { sessionId: string },
-    ComputerControlPublicState,
-  ];
-  "desktop/computerControlState": [
-    { sessionId: string },
-    ComputerControlPublicState,
-  ];
-  "desktop/modelState": [
+  "host/reviewState": [ReviewState, void];
+  "host/planState": [PlanPanelState, void];
+  "host/modeState": [{ mode: string }, void];
+  "host/modelState": [
     {
       roles: Record<
         string,
@@ -108,12 +87,12 @@ export type ToIdeFromWebviewProtocol = ToIdeFromWebviewOrCoreProtocol & {
 export type ToWebviewFromIdeProtocol = ToWebviewFromIdeOrCoreProtocol & {
   userInput: [{ input: string }, void];
   focusContinueInput: [undefined, void];
-  "desktop/settleReview": [
+  "host/settleReview": [
     { sessionId: string; txId: string; workspaceId: string; accept: boolean },
     void,
   ];
-  "desktop/selectModel": [{ role: string; title: string }, void];
-  "desktop/planAction": [
+  "host/selectModel": [{ role: string; title: string }, void];
+  "host/planAction": [
     {
       sessionId: string;
       action: "start" | "acceptReview";
@@ -122,12 +101,11 @@ export type ToWebviewFromIdeProtocol = ToWebviewFromIdeOrCoreProtocol & {
     },
     void,
   ];
-  "desktop/selectProfile": [{ id: string }, void];
-  "desktop/setMode": [{ mode: string }, void];
-  "desktop/updateSharedConfig": [Record<string, unknown>, void];
-  "desktop/newConfig": [undefined, void];
-  "desktop/computerControlStateChanged": [ComputerControlPublicState, void];
-  "desktop/notice": [DesktopNotice, void];
+  "host/selectProfile": [{ id: string }, void];
+  "host/setMode": [{ mode: string }, void];
+  "host/updateSharedConfig": [Record<string, unknown>, void];
+  "host/newConfig": [undefined, void];
+  "host/notice": [DesktopNotice, void];
   focusContinueInputWithoutClear: [undefined, void];
   highlightedCode: [HighlightedCodePayload, void];
   setCodeToEdit: [SetCodeToEditPayload, void];

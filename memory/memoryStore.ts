@@ -12,7 +12,7 @@ import type {
   MemoryFact,
   MemoryScope,
   MemorySuggestion,
-} from "@continuedev/shared/contracts/memory";
+} from "../internal/contracts/memory";
 
 export type { MemoryFact };
 

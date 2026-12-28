@@ -9,10 +9,6 @@ import type { SharedConfigSchema } from "./config/sharedConfig";
 import type { ToolPolicy } from "./tools/terminalSecurity";
 import type { TextResourceContents } from "@modelcontextprotocol/sdk/types.js";
 import type { OnboardingModes } from "./protocol/core";
-import type {
-  ComputerControlExecuteRequest,
-  ComputerControlExecuteResult,
-} from "./contracts/computerControl";
 import type { LLMConfigurationStatuses } from "./llm/constants";
 import type { BrowserRequest, BrowserResult } from "./contracts/browser";
 import type {
@@ -466,20 +462,6 @@ export interface ContextItemUri {
   value: string;
 }
 
-export interface Screenshot {
-  label: string;
-  dataUrl: string;
-  width: number;
-  height: number;
-  /** Geometry binding for computer control (issue #216 slice 3). */
-  displayId?: string;
-  scaleFactor?: number;
-  logicalWidth?: number;
-  logicalHeight?: number;
-  logicalX?: number;
-  logicalY?: number;
-  layoutFingerprint?: string;
-}
 
 export interface ContextItem {
   content: string;
@@ -806,11 +788,6 @@ export interface DiffChar extends DiffObject {
   newLineIndex?: number;
 }
 
-export interface Problem {
-  filepath: string;
-  range: Range;
-  message: string;
-}
 
 export interface Thread {
   name: string;
@@ -825,7 +802,6 @@ export interface IdeInfo {
   version: string;
   remoteName: string;
   extensionVersion: string;
-  isPrerelease: boolean;
 }
 
 export interface BranchAndDir {
@@ -956,7 +932,6 @@ export interface IDE {
 
   subprocess(command: string, cwd?: string): Promise<[string, string]>;
 
-  getProblems(fileUri?: string | undefined): Promise<Problem[]>;
 
   getBranch(dir: string): Promise<string>;
 
@@ -982,19 +957,13 @@ export interface IDE {
     ...otherParams: any[]
   ): Promise<any>;
 
-  captureScreenshot?(): Promise<Screenshot[]>;
 
   /**
    * Execute one validated computer control action (issue #216). Only
    * present when the host can forward to a desktop main process that
-   * owns the lease, indicator, stop control, and platform adapter;
-   * the backend only registers the computer_control tool when this
    * is present. Lease and policy refusals resolve as a result with
    * ok false, they do not throw.
    */
-  computerControl?(
-    request: ComputerControlExecuteRequest,
-  ): Promise<ComputerControlExecuteResult>;
 
   /**
    * Raw bytes of a file (e.g. an image), policy-checked like readFile.
@@ -1010,11 +979,6 @@ export interface IDE {
   getFileStats(files: string[]): Promise<FileStatsMap>;
 
   // LSP
-  gotoDefinition(location: Location): Promise<RangeInFile[]>;
-  gotoTypeDefinition(location: Location): Promise<RangeInFile[]>;
-  getSignatureHelp(location: Location): Promise<SignatureHelp | null>;
-  getReferences(location: Location): Promise<RangeInFile[]>;
-  getDocumentSymbols(textDocumentIdentifier: string): Promise<DocumentSymbol[]>;
 
   // Callbacks
   onDidChangeActiveTextEditor(callback: (fileUri: string) => void): void;
@@ -1772,22 +1736,6 @@ export type SetCodeToEditPayload = RangeInFileWithContents | FileWithContents;
  * callable. There can be multiple signatures but only one
  * active and only one active parameter.
  */
-export declare class SignatureHelp {
-  /**
-   * One or more signatures.
-   */
-  signatures: SignatureInformation[];
-
-  /**
-   * The active signature.
-   */
-  activeSignature: number;
-
-  /**
-   * The active parameter of the active signature.
-   */
-  activeParameter: number;
-}
 
 /**
  * Represents the signature of something callable. A signature
@@ -2344,51 +2292,9 @@ export interface MessageOption {
 
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#symbolKind.
 // We shift this one index down to match vscode.SymbolKind.
-export declare enum SymbolKind {
-  File = 0,
-  Module = 1,
-  Namespace = 2,
-  Package = 3,
-  Class = 4,
-  Method = 5,
-  Property = 6,
-  Field = 7,
-  Constructor = 8,
-  Enum = 9,
-  Interface = 10,
-  Function = 11,
-  Variable = 12,
-  Constant = 13,
-  String = 14,
-  Number = 15,
-  Boolean = 16,
-  Array = 17,
-  Object = 18,
-  Key = 19,
-  Null = 20,
-  EnumMember = 21,
-  Struct = 22,
-  Event = 23,
-  Operator = 24,
-  TypeParameter = 25,
-}
 
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#symbolTag.
-export namespace SymbolTag {
-  export const Deprecated: 1 = 1;
-}
 
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#symbolTag.
-export type SymbolTag = 1;
 
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#documentSymbol.
-export interface DocumentSymbol {
-  name: string;
-  detail?: string;
-  kind: SymbolKind;
-  tags?: SymbolTag[];
-  deprecated?: boolean;
-  range: Range;
-  selectionRange: Range;
-  children?: DocumentSymbol[];
-}

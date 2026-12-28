@@ -1,5 +1,5 @@
 import { resolveInputPath } from "../../util/pathResolver";
-import { getUriPathBasename } from "@continuedev/shared/util/uri";
+import { getUriPathBasename } from "../../internal/util/uri";
 
 import { ToolImpl } from ".";
 import { throwIfFileIsSecurityConcern } from "../../indexing/ignore";
@@ -15,7 +15,7 @@ import { hasPdfExtension, readPdfPages } from "./readPdf";
 import {
   ContinueError,
   ContinueErrorReason,
-} from "@continuedev/shared/util/errors";
+} from "../../internal/util/errors";
 
 // Use Int.MAX_VALUE from Java/Kotlin (2^31 - 1) instead of JavaScript's Number.MAX_SAFE_INTEGER
 // to ensure compatibility with IntelliJ's Kotlin Position type which uses Int for character field

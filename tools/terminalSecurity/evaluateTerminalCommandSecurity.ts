@@ -1,5 +1,5 @@
 import { parse } from "shell-quote";
-import { ToolPolicy } from "@continuedev/shared/tools/terminalSecurity";
+import { ToolPolicy } from "../../internal/tools/terminalSecurity/index";
 import { isSecurityConcern } from "../../indexing/ignore";
 
 const CREDENTIAL_PATHS =

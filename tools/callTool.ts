@@ -13,7 +13,7 @@ import {
   classifyMcpDiscoveryState,
 } from "../context/mcp/mcpDiscovery";
 import { getUntrustedWorkspaceServers } from "../context/mcp/workspaceTrust";
-import { findMcpPreset } from "@continuedev/shared/context/mcp/mcpPresets";
+import { findMcpPreset } from "../internal/context/mcp/mcpPresets";
 import {
   classifyMcpToolFailure,
   presetFromServerUrl,
@@ -45,35 +45,35 @@ import {
   isMcpToolReadOnly,
   mcpPresetToolModalities,
   mcpSessionRecoveryForServer,
-} from "@continuedev/shared/context/mcp/mcpPresets";
+} from "../internal/context/mcp/mcpPresets";
 import {
   computeMcpSessionRecoveryApprovalBinding,
   isMcpSessionBoundTool,
-} from "@continuedev/shared/context/mcp/mcpSessionRecovery";
+} from "../internal/context/mcp/mcpSessionRecovery";
 import {
   evaluateMcpToolCapability,
   resolveMcpToolModalities,
-} from "@continuedev/shared/context/mcp/mcpToolModalities";
+} from "../internal/context/mcp/mcpToolModalities";
 import {
   mcpSecretLookup,
   resolveMcpSecretRefs,
 } from "../context/mcp/resolveMcpSecrets";
-import type { McpLoopStop } from "@continuedev/shared/tools/operations";
+import type { McpLoopStop } from "../internal/tools/operations";
 import {
   classifyOperation,
   type McpErrorRecord,
-} from "@continuedev/shared/tools/operations";
-import { redactSecrets } from "@continuedev/shared/util/errorReport";
+} from "../internal/tools/operations";
+import { redactSecrets } from "../internal/util/errorReport";
 import {
   ContinueError,
   ContinueErrorReason,
-} from "@continuedev/shared/util/errors";
+} from "../internal/util/errors";
 import {
   describeError,
   errorLogLine,
-} from "@continuedev/shared/util/errorReport";
+} from "../internal/util/errorReport";
 import { canParseUrl } from "../util/url";
-import { BuiltInToolNames } from "@continuedev/shared/tools/builtIn";
+import { BuiltInToolNames } from "../internal/tools/builtIn";
 import {
   failingFieldsFromMessage,
   mcpFailureSchemaContext,
@@ -84,8 +84,8 @@ import {
 import {
   deriveModelKindClass,
   type ModelKindClass,
-} from "@continuedev/shared/llm/modelKind";
-import { modelSupportsNativeTools } from "@continuedev/shared/llm/toolSupport";
+} from "../internal/llm/modelKind";
+import { modelSupportsNativeTools } from "../internal/llm/toolSupport";
 import {
   fieldNamesFromValidationMessage,
   recordMcpToolFailure,
@@ -125,8 +125,6 @@ import {
 } from "./builtInLoopGuard";
 import { interactiveTerminalImpl } from "./implementations/interactiveTerminal";
 import { searchWebImpl } from "./implementations/searchWeb";
-import { takeScreenshotImpl } from "./implementations/takeScreenshot";
-import { computerControlImpl } from "./implementations/computerControl";
 import {
   describeImagesForTextModel,
   mcpModelCapability,
@@ -1622,10 +1620,6 @@ export async function callBuiltInTool(
       return await interactiveTerminalImpl(args, extras);
     case BuiltInToolNames.SearchWeb:
       return await searchWebImpl(args, extras);
-    case BuiltInToolNames.TakeScreenshot:
-      return await takeScreenshotImpl(args, extras);
-    case BuiltInToolNames.ComputerControl:
-      return await computerControlImpl(args, extras);
     case BuiltInToolNames.ReadImage:
       return await readImageImpl(args, extras);
     case BuiltInToolNames.FetchUrlContent:

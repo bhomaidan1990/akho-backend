@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   ContinueError,
   ContinueErrorReason,
-} from "@continuedev/shared/util/errors";
+} from "../../internal/util/errors";
 import { viewSubdirectoryImpl } from "./viewSubdirectory";
 
 describe("viewSubdirectoryImpl", () => {

@@ -3,7 +3,7 @@ import * as fs from "fs";
 import { BaseSessionMetadata, Session } from "../index.js";
 import { ListHistoryOptions } from "../protocol/core.js";
 
-import { NEW_SESSION_TITLE } from "@continuedev/shared/util/constants";
+import { NEW_SESSION_TITLE } from "../internal/util/constants";
 import {
   getSessionFilePath,
   getSessionSearchIndexPath,
@@ -11,7 +11,7 @@ import {
   getSessionsListPath,
 } from "./paths.js";
 import { SessionSearchIndex } from "./sessionIndex.js";
-import { sanitizeAssistantText } from "@continuedev/shared/util/messageContent";
+import { sanitizeAssistantText } from "../internal/util/messageContent";
 import {
   exportSession,
   SessionExportFormat,

@@ -1,4 +1,4 @@
-import { createNewFileTool as metadata } from "@continuedev/shared/tools/definitions/createNewFile";
+import { createNewFileTool as metadata } from "../../internal/tools/definitions/createNewFile";
 import type { ToolPolicy } from "../terminalSecurity";
 import type { Tool } from "../..";
 import { type ResolvedPath, resolveInputPath } from "../../util/pathResolver";

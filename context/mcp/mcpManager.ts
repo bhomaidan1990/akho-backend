@@ -13,7 +13,7 @@ import { walkDirCache } from "../../indexing/walkDir";
 import type { ToCoreProtocol } from "../../protocol";
 import { getContinueGlobalPath } from "../../util/paths";
 import { localPathToUri } from "../../util/pathToUri";
-import { joinPathsToUri } from "@continuedev/shared/util/uri";
+import { joinPathsToUri } from "../../internal/util/uri";
 import { MCPManagerSingleton } from "./MCPManagerSingleton";
 import {
   isMcpServerDisabled,
@@ -37,7 +37,7 @@ import {
   unmaskMcpRecord,
   unmaskMcpUrl,
   unmaskMcpValue,
-} from "@continuedev/shared/context/mcp/mcpServerInput";
+} from "../../internal/context/mcp/mcpServerInput";
 import {
   getMcpTrustDiff,
   getMcpTrustState,
@@ -51,12 +51,12 @@ import {
 import type {
   McpServerScope,
   McpServerUpdateResult,
-} from "@continuedev/shared/contracts/mcp";
-import { mcpSessionRecoveryForServer } from "@continuedev/shared/context/mcp/mcpPresets";
+} from "../../internal/contracts/mcp";
+import { mcpSessionRecoveryForServer } from "../../internal/context/mcp/mcpPresets";
 import {
   maskMcpSessionRecoveryForDisplay,
   unmaskMcpSessionRecovery,
-} from "@continuedev/shared/context/mcp/mcpSessionRecovery";
+} from "../../internal/context/mcp/mcpSessionRecovery";
 
 /**
  * Backend for the MCP server manager GUI.

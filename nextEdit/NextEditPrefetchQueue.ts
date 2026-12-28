@@ -1,6 +1,6 @@
 import { RangeInFile } from "..";
 import { NextEditProvider } from "./NextEditProvider";
-import type { ProcessedItem } from "@continuedev/shared/contracts/nextEdit";
+import type { ProcessedItem } from "../internal/contracts/nextEdit";
 
 export type { ProcessedItem };
 

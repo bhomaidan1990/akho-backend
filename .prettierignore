@@ -4,3 +4,4 @@ frontend/chat/dist
 **/node_modules
 backend/vendor
 coverage
+contracts/

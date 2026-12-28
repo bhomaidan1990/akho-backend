@@ -1,8 +1,8 @@
 import {
   ContinueError,
   ContinueErrorReason,
-} from "@continuedev/shared/util/errors";
-import { joinPathsToUri } from "@continuedev/shared/util/uri";
+} from "../../internal/util/errors";
+import { joinPathsToUri } from "../../internal/util/uri";
 
 import type { ContextItem, IDE } from "../..";
 import {

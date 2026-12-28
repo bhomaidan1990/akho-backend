@@ -1,4 +1,4 @@
-import type { SshConnection, SshStatus } from "@continuedev/shared/editor";
+import type { SshConnection, SshStatus } from "../../internal/editor.ts";
 import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { createConnection, createServer, isIPv6 } from "node:net";

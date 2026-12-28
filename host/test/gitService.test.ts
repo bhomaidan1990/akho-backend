@@ -18,7 +18,7 @@ import {
   parsePorcelain,
   validateBranchName,
   validateRelPath,
-} from "../src/main/gitService.ts";
+} from "../main/gitService.ts";
 
 test("porcelain parser handles branch counts and rename", () => {
   const parsed = parsePorcelain(

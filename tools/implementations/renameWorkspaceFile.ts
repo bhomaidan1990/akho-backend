@@ -1,7 +1,7 @@
 import * as path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { findUriInDirs } from "@continuedev/shared/util/uri";
+import { findUriInDirs } from "../../internal/util/uri";
 
 import type { IDE } from "../..";
 import { throwIfFileIsSecurityConcern } from "../../indexing/ignore";

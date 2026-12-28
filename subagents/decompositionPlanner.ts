@@ -6,7 +6,7 @@ import {
   DecompositionBudgetLimits,
   DecompositionPlan,
   validateDecompositionPlan,
-} from "../../shared/subagents/decompositionPlan";
+} from "../internal/subagents/decompositionPlan";
 
 /**
  * Decomposition planning seam (issue #16, M2.S2).

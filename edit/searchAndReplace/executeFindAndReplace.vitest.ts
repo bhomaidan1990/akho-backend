@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { ContinueErrorReason } from "@continuedev/shared/util/errors";
-import { executeFindAndReplace } from "@continuedev/shared/edit/searchAndReplace/performReplace";
+import { ContinueErrorReason } from "../../internal/util/errors";
+import { executeFindAndReplace } from "../../internal/edit/searchAndReplace/performReplace";
 
 describe("executeFindAndReplace", () => {
   describe("normal cases", () => {

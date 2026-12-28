@@ -3,7 +3,7 @@ import type { InternalMcpOptions } from "../..";
 import {
   canonicalMcpSessionRecoveryHash,
   resolveMcpSessionRecoverySetting,
-} from "@continuedev/shared/context/mcp/mcpSessionRecovery";
+} from "../../internal/context/mcp/mcpSessionRecovery";
 
 /**
  * Canonical MCP server fingerprint (ADR-05, PR-1.4; v2 in slice 3B).

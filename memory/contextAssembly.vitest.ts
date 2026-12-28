@@ -135,7 +135,7 @@ describe("assembleContextWithMemory", () => {
 describe("skill preload", () => {
   const shipped = (name: string) =>
     readFileSync(
-      new URL(`../../desktop/skills/${name}/SKILL.md`, import.meta.url),
+      new URL(`../skills/${name}/SKILL.md`, import.meta.url),
       "utf8",
     );
   const files: Record<string, string> = {
@@ -277,7 +277,7 @@ the result before moving on. Update the plan when evidence changes it.
   });
 
   test("every shipped skill declares preload in its own frontmatter", () => {
-    const names = readdirSync(new URL("../../desktop/skills", import.meta.url));
+    const names = readdirSync(new URL("../skills", import.meta.url));
     expect(names.length).toBeGreaterThan(0);
     for (const name of names) {
       expect(shipped(name)).toContain('preload: "true"');

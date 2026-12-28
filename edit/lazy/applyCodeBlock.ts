@@ -1,7 +1,7 @@
 import { DiffLine, ILLM } from "../..";
 import { generateLines } from "../../diff/util";
 import { supportedLanguages } from "../../util/treeSitter";
-import { getUriFileExtension } from "@continuedev/shared/util/uri";
+import { getUriFileExtension } from "../../internal/util/uri";
 import { deterministicApplyLazyEdit } from "./deterministic";
 import { lazyApplyPromptForCapabilities, UNCHANGED_CODE } from "./prompts";
 import { streamLazyApply } from "./streamLazyApply";

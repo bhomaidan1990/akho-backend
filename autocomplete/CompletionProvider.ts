@@ -13,7 +13,6 @@ import { postprocessCompletion } from "./postprocessing/index.js";
 import { shouldPrefilter } from "./prefiltering/index.js";
 import { getAllSnippetsWithoutRace } from "./snippets/index.js";
 import { renderPromptWithTokenLimit } from "./templating/index.js";
-import { GetLspDefinitionsFunction } from "./types.js";
 import { AutocompleteDebouncer } from "./util/AutocompleteDebouncer.js";
 import { AutocompleteLoggingService } from "./util/AutocompleteLoggingService.js";
 import AutocompleteLruCache from "./util/AutocompleteLruCache.js";
@@ -44,7 +43,6 @@ export class CompletionProvider {
     private readonly ide: IDE,
     private readonly _injectedGetLlm: () => Promise<ILLM | undefined>,
     private readonly _onError: (e: any) => void,
-    private readonly getDefinitionsFromLsp: GetLspDefinitionsFunction,
   ) {
     this.completionStreamer = new CompletionStreamer(this.onError.bind(this));
     this.contextRetrievalService = new ContextRetrievalService(this.ide);
@@ -202,7 +200,6 @@ export class CompletionProvider {
         getAllSnippetsWithoutRace({
           helper,
           ide: this.ide,
-          getDefinitionsFromLsp: this.getDefinitionsFromLsp,
           contextRetrievalService: this.contextRetrievalService,
         }),
         this.ide.getWorkspaceDirs(),

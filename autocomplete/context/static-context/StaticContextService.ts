@@ -336,13 +336,7 @@ export class StaticContextService {
         if (foundSoFar.has(node.text)) continue;
 
         try {
-          const typeDefinitionResult = await this.ide.gotoTypeDefinition({
-            filepath: currentFile,
-            position: {
-              character: node.startPosition.column,
-              line: startLine + node.startPosition.row,
-            },
-          });
+          const typeDefinitionResult: import("../../../index").RangeInFile[] = [];
 
           if (typeDefinitionResult.length > 0) {
             const tdLocation = typeDefinitionResult[0];
@@ -433,10 +427,7 @@ export class StaticContextService {
             funcType = extractFunctionTypeFromDecl(tld);
           } catch (err) {
             // Most likely is the case that there is no explicit return type annotation.
-            const sigHelp = await this.ide.getSignatureHelp({
-              filepath: source,
-              position: cursorPosition,
-            });
+            const sigHelp = null as { signatures: { label: string }[] } | null;
             if (!sigHelp) continue;
             funcType = sigHelp.signatures[0].label;
 

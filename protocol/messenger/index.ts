@@ -6,9 +6,9 @@ import type { IProtocol } from "../index";
 import type {
   IMessenger,
   Message,
-} from "@continuedev/shared/protocol/messenger";
+} from "../../internal/protocol/messenger/index";
 
-export type * from "@continuedev/shared/protocol/messenger";
+export type * from "../../internal/protocol/messenger/index";
 
 export class InProcessMessenger<
   ToProtocol extends IProtocol,

@@ -4,7 +4,7 @@ import type {
   McpErrorRecord,
   OperationEffect,
   ToolOperation,
-} from "@continuedev/shared/tools/operations";
+} from "../internal/tools/operations";
 import { getToolJournalFolderPath, getToolJournalPath } from "./paths";
 
 const SETTLED = ["done", "errored", "canceled"];

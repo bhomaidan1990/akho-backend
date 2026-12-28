@@ -22,17 +22,17 @@ import { MCPManagerSingleton } from "../../context/mcp/MCPManagerSingleton";
 import { initSlashCommand } from "../../promptFiles/initPrompt";
 import { getConfigDependentToolDefinitions } from "../../tools";
 import { encodeMCPToolUri } from "../../tools/callTool";
-import { getMCPToolName } from "@continuedev/shared/tools/mcpToolName";
+import { getMCPToolName } from "../../internal/tools/mcpToolName";
 import {
   isMcpToolReadOnly,
   mcpPresetToolModalities,
   mcpSessionRecoveryForServer,
-} from "@continuedev/shared/context/mcp/mcpPresets";
+} from "../../internal/context/mcp/mcpPresets";
 import {
   maskMcpSessionRecoveryForDisplay,
   mcpSessionRecoveryMetadataHash,
-} from "@continuedev/shared/context/mcp/mcpSessionRecovery";
-import { resolveMcpToolModalities } from "@continuedev/shared/context/mcp/mcpToolModalities";
+} from "../../internal/context/mcp/mcpSessionRecovery";
+import { resolveMcpToolModalities } from "../../internal/context/mcp/mcpToolModalities";
 import { GlobalContext } from "../../util/GlobalContext";
 import { readDisabledMcpServers } from "../../context/mcp/mcpDisabledStore";
 import { getMcpTrustState } from "../../context/mcp/workspaceTrust";

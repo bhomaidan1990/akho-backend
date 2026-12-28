@@ -1,7 +1,7 @@
 import { ILLM } from "../..";
 import { filterLeadingNewline } from "../../autocomplete/filtering/streamTransforms/lineStream";
 import { streamLines } from "../../diff/util";
-import { dedent } from "@continuedev/shared/util";
+import { dedent } from "../../internal/util/index";
 
 export const BUFFER_LINES_BELOW = 3;
 

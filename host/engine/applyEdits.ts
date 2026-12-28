@@ -1,12 +1,12 @@
 import { randomUUID } from "node:crypto";
 
-import type { ApplyState, ApplyToFilePayload, IDE } from "@continuedev/shared";
-import { EDIT_MODE_STREAM_ID } from "@continuedev/shared/edit/constants";
-import type { ToIdeFromWebviewProtocol } from "@continuedev/shared/protocol/ideWebview";
-import { assertTextEditTarget } from "@continuedev/shared/edit/searchAndReplace/validateArgs";
-import { type Core, ApplyAbortManager, applyCodeBlock } from "core/engine";
-import { inferResolvedUriFromRelativePath } from "@continuedev/shared/util/ideUtils";
-import { getUriPathBasename } from "@continuedev/shared/util/uri";
+import type { ApplyState, ApplyToFilePayload, IDE } from "../../internal/index.ts";
+import { EDIT_MODE_STREAM_ID } from "../../internal/edit/constants.ts";
+import type { ToIdeFromWebviewProtocol } from "../../internal/protocol/ideWebview.ts";
+import { assertTextEditTarget } from "../../internal/edit/searchAndReplace/validateArgs.ts";
+import { type Core, ApplyAbortManager, applyCodeBlock } from "../../engine";
+import { inferResolvedUriFromRelativePath } from "../../internal/util/ideUtils.ts";
+import { getUriPathBasename } from "../../internal/util/uri.ts";
 
 import {
   contentToApply,

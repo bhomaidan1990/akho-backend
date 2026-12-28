@@ -1,6 +1,5 @@
 import { IDE, Position } from "../..";
 import { AutocompleteCodeSnippet } from "../../autocomplete/snippets/types";
-import { GetLspDefinitionsFunction } from "../../autocomplete/types";
 import { ConfigHandler } from "../../config/ConfigHandler";
 import { DataLogger } from "../../data/log";
 import { NextEditProvider } from "../NextEditProvider";
@@ -28,7 +27,6 @@ interface ProcessNextEditDataParams {
   cursorPosAfterPrevEdit: Position;
   ide: IDE;
   configHandler: ConfigHandler;
-  getDefinitionsFromLsp: GetLspDefinitionsFunction;
   recentlyEditedRanges: RecentlyEditedRange[];
   recentlyVisitedRanges: AutocompleteCodeSnippet[];
   workspaceDir: string;
@@ -48,7 +46,6 @@ export const processNextEditData = async ({
   cursorPosAfterPrevEdit,
   ide,
   configHandler,
-  getDefinitionsFromLsp,
   recentlyEditedRanges,
   recentlyVisitedRanges,
   workspaceDir,
@@ -69,7 +66,6 @@ export const processNextEditData = async ({
     cursorPosBeforeEdit,
     ide,
     configHandler,
-    getDefinitionsFromLsp,
     recentlyEditedRanges,
     recentlyVisitedRanges,
     maxPromptTokens,

@@ -1,6 +1,6 @@
 import os from "os";
 import type { Tool } from "../..";
-import { buildRunTerminalCommandTool } from "@continuedev/shared/tools/definitions/runTerminalCommand";
+import { buildRunTerminalCommandTool } from "../../internal/tools/definitions/runTerminalCommand";
 import {
   evaluateTerminalCommandSecurity,
   type ToolPolicy,

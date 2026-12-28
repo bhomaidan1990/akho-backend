@@ -1,4 +1,4 @@
-import { getUriFileExtension } from "@continuedev/shared/util/uri";
+import { getUriFileExtension } from "../../internal/util/uri";
 import { BracketMatchingService } from "../filtering/BracketMatchingService";
 import {
   CharacterFilter,

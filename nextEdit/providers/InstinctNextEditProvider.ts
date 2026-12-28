@@ -1,5 +1,5 @@
 import { HelperVars } from "../../autocomplete/util/HelperVars.js";
-import { NEXT_EDIT_TEMPLATES } from "@continuedev/shared/llm/constants";
+import { NEXT_EDIT_TEMPLATES } from "../../internal/llm/constants";
 import { INSTINCT_SYSTEM_PROMPT } from "../constants.js";
 import {
   contextSnippetsBlock,

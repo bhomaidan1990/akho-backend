@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import { validateDecompositionPlan } from "@continuedev/shared/subagents/decompositionPlan";
-import { emptyWorkerResult } from "@continuedev/shared/subagents/workerResult";
+import { validateDecompositionPlan } from "../internal/subagents/decompositionPlan";
+import { emptyWorkerResult } from "../internal/subagents/workerResult";
 
 import { executeWritePlanSequentially } from "./writePlanExecutor";
 

@@ -1,4 +1,4 @@
-import { getUriDescription } from "@continuedev/shared/util/uri";
+import { getUriDescription } from "../../internal/util/uri";
 
 import { ToolImpl } from ".";
 import { throwIfFileIsSecurityConcern } from "../../indexing/ignore";

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CODE_REVIEW_GRAPH_ALLOWED_TOOLS } from "@continuedev/shared/context/mcp/mcpPresets";
+import { CODE_REVIEW_GRAPH_ALLOWED_TOOLS } from "../../internal/context/mcp/mcpPresets";
 import {
   adaptCodeReviewGraphPrompt,
   CODE_REVIEW_GRAPH_WITHHELD_TOOL_MAP,

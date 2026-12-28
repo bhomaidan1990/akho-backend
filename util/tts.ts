@@ -2,7 +2,7 @@ import { ChildProcess, spawn } from "child_process";
 import os from "node:os";
 import path from "node:path";
 
-import { removeCodeBlocksAndTrim } from "@continuedev/shared/util";
+import { removeCodeBlocksAndTrim } from "../internal/util/index";
 
 import { readPreferredSpeechBackend } from "./speechBackend";
 import type { IMessenger } from "../protocol/messenger";

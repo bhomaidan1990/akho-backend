@@ -6,8 +6,8 @@ import {
   InternalStdioMcpOptions,
   InternalWebsocketMcpOptions,
 } from "../..";
-import { findMcpPreset } from "@continuedev/shared/context/mcp/mcpPresets";
-import * as ideUtils from "@continuedev/shared/util/ideUtils";
+import { findMcpPreset } from "../../internal/context/mcp/mcpPresets";
+import * as ideUtils from "../../internal/util/ideUtils";
 import MCPConnection, { resolveMcpCommand } from "./MCPConnection";
 import { MCPManagerSingleton } from "./MCPManagerSingleton";
 

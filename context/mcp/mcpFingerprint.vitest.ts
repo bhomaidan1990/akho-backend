@@ -325,7 +325,7 @@ describe("session recovery fingerprint coherence", () => {
   };
   it("preset internal metadata does not invalidate existing trust", async () => {
     const { NEXT_AI_DRAWIO_SESSION_RECOVERY } =
-      await import("@continuedev/shared/context/mcp/mcpPresets");
+      await import("../../internal/context/mcp/mcpPresets");
     expect(mcpFingerprintFields(drawio).sessionRecovery).toBeUndefined();
     expect(mcpServerFingerprint(drawio)).not.toBe(
       mcpServerFingerprint({

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MCPManagerSingleton } from "../context/mcp/MCPManagerSingleton";
-import { callMcpToolTool } from "@continuedev/shared/tools/definitions/callMcpTool";
-import { lsTool } from "@continuedev/shared/tools/definitions/ls";
+import { callMcpToolTool } from "../internal/tools/definitions/callMcpTool";
+import { lsTool } from "../internal/tools/definitions/ls";
 import { callTool, encodeMCPToolUri } from "./callTool";
 import {
   fieldNamesFromValidationMessage,

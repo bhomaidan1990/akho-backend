@@ -8,14 +8,14 @@ import {
 import {
   ContinueError,
   ContinueErrorReason,
-} from "@continuedev/shared/util/errors";
+} from "../../internal/util/errors";
 import { getOptionalStringArg, getStringArg } from "../parseArgs";
 import {
   capSkillDescription,
   capSkillName,
   sanitizeSkillCatalogField,
   truncateSkillContent,
-} from "@continuedev/shared/tools/definitions/readSkill";
+} from "../../internal/tools/definitions/readSkill";
 
 const MAX_LISTED_RESOURCES = 50;
 

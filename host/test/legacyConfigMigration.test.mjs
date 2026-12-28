@@ -6,9 +6,9 @@ import { test } from "node:test";
 
 import { parse as parseYaml } from "yaml";
 
-import { migrateLegacyConfig } from "../src/main/legacyConfigMigration.ts";
-import { appConfigYaml } from "../src/main/providerSettings.ts";
-import { SecretStore } from "../src/main/secretStore.ts";
+import { migrateLegacyConfig } from "../main/legacyConfigMigration.ts";
+import { appConfigYaml } from "../main/providerSettings.ts";
+import { SecretStore } from "../main/secretStore.ts";
 
 const DUMMY = "dummy-plaintext-key-value";
 

@@ -3,7 +3,7 @@
  * An upstream node can explain failures in nodes reachable from it.
  * Time order alone never creates an explanation edge.
  */
-import type { FailureEvent } from "@continuedev/shared/contracts/diagnostics";
+import type { FailureEvent } from "../internal/contracts/diagnostics";
 
 export type DependencyNode =
   | "config"

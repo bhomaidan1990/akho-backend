@@ -1,4 +1,4 @@
-import { NEXT_EDIT_TEMPLATES } from "@continuedev/shared/llm/constants";
+import { NEXT_EDIT_TEMPLATES } from "../internal/llm/constants";
 import { BaseNextEditModelProvider } from "./providers/BaseNextEditProvider.js";
 import { InstinctProvider } from "./providers/InstinctNextEditProvider.js";
 import { MercuryCoderProvider } from "./providers/MercuryCoderNextEditProvider.js";

@@ -15,14 +15,14 @@ import { openedFilesLruCache } from "../../../autocomplete/util/openedFilesLruCa
 import { chunkDocument } from "../../../indexing/chunk/chunk";
 import { FullTextSearchCodebaseIndex } from "../../../indexing/FullTextSearchCodebaseIndex";
 import { LanceDbIndex } from "../../../indexing/LanceDbIndex";
-import { BuiltInToolNames } from "@continuedev/shared/tools/builtIn";
-import { findUriInDirs } from "@continuedev/shared/util/uri";
+import { BuiltInToolNames } from "../../../internal/tools/builtIn";
+import { findUriInDirs } from "../../../internal/util/uri";
 import { callBuiltInTool } from "../../../tools/callTool";
-import { globSearchTool } from "@continuedev/shared/tools/definitions/globSearch";
-import { grepSearchTool } from "@continuedev/shared/tools/definitions/grepSearch";
+import { globSearchTool } from "../../../internal/tools/definitions/globSearch";
+import { grepSearchTool } from "../../../internal/tools/definitions/grepSearch";
 import { lsTool } from "../../../tools/definitions/ls";
 import { readFileTool } from "../../../tools/definitions/readFile";
-import { viewRepoMapTool } from "@continuedev/shared/tools/definitions/viewRepoMap";
+import { viewRepoMapTool } from "../../../internal/tools/definitions/viewRepoMap";
 import { viewSubdirectoryTool } from "../../../tools/definitions/viewSubdirectory";
 
 const DEFAULT_CHUNK_SIZE = 384;

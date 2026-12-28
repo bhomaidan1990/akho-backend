@@ -3,7 +3,7 @@ import { countTokensAsync } from "../../llm/countTokens";
 import {
   ContinueError,
   ContinueErrorReason,
-} from "@continuedev/shared/util/errors";
+} from "../../internal/util/errors";
 
 export async function halfOfContextTokens(model: ILLM): Promise<number> {
   const context = await model.currentContext?.();

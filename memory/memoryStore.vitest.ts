@@ -12,8 +12,8 @@ import type {
 } from "../index";
 import { TransformersJsEmbeddingsProvider } from "../llm/llms/TransformersJsEmbeddingsProvider";
 import { llmStreamChat } from "../llm/streamChat";
-import { convertToolCallStatesToSystemCallsAndOutput } from "@continuedev/shared/tools/systemMessageTools/convertSystemTools";
-import { SystemMessageToolCodeblocksFramework } from "@continuedev/shared/tools/systemMessageTools/toolCodeblocks";
+import { convertToolCallStatesToSystemCallsAndOutput } from "../internal/tools/systemMessageTools/convertSystemTools";
+import { SystemMessageToolCodeblocksFramework } from "../internal/tools/systemMessageTools/toolCodeblocks/index";
 import {
   forgetFactImpl,
   recallMemoryImpl,

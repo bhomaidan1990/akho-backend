@@ -1,4 +1,4 @@
-import { getLastNUriRelativePathParts } from "@continuedev/shared/util/uri";
+import { getLastNUriRelativePathParts } from "../../internal/util/uri";
 import {
   AutocompleteClipboardSnippet,
   AutocompleteCodeSnippet,

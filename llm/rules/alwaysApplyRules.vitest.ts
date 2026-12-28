@@ -5,8 +5,8 @@ import {
   RuleWithSource,
   UserChatMessage,
 } from "../..";
-import { getApplicableRules } from "@continuedev/shared/llm/rules/getSystemMessageWithRules";
-import { RulePolicies } from "@continuedev/shared/llm/rules/types";
+import { getApplicableRules } from "../../internal/llm/rules/getSystemMessageWithRules";
+import { RulePolicies } from "../../internal/llm/rules/types";
 
 describe("Rule application with alwaysApply", () => {
   // Create an always-apply rule

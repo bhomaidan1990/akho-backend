@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { NEXT_EDIT_TEMPLATES } from "@continuedev/shared/llm/constants";
+import { NEXT_EDIT_TEMPLATES } from "../../internal/llm/constants";
 import {
   INSTINCT_USER_PROMPT_PREFIX,
   MERCURY_CURRENT_FILE_CONTENT_CLOSE,

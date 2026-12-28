@@ -1,8 +1,7 @@
 import { ConfigDependentToolParams, Tool } from "..";
-import { deriveOrchestrationAvailability } from "@continuedev/shared/subagents/orchestrationAvailability";
-import { modelSupportsMultiEdit } from "@continuedev/shared/llm/toolSupport";
+import { deriveOrchestrationAvailability } from "../internal/subagents/orchestrationAvailability";
+import { modelSupportsMultiEdit } from "../internal/llm/toolSupport";
 import * as toolDefinitions from "./definitions";
-import { computerControlTool } from "@continuedev/shared/tools/definitions/computerControl";
 import { loadMarkdownSkills } from "../config/markdown/loadMarkdownSkills";
 
 // I'm writing these as functions because we've messed up 3 TIMES by pushing to const, causing duplicate tool definitions on subsequent config loads.
@@ -116,17 +115,7 @@ export const getConfigDependentToolDefinitions = async (
     tools.push(toolDefinitions.expandToolOutputTool);
   }
 
-  if (params.ide.captureScreenshot) {
-    tools.push(toolDefinitions.takeScreenshotTool);
-  }
 
-  // Mouse/keyboard takeover (issue #216) is only offered when the host
-  // can forward to a desktop main process that owns the lease. The
-  // tool itself still asks for permission on every call and main
-  // refuses with control-off until the user enables a lease.
-  if (params.ide.computerControl) {
-    tools.push(computerControlTool);
-  }
 
   if (params.ide.readFileBinary) {
     tools.push(toolDefinitions.readImageTool);
@@ -140,4 +129,4 @@ export const getConfigDependentToolDefinitions = async (
   return tools;
 };
 
-export { serializeTool } from "@continuedev/shared/tools";
+export { serializeTool } from "../internal/tools/index";

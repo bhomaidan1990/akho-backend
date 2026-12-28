@@ -26,8 +26,8 @@ import {
   EditTransactionService,
   EditTransactionStore,
   type SqliteAdapter,
-} from "../src/engine/editTransactions.ts";
-import { workspaceIdForPath } from "../src/ipc/workspaceId.ts";
+} from "../engine/editTransactions.ts";
+import { workspaceIdForPath } from "../ipc/workspaceId.ts";
 
 function nodeSqliteAdapter(dbPath: string): SqliteAdapter {
   const db = new DatabaseSync(dbPath);

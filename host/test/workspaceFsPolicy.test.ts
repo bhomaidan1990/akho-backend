@@ -31,7 +31,7 @@ import {
   type FsIntent,
   type WorkspaceFsPolicy,
   type WorkspaceFsPolicyAuditEvent,
-} from "../src/security/workspaceFsPolicy.ts";
+} from "../security/workspaceFsPolicy.ts";
 
 let base: string;
 let ws: string;

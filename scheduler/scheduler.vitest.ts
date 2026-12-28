@@ -10,7 +10,7 @@ import {
   isValidCron,
   nextCronRun,
   parseCron,
-} from "@continuedev/shared/scheduler/cron";
+} from "../internal/scheduler/cron";
 import { createMockExecutor, RunExecutor, substituteParams } from "./runner";
 import { Scheduler } from "./scheduler";
 import { SchedulerStore } from "./store";

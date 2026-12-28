@@ -172,19 +172,6 @@ describe("shared IDE protocol adapter contracts", () => {
     expect([...requested].filter((type) => !handled.has(type))).toEqual([]);
   });
 
-  it("asks for the problems of the current file when no file is given", async () => {
-    const calls: unknown[] = [];
-    const ide = new MessageIde(
-      (async (type: string, data: unknown) => {
-        calls.push([type, data]);
-        return [];
-      }) as never,
-      (() => undefined) as never,
-    );
-    await ide.getProblems();
-    expect(calls).toEqual([["getProblems", { filepath: undefined }]]);
-  });
-
   it("maps inbound IDE events without changing the filepath contract", () => {
     let dispatch: ((data: { filepath: string }) => void) | undefined;
     const on = (

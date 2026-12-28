@@ -1,8 +1,8 @@
 import {
   modelSupportsMultiEdit,
   modelSupportsNativeTools,
-} from "@continuedev/shared/llm/toolSupport";
-import type { ModelDescription } from "@continuedev/shared";
+} from "../internal/llm/toolSupport";
+import type { ModelDescription } from "../internal/index";
 
 const desc = (
   model: string,

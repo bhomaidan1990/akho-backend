@@ -3,7 +3,6 @@ import * as fs from "node:fs";
 import { fileURLToPath } from "node:url";
 import { normalizeBranchTag } from "../context/retrieval/branchTags.js";
 import {
-  DocumentSymbol,
   FileStatsMap,
   FileType,
   IDE,
@@ -11,10 +10,8 @@ import {
   IdeSettings,
   IndexTag,
   Location,
-  Problem,
   Range,
   RangeInFile,
-  SignatureHelp,
   TerminalOptions,
   Thread,
   ToastType,
@@ -36,25 +33,10 @@ class FileSystemIde implements IDE {
     return Promise.resolve(fs.existsSync(filepath));
   }
 
-  gotoDefinition(location: Location): Promise<RangeInFile[]> {
-    return Promise.resolve([]);
-  }
 
-  gotoTypeDefinition(location: Location): Promise<RangeInFile[]> {
-    return Promise.resolve([]);
-  }
 
-  getSignatureHelp(location: Location): Promise<SignatureHelp | null> {
-    return Promise.resolve(null);
-  }
 
-  getReferences(location: Location): Promise<RangeInFile[]> {
-    return Promise.resolve([]);
-  }
 
-  getDocumentSymbols(fileUri: string): Promise<DocumentSymbol[]> {
-    return Promise.resolve([]);
-  }
 
   onDidChangeActiveTextEditor(callback: (fileUri: string) => void): void {
     return;
@@ -281,9 +263,6 @@ class FileSystemIde implements IDE {
     return [];
   }
 
-  async getProblems(fileUri?: string | undefined): Promise<Problem[]> {
-    return Promise.resolve([]);
-  }
 
   async subprocess(command: string, cwd?: string): Promise<[string, string]> {
     return ["", ""];

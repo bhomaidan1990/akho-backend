@@ -5,7 +5,7 @@ import { ChatMessage, CompletionOptions, LLMOptions } from "../../index.js";
 import {
   renderChatMessage,
   stripImages,
-} from "@continuedev/shared/util/messageContent";
+} from "../../internal/util/messageContent";
 import { BaseLLM } from "../index.js";
 
 import { LlmApiRequestType } from "../openaiTypeConverters.js";

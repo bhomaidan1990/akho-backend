@@ -1,4 +1,4 @@
-import type { WorkerRunSnapshot } from "@continuedev/shared/subagents/workerResult";
+import type { WorkerRunSnapshot } from "../internal/subagents/workerResult";
 import { describe, expect, test } from "vitest";
 
 import { AsyncRunRegistry } from "./registry";

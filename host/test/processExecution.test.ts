@@ -29,7 +29,7 @@ import {
   ProcessExecutionError,
   type ProcessAuditEvent,
   type RawShellPermission,
-} from "../src/security/processExecution.ts";
+} from "../security/processExecution.ts";
 
 let base: string;
 let ws: string;

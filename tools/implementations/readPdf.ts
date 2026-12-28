@@ -5,8 +5,8 @@ import { runInNewContext } from "node:vm";
 import {
   ContinueError,
   ContinueErrorReason,
-} from "@continuedev/shared/util/errors";
-import { getUriPathBasename } from "@continuedev/shared/util/uri";
+} from "../../internal/util/errors";
+import { getUriPathBasename } from "../../internal/util/uri";
 import type {
   PDFDocumentProxy,
   PDFPageProxy,

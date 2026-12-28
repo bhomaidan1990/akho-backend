@@ -2,11 +2,11 @@ import iconv from "iconv-lite";
 import childProcess from "node:child_process";
 import os from "node:os";
 import { parse } from "shell-quote";
-import { hasBinaryImageExtension } from "@continuedev/shared/util/uri";
+import { hasBinaryImageExtension } from "../../internal/util/uri";
 import {
   ContinueError,
   ContinueErrorReason,
-} from "@continuedev/shared/util/errors";
+} from "../../internal/util/errors";
 
 // Default timeout for terminal commands (2 minutes)
 const DEFAULT_TOOL_TIMEOUT_MS = 120_000;

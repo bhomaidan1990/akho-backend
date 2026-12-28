@@ -4,9 +4,9 @@ import * as path from "node:path";
 
 import { getContinueGlobalPath } from "../util/paths";
 import { recordFailure } from "../diagnostics/failureLedger";
-import { describeError } from "@continuedev/shared/util/errorReport";
+import { describeError } from "../internal/util/errorReport";
 
-import { nextCronRun, parseCron } from "@continuedev/shared/scheduler/cron";
+import { nextCronRun, parseCron } from "../internal/scheduler/cron";
 import {
   CreateScheduleInput,
   DEFAULT_RUN_TIMEOUT_MS,
@@ -17,7 +17,7 @@ import {
   ScheduleRun,
   SchedulerAuditEntry,
   SchedulerState,
-} from "@continuedev/shared/scheduler/types";
+} from "../internal/scheduler/types";
 
 /**
  * JSON-file store at ~/.continue/scheduler.json (override with

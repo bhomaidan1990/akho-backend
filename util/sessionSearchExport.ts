@@ -3,11 +3,11 @@
 // Reimplemented in TypeScript for Continue; no goose branding.
 import { BaseSessionMetadata, Session } from "../index.js";
 
-import { renderChatMessage } from "@continuedev/shared/util/messageContent";
+import { renderChatMessage } from "../internal/util/messageContent";
 import type {
   SessionSearchResult,
   SessionExportFormat,
-} from "@continuedev/shared/contracts/history";
+} from "../internal/contracts/history";
 
 export type { SessionSearchResult, SessionExportFormat };
 

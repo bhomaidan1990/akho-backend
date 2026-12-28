@@ -2,7 +2,7 @@ import {
   PROVIDER_USAGE_DAYS,
   ProviderModelUsage,
   ProviderUsageDay,
-} from "@continuedev/shared/contracts/providerUsage";
+} from "../internal/contracts/providerUsage";
 
 /**
  * Pure assembly of Providers-dashboard usage from `tokens_generated`

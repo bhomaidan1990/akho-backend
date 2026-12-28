@@ -58,7 +58,7 @@ vi.mock("../../tools", () => ({
 vi.mock("../../tools/callTool", () => ({
   encodeMCPToolUri: vi.fn(),
 }));
-vi.mock("@continuedev/shared/tools/mcpToolName", () => ({
+vi.mock("../../internal/tools/mcpToolName", () => ({
   getMCPToolName: vi.fn(),
 }));
 vi.mock("../../util/tts", () => ({

@@ -4,7 +4,7 @@ import { CompletionOptions } from "../../index.js";
 import {
   getLastNUriRelativePathParts,
   getShortestUniqueRelativeUriPaths,
-} from "@continuedev/shared/util/uri";
+} from "../../internal/util/uri";
 import {
   AutocompleteCodeSnippet,
   AutocompleteSnippet,

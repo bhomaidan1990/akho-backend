@@ -2,7 +2,7 @@ import { LineStream } from "../diff/util";
 import {
   isMarkdownFile,
   MarkdownBlockStateTracker,
-} from "@continuedev/shared/utils/markdownUtils";
+} from "../internal/utils/markdownUtils";
 
 /**
  * Determines if we should stop at a markdown block based on nested markdown logic.

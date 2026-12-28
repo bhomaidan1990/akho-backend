@@ -2,7 +2,7 @@ import {
   findUriInDirs,
   getUriPathBasename,
   hasBinaryImageExtension,
-} from "@continuedev/shared/util/uri";
+} from "../../internal/util/uri";
 
 import type {
   ChatMessage,
@@ -14,7 +14,7 @@ import type {
 import { ToolImpl } from ".";
 import { throwIfFileIsSecurityConcern } from "../../indexing/ignore";
 import { getModelByRole } from "../../config/util";
-import { renderChatMessage } from "@continuedev/shared/util/messageContent";
+import { renderChatMessage } from "../../internal/util/messageContent";
 import { resolveInputPath, type ResolvedPath } from "../../util/pathResolver";
 import { getNumberArg, getStringArg } from "../parseArgs";
 import {
@@ -28,11 +28,11 @@ import { hasPdfExtension, readPdfPageImage, seesImages } from "./readPdf";
 import {
   modelVisionSupport,
   visionLimitationMessage,
-} from "@continuedev/shared/llm/modelCapabilities";
+} from "../../internal/llm/modelCapabilities";
 import {
   deriveMcpModelCapability,
   type McpModelCapability,
-} from "@continuedev/shared/context/mcp/mcpToolModalities";
+} from "../../internal/context/mcp/mcpToolModalities";
 
 export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 

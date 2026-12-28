@@ -6,7 +6,7 @@ import {
   createMockExecutor,
   runSchedulerCli,
   SchedulerStore,
-} from "core/scheduler";
+} from "../../scheduler/index";
 
 /**
  * Headless `continue run` / `continue schedule …` entry for the desktop
@@ -45,7 +45,7 @@ export async function runHeadlessCli(argv: string[]): Promise<number> {
           >[0],
         ) {
           const [{ ConfigHandler, LLMLogger }, { NodeIde }] = await Promise.all(
-            [import("core/engine"), import("./NodeIde")],
+            [import("../../engine"), import("./NodeIde")],
           );
           const ide = new NodeIde(
             pathToFileURL(resolve(input.workspaceDir ?? workspaceDir)).href,

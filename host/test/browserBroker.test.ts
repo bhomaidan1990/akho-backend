@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { BrowserBroker } from "../src/main/browser/browserBroker.ts";
+import { BrowserBroker } from "../main/browser/browserBroker.ts";
 
 function createBroker() {
   const persisted: Array<[string, string, unknown]> = [];

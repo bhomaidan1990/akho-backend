@@ -16,7 +16,7 @@ import {
   LLMOptions,
   Tool,
 } from "../../index.js";
-import { renderChatMessage } from "@continuedev/shared/util/messageContent";
+import { renderChatMessage } from "../../internal/util/messageContent";
 import { BaseLLM } from "../index.js";
 import {
   fromChatCompletionChunk,

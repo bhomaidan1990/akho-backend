@@ -13,7 +13,7 @@ import {
   type CodebaseIndex,
 } from "../types.js";
 
-import { getUriPathBasename } from "@continuedev/shared/util/uri";
+import { getUriPathBasename } from "../../internal/util/uri";
 import { tagToString } from "../utils.js";
 import { chunkDocument, shouldChunk } from "./chunk.js";
 

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 
-import { dedent } from "@continuedev/shared/util";
+import { dedent } from "../internal/util/index";
 
 import { myersCharDiff, myersDiff } from "./myers";
 

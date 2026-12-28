@@ -1,15 +1,15 @@
-import type { IDE } from "@continuedev/shared";
-import type { IProtocol } from "@continuedev/shared/protocol";
+import type { IDE } from "../../internal/index.ts";
+import type { IProtocol } from "../../internal/protocol/index.ts";
 import type {
   IMessenger,
   Message,
-} from "@continuedev/shared/protocol/messenger";
+} from "../../internal/protocol/messenger/index.ts";
 import {
   describeError,
   errorLogLine,
   redactSecrets,
-} from "@continuedev/shared/util/errorReport";
-import { recordFailure } from "../../../backend/diagnostics/failureLedger.ts";
+} from "../../internal/util/errorReport.ts";
+import { recordFailure } from "../../diagnostics/failureLedger.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 
@@ -60,7 +60,7 @@ export class IPCMessengerBase<
       }
       const msg = checked.message;
       if (
-        msg.messageType === "desktop/requestContextGrowth" &&
+        msg.messageType === "host/requestContextGrowth" &&
         (msg.engineGeneration !== this.engineGeneration ||
           msg.workspaceId !== this.workspaceId)
       )
@@ -211,7 +211,7 @@ export class IPCMessengerBase<
     const promise = this.pending.register(messageId, this.engineGeneration);
     const handler = (msg: Message) => {
       if (
-        messageType === "desktop/requestContextGrowth" &&
+        messageType === "host/requestContextGrowth" &&
         msg.messageType !== messageType
       )
         return;
@@ -241,12 +241,12 @@ export class IPCMessengerBase<
     const cancel = () => {
       this.idListeners.delete(id);
       this.pending.settle(id, false, this.engineGeneration);
-      this.send("desktop/cancelContextGrowth", undefined, id);
+      this.send("host/cancelContextGrowth", undefined, id);
     };
     signal?.addEventListener("abort", cancel, { once: true });
     try {
       const approved = await this.requestWithId(
-        "desktop/requestContextGrowth",
+        "host/requestContextGrowth",
         { chatId, request, expiresAt: Date.now() + DEFAULT_REQUEST_TIMEOUT_MS },
         id,
       );

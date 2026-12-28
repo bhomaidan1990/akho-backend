@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
-import type { FromCoreProtocol, ToCoreProtocol } from "core/engine";
+import type { FromCoreProtocol, ToCoreProtocol } from "../../engine";
 
 globalThis.console = new Console(process.stderr, process.stderr);
 
@@ -48,8 +48,8 @@ async function startEngine(workspaceDir: string) {
     { NodeIde },
     { workspaceIdForPath },
   ] = await Promise.all([
-    import("core/engine"),
-    import("@continuedev/shared/protocol/messenger/reverseMessageIde"),
+    import("../../engine"),
+    import("../../internal/protocol/messenger/reverseMessageIde"),
     import("./applyEdits"),
     import("./IpcMessenger"),
     import("./NodeIde"),
@@ -84,25 +84,11 @@ async function startEngine(workspaceDir: string) {
   if (messenger.engineGeneration && messenger.workspaceId) {
     ide.requestContextGrowth = messenger.requestContextGrowth;
   }
-  ide.captureScreenshot = async () => {
-    const result = await messenger.request("captureScreenshot", undefined);
-    if ("error" in result) {
-      throw new Error(String(result.error));
-    }
-    return result;
-  };
-  // Forward computer control to desktop main, which owns the lease,
-  // indicator, stop control, and platform adapter. Lease and policy
-  // refusals resolve as a result with ok false and a typed error code,
-  // so unlike captureScreenshot an error field here is not a transport
-  // failure and must reach the backend as structured content.
-  ide.computerControl = (request) =>
-    messenger.request("computerControlExecute", request);
   // Only a managed desktop process has a workbench to answer these requests.
   // Use a distinct channel: getCurrentFile etc. are also inbound GUI RPCs.
   if (messenger.workspaceId) {
-    const context = (query: FromCoreProtocol["desktop/context"][0]) =>
-      messenger.request("desktop/context", query);
+    const context = (query: FromCoreProtocol["host/context"][0]) =>
+      messenger.request("host/context", query);
     ide.getCurrentFile = async () => {
       const { current } = await context({ kind: "current" });
       return current && (await ide.fileExists(current.path))
@@ -110,8 +96,6 @@ async function startEngine(workspaceDir: string) {
         : undefined;
     };
     ide.getOpenFiles = async () => (await context({ kind: "open" })).open ?? [];
-    ide.getProblems = async (fileUri) =>
-      (await context({ kind: "problems", fileUri })).problems ?? [];
     ide.getTerminalContents = async () =>
       (await context({ kind: "terminal" })).terminal ?? "";
   }
@@ -188,7 +172,7 @@ async function startEngine(workspaceDir: string) {
   });
 }
 
-async function watchAppConfig(core: import("core/engine").Core) {
+async function watchAppConfig(core: import("../../engine").Core) {
   // Watch only the app-owned runtime config generated from app
   // settings. The legacy global config is never watched or read.
   const appConfigPath =
@@ -208,10 +192,10 @@ async function watchAppConfig(core: import("core/engine").Core) {
 
 async function watchCapabilities(
   workspace: string,
-  core: import("core/engine").Core,
-  ide: import("@continuedev/shared").IDE,
+  core: import("../../engine").Core,
+  ide: import("../../internal/index").IDE,
 ) {
-  const { isCapabilityFile, defaultIgnoreDir } = await import("core/engine");
+  const { isCapabilityFile, defaultIgnoreDir } = await import("../../engine");
   for await (const { filename } of watch(workspace, {
     recursive: true,
     persistent: false,

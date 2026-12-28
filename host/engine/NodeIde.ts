@@ -10,20 +10,19 @@ import type {
   IDE,
   IdeInfo,
   Range,
-  Screenshot,
   SkillFs,
-} from "@continuedev/shared";
+} from "../../internal/index.ts";
 import {
   defaultIgnoresGlob,
   FileSystemIde,
   fileSearchIgnoresGlob,
-} from "core/engine";
+} from "../../engine";
 import ignore from "ignore";
 
 import type {
   BrowserRequest,
   BrowserResult,
-} from "@continuedev/shared/contracts/browser";
+} from "../../internal/contracts/browser.ts";
 
 import { IpcRequestError } from "../ipc/envelope";
 import { getOrCreateInstallationId } from "../security/installationId";
@@ -100,8 +99,6 @@ export class NodeIde extends FileSystemIde {
   private readonly readApprovals = new Map<string, Promise<boolean>>();
   readonly userSkillFs: SkillFs;
 
-  captureScreenshot?: () => Promise<Screenshot[]>;
-  computerControl?: IDE["computerControl"];
   requestContextGrowth?: IDE["requestContextGrowth"];
   browserRequest?: (request: BrowserRequest) => Promise<BrowserResult>;
   browserCancel?: (

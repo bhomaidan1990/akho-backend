@@ -21,7 +21,7 @@ import {
   scanPlaintextSecrets,
   secretNameForCustomProvider,
   toUiPlaintextItems,
-} from "../src/main/secretStore.ts";
+} from "../main/secretStore.ts";
 
 const DUMMY = "sk-dummy-secret-value-12345";
 
@@ -362,7 +362,7 @@ test("3A intercept: edit rotates via SecretStore, remove/list/deleteModel deny t
 
 test("3A cleanup: remove/clearKey deletes secret, UI payload hasKey-only", async () => {
   const { applyProviderSecretCleanup } =
-    await import("../src/main/secretStore.ts");
+    await import("../main/secretStore.ts");
   const { dir, store } = tempStore();
   try {
     await store.set("CUSTOM_BOX_ABC123_API_KEY", DUMMY);

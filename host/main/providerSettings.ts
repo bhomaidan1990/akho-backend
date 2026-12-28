@@ -1,4 +1,4 @@
-import type { SshConnection } from "@continuedev/shared/editor";
+import type { SshConnection } from "../../internal/editor.ts";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import { loopbackPort, validateSsh } from "./ollamaSsh.ts";
 import { SecretStore, secretRef } from "./secretStore.ts";

@@ -2,7 +2,7 @@ import { expect, test } from "vitest";
 import {
   BuiltInToolNames,
   CLIENT_TOOLS_IMPLS,
-} from "@continuedev/shared/tools/builtIn";
+} from "../internal/tools/builtIn";
 import { callBuiltInTool } from "./callTool";
 import {
   getBaseToolDefinitions,
@@ -12,8 +12,6 @@ import {
 test("every advertised built-in tool can be dispatched", async () => {
   const ide = {
     browserRequest: () => {},
-    captureScreenshot: () => {},
-    computerControl: () => {},
     readFileBinary: () => {},
     getWorkspaceDirs: async () => [],
   };

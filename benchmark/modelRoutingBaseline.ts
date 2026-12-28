@@ -2,7 +2,7 @@ import {
   routeModel,
   RoutableModel,
   RoutingRequirements,
-} from "@continuedev/shared/llm/modelRouter";
+} from "../internal/llm/modelRouter";
 
 /**
  * Fixed, versioned selection benchmark for model routing (issue

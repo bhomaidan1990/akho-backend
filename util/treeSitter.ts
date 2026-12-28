@@ -4,7 +4,7 @@ import path from "path";
 
 import { Language, Parser, Query, type Node, type Tree } from "web-tree-sitter";
 import { FileSymbolMap, IDE, SymbolWithRange } from "..";
-import { getUriFileExtension } from "@continuedev/shared/util/uri";
+import { getUriFileExtension } from "../internal/util/uri";
 
 export enum LanguageName {
   CPP = "cpp",

@@ -1,6 +1,6 @@
 import { streamSse } from "../openai-adapters/fetch";
 import { ChatMessage, CompletionOptions } from "../../index.js";
-import { renderChatMessage } from "@continuedev/shared/util/messageContent";
+import { renderChatMessage } from "../../internal/util/messageContent";
 import { BaseLLM } from "../index.js";
 
 export default class Cloudflare extends BaseLLM {

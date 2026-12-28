@@ -1,5 +1,5 @@
-import type { OrchestrationRuntimeState } from "@continuedev/shared/subagents/orchestrationRuntime";
-import { deriveOrchestrationAvailability } from "@continuedev/shared/subagents/orchestrationAvailability";
+import type { OrchestrationRuntimeState } from "../internal/subagents/orchestrationRuntime";
+import { deriveOrchestrationAvailability } from "../internal/subagents/orchestrationAvailability";
 
 import type { ContinueConfig, ILLM } from "../index";
 import { capacitySnapshotForModel } from "../config/capacityTelemetry";

@@ -1,7 +1,7 @@
 import { EventEmitter } from "node:events";
 
-import type { WebReaderStatus } from "@continuedev/shared/contracts/webReader";
-import type { WebReaderMode } from "@continuedev/shared/webSearch/engines";
+import type { WebReaderStatus } from "../internal/contracts/webReader";
+import type { WebReaderMode } from "../internal/webSearch/engines";
 
 import { FetchFunction } from "../index.js";
 import { readBounded } from "./safeFetch";

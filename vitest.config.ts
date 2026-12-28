@@ -23,7 +23,7 @@ export default defineConfig({
     maxWorkers: 1,
     fileParallelism: false,
     include: ["**/*.vitest.ts"],
-    exclude: [...configDefaults.exclude, "**/*.live.vitest.ts"],
+    exclude: [...configDefaults.exclude, "**/*.live.vitest.ts", "host/**", "server/**", "out/**"],
     coverage: {
       provider: "v8",
       reporter: ["text", "json-summary", "lcov"],

@@ -1,5 +1,5 @@
 import { ContextItem } from "../..";
-import { deriveOrchestrationAvailability } from "@continuedev/shared/subagents/orchestrationAvailability";
+import { deriveOrchestrationAvailability } from "../../internal/subagents/orchestrationAvailability";
 import { reconcileJournal, WorkerJournal } from "../../subagents/journal";
 import { asyncRunRegistry } from "../../subagents/registry";
 

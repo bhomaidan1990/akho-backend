@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { LLMConfigurationStatuses } from "@continuedev/shared/llm/constants";
+import { LLMConfigurationStatuses } from "../../internal/llm/constants";
 
 import { parseDelegateTasks } from "./delegateResearch";
 
@@ -662,7 +662,7 @@ describe("delegate_research decomposition plan path", () => {
 
   async function replanArg(requestedMode?: string) {
     const { validateDecompositionPlan } =
-      await import("@continuedev/shared/subagents/decompositionPlan");
+      await import("../../internal/subagents/decompositionPlan");
     const validation = validateDecompositionPlan(plan);
     if (!validation.ok) throw new Error("plan");
     const proposed = structuredClone(plan);

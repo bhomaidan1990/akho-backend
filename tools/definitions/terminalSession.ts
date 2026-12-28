@@ -2,7 +2,7 @@ import type { Tool } from "../..";
 import {
   normalizeTerminalSessionAction,
   terminalSessionTool as sharedTerminalSessionTool,
-} from "@continuedev/shared/tools/definitions/terminalSession";
+} from "../../internal/tools/definitions/terminalSession";
 import {
   evaluateTerminalCommandSecurity,
   type ToolPolicy,

@@ -5,23 +5,23 @@ import * as path from "node:path";
 import {
   DecompositionPlan,
   validateDecompositionPlan,
-} from "@continuedev/shared/subagents/decompositionPlan";
+} from "../internal/subagents/decompositionPlan";
 import {
   ApprovalReason,
   ApprovalState,
   normalizeApprovalState,
   normalizeRepairHistoryEntry,
   RepairHistoryEntry,
-} from "@continuedev/shared/subagents/repairReplan";
+} from "../internal/subagents/repairReplan";
 import {
   CheckRecord,
   normalizeCheckRecord,
-} from "@continuedev/shared/subagents/verification";
-import { redactSecrets } from "@continuedev/shared/util/errorReport";
+} from "../internal/subagents/verification";
+import { redactSecrets } from "../internal/util/errorReport";
 import type {
   WorkerRoutingTrace,
   WorkerSchedulingState,
-} from "@continuedev/shared/subagents/workerResult";
+} from "../internal/subagents/workerResult";
 
 import { getContinueGlobalPath } from "../util/paths";
 

@@ -15,8 +15,8 @@ import {
   ShellRunManager,
   ShellServiceError,
   SHELL_PANEL_LIMITS,
-} from "../src/main/shellService.ts";
-import type { ProcessAuditEvent } from "../src/security/processExecution.ts";
+} from "../main/shellService.ts";
+import type { ProcessAuditEvent } from "../security/processExecution.ts";
 
 let base: string;
 let ws: string;

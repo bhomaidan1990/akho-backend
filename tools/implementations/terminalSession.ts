@@ -2,7 +2,7 @@ import type { ContextItem } from "../..";
 import { ToolImpl } from ".";
 import { getBooleanArg, getOptionalStringArg } from "../parseArgs";
 import { TerminalSessionManager } from "../terminalSessions/terminalSessionManager";
-import { normalizeTerminalSessionAction } from "@continuedev/shared/tools/definitions/terminalSession";
+import { normalizeTerminalSessionAction } from "../../internal/tools/definitions/terminalSession";
 
 import { resolveWorkingDirectory } from "./runTerminalCommand";
 

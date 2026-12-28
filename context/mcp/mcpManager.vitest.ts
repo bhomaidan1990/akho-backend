@@ -13,7 +13,7 @@ import {
   setMcpServerTrust,
   updateMcpServer,
 } from "./mcpManager";
-import { MASKED_MCP_VALUE } from "@continuedev/shared/context/mcp/mcpServerInput";
+import { MASKED_MCP_VALUE } from "../../internal/context/mcp/mcpServerInput";
 import {
   filterUntrustedWorkspaceServers,
   getMcpTrustDiff,

@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import { v4 as uuidv4 } from "uuid";
 
 import { Session } from "..";
-import { NEW_SESSION_TITLE } from "@continuedev/shared/util/constants";
+import { NEW_SESSION_TITLE } from "../internal/util/constants";
 import historyManager from "./history";
 import { getSessionFilePath } from "./paths";
 

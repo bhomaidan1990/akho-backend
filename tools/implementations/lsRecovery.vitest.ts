@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, test, vi } from "vitest";
 
-import { lsTool } from "@continuedev/shared/tools/definitions/ls";
+import { lsTool } from "../../internal/tools/definitions/ls";
 
 import { ToolExtras } from "../..";
 import * as walkDirModule from "../../indexing/walkDir";

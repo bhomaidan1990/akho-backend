@@ -1,5 +1,5 @@
 import { DiffLine } from "..";
-import type { ModelCapability } from "@continuedev/shared";
+import type { ModelCapability } from "../internal/index";
 
 export function isNextEditTest(): boolean {
   const enabled = process.env.NEXT_EDIT_TEST_ENABLED;

@@ -11,7 +11,7 @@
 import {
   CHROME_DEVTOOLS_MAX_IMAGE_CHARS,
   CHROME_DEVTOOLS_MAX_TOOL_OUTPUT_CHARS,
-} from "@continuedev/shared/context/mcp/mcpPresets";
+} from "../../internal/context/mcp/mcpPresets";
 import type { McpToolCallResult } from "./mcpAdapter";
 
 const SENSITIVE_HEADERS = [

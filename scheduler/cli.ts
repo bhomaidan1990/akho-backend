@@ -1,4 +1,4 @@
-import { describeCron, nextCronRun } from "@continuedev/shared/scheduler/cron";
+import { describeCron, nextCronRun } from "../internal/scheduler/cron";
 import { executeHeadlessRun, RunExecutor } from "./runner";
 import { Scheduler } from "./scheduler";
 import { SchedulerStore } from "./store";

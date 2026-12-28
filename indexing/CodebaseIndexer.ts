@@ -13,16 +13,16 @@ import type { IMessenger } from "../protocol/messenger";
 import { extractMinimalStackTraceInfo } from "../util/extractMinimalStackTraceInfo.js";
 import { Logger } from "../util/Logger.js";
 import { getIndexSqlitePath, getLanceDbPath } from "../util/paths.js";
-import { DEFAULT_MAX_CHUNK_SIZE } from "@continuedev/shared/llm/constants";
+import { DEFAULT_MAX_CHUNK_SIZE } from "../internal/llm/constants";
 import {
   findUriInDirs,
   getUriPathBasename,
-} from "@continuedev/shared/util/uri";
+} from "../internal/util/uri";
 
 import { ConfigResult } from "../config/yaml-schema";
 import { ContinueServerClient } from "../continueServer/stubs/client";
 import { LLMError } from "../llm/index.js";
-import { getRootCause } from "@continuedev/shared/util/errors";
+import { getRootCause } from "../internal/util/errors";
 import {
   normalizeBranchTag,
   rememberBranchTag,

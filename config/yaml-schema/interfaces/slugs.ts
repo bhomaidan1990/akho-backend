@@ -1,7 +1,7 @@
 import type {
   FullSlug,
   PackageSlug,
-} from "@continuedev/shared/contracts/profile";
+} from "../../../internal/contracts/profile";
 
 type ProcessWithEnv = {
   env?: Record<string, string | undefined>;

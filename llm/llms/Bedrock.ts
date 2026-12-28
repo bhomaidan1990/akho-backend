@@ -23,7 +23,7 @@ import { safeParseToolCallArgs } from "../../tools/parseArgs.js";
 import {
   renderChatMessage,
   stripImages,
-} from "@continuedev/shared/util/messageContent";
+} from "../../internal/util/messageContent";
 import { parseDataUrl } from "../../util/url.js";
 import { BaseLLM } from "../index.js";
 import { getSecureID } from "../utils/getSecureID.js";

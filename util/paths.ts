@@ -10,7 +10,7 @@ import * as JSONC from "comment-json";
 import dotenv from "dotenv";
 
 import { SerializedContinueConfig } from "../";
-import { defaultConfig } from "@continuedev/shared/config/default";
+import { defaultConfig } from "../internal/config/default";
 import { assertSafeSessionId, resolveWithinRoot } from "./globalPathGuard";
 
 dotenv.config({ quiet: true });

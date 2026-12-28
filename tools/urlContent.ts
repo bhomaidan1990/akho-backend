@@ -9,7 +9,7 @@ import {
   getWebReaderStatus,
   setWebReaderMode,
 } from "../util/crawl4ai";
-import type { WebReaderMode } from "@continuedev/shared/webSearch/engines";
+import type { WebReaderMode } from "../internal/webSearch/engines";
 import { fetchFavicon } from "../util/fetchFavicon";
 import { firecrawlScrape, getFirecrawlConfig } from "../util/firecrawl";
 import { isPrivateHost, safeFetch } from "../util/safeFetch";

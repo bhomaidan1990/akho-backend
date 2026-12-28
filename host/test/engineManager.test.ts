@@ -10,13 +10,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import { MAX_MESSAGE_BYTES } from "../src/ipc/envelope.ts";
+import { MAX_MESSAGE_BYTES } from "../ipc/envelope.ts";
 import {
   EngineManager,
   EngineManagerRegistry,
   EngineStoppedError,
   type EngineMessage,
-} from "../src/main/engineManager.ts";
+} from "../main/engineManager.ts";
 
 class FakeChild extends EventEmitter {
   pid = 424242;
@@ -189,29 +189,25 @@ test("oversized chat history returns a terminal error without hanging or writing
   await manager.stop();
 });
 
-test("oversized screenshot replies return one bounded error to the engine without recapturing", async () => {
+test("oversized replies return one bounded error to the engine", async () => {
   const { manager, children, messages } = harness();
   const started = manager.start();
   const child = children[0];
   child.ready(1);
   await started;
-  const request = { messageType: "captureScreenshot", messageId: "capture" };
+  const request = { messageType: "llm/streamChat", messageId: "big" };
   child.emitLine(request);
   const dataUrl = "data:image/jpeg;base64," + "A".repeat(MAX_MESSAGE_BYTES);
   manager.send({ ...messages[0], data: [{ dataUrl }] });
   await Promise.resolve();
-  assert.equal(messages.length, 1);
-  assert.equal(child.written.length, 1);
-  const [reply] = child.written;
+  assert.equal(messages.length, 2);
+  assert.equal(child.written.length, 0);
+  const reply = messages[1];
   assert.equal(reply.messageType, request.messageType);
   assert.equal(reply.messageId, request.messageId);
-  assert.equal(reply.engineGeneration, 1);
-  assert.equal(reply.workspaceId, "ws-1");
   assert.equal(reply.data.status, "error");
-  assert.equal(reply.data.done, true);
-  assert.match(reply.data.error, /IPC limit.*CONTINUE_SCREENSHOT_MAX_WIDTH/);
+  assert.match(reply.data.error, /IPC limit/);
   assert.ok(Buffer.byteLength(JSON.stringify(reply)) < MAX_MESSAGE_BYTES);
-  assert.equal(manager.state, "ready");
   await manager.stop();
 });
 

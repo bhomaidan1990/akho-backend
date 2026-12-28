@@ -13,7 +13,7 @@ import {
   MAX_SKILL_DESCRIPTION_CHARS,
   readSkillTool,
   truncateSkillContent,
-} from "@continuedev/shared/tools/definitions/readSkill";
+} from "../internal/tools/definitions/readSkill";
 
 describe("skill catalog context budget (issue #84)", () => {
   it("lists small catalogs unchanged", () => {
@@ -103,7 +103,7 @@ describe("skill catalog context budget (issue #84)", () => {
 
   it("loads the shipped multi-step-plan SKILL.md via the real loader", async () => {
     const shipped = readFileSync(
-      new URL("../../desktop/skills/multi-step-plan/SKILL.md", import.meta.url),
+      new URL("../skills/multi-step-plan/SKILL.md", import.meta.url),
       "utf8",
     );
     const files: Record<string, string> = {
@@ -138,7 +138,7 @@ describe("skill catalog context budget (issue #84)", () => {
 
   it("loads the shipped lfm3 SKILL.md via the real loader", async () => {
     const shipped = readFileSync(
-      new URL("../../desktop/skills/lfm3/SKILL.md", import.meta.url),
+      new URL("../skills/lfm3/SKILL.md", import.meta.url),
       "utf8",
     );
     const files: Record<string, string> = {

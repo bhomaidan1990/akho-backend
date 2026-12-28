@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 
 import type { Tool } from "..";
-import { redactSecrets } from "@continuedev/shared/util/errorReport";
+import { redactSecrets } from "../internal/util/errorReport";
 
 import { isProtectedPath } from "../indexing/ignore";
 import { WorkerToolExecutor } from "./orchestrator";

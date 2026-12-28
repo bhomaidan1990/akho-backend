@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { BuiltInToolNames } from "@continuedev/shared/tools/builtIn";
+import { BuiltInToolNames } from "../../internal/tools/builtIn";
 import { callBuiltInTool } from "../callTool";
 import { getBaseToolDefinitions } from "..";
 
@@ -26,31 +26,10 @@ describe("load_tools", () => {
   });
 
   it("confirms the loaded tools", async () => {
-    const [item] = await call({ names: ["remember_fact", "take_screenshot"] });
+    const [item] = await call({ names: ["remember_fact", "recall_memory"] });
     expect(item.content).toBe(
-      "Loaded remember_fact, take_screenshot. Call them directly now.",
+      "Loaded remember_fact, recall_memory. Call them directly now.",
     );
-  });
-
-  it("does not load screenshot for a non-vision model", async () => {
-    const [item] = await call(
-      { names: ["take_screenshot"] },
-      {
-        config: {
-          selectedModelByRole: {
-            chat: {
-              providerName: "ollama",
-              model: "text",
-              title: "Text",
-              capabilities: { uploadImage: false },
-            },
-          },
-        },
-      },
-    );
-    expect(item.content).toContain("This model cannot see images");
-    expect(item.content).toContain("take_screenshot was not loaded");
-    expect(item.content).not.toContain("Call them directly now");
   });
 
   it.each([

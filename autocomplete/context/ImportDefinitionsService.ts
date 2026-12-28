@@ -5,7 +5,7 @@ import {
   getParserForFile,
   getQueryForFile,
 } from "../../util/treeSitter";
-import { findUriInDirs } from "@continuedev/shared/util/uri";
+import { findUriInDirs } from "../../internal/util/uri";
 
 interface FileInfo {
   imports: { [key: string]: RangeInFileWithContents[] };
@@ -98,13 +98,7 @@ export class ImportDefinitionsService {
     };
     for (const match of matches) {
       const startPosition = match.captures[0].node.startPosition;
-      const defs = await this.ide.gotoDefinition({
-        filepath,
-        position: {
-          line: startPosition.row,
-          character: startPosition.column,
-        },
-      });
+      const defs: import("../../index").RangeInFile[] = [];
       fileInfo.imports[match.captures[0].node.text] = await Promise.all(
         defs.map(async (def) => ({
           ...def,

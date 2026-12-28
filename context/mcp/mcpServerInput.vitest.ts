@@ -14,7 +14,7 @@ import {
   unmaskMcpRecord,
   unmaskMcpUrl,
   unmaskMcpValue,
-} from "@continuedev/shared/context/mcp/mcpServerInput";
+} from "../../internal/context/mcp/mcpServerInput";
 
 describe("normalizeMcpServerInput", () => {
   it("accepts a stdio server and normalizes ${VAR} env refs to secret refs", () => {

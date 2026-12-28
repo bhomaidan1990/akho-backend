@@ -1,8 +1,8 @@
-import { modelSelectionKey } from "@continuedev/shared/llm/modelSelection";
+import { modelSelectionKey } from "../internal/llm/modelSelection";
 import { ModelRole } from "./yaml-schema";
 
 import { ContinueConfig, ILLM } from "..";
-import { LLMConfigurationStatuses } from "@continuedev/shared/llm/constants";
+import { LLMConfigurationStatuses } from "../internal/llm/constants";
 import {
   GlobalContext,
   GlobalContextModelSelections,

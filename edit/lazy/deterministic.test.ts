@@ -5,7 +5,7 @@ import path from "node:path";
 import { diff as myersDiff } from "myers-diff";
 import { DiffLine } from "../..";
 import { myersDiff as continueMyersDiff } from "../../diff/myers";
-import { dedent } from "@continuedev/shared/util";
+import { dedent } from "../../internal/util/index";
 import { deterministicApplyLazyEdit } from "./deterministic";
 
 const UNIFIED_DIFF_SYMBOLS = {

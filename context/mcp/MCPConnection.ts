@@ -1,7 +1,7 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { redactMcpSecrets } from "./mcpFingerprint";
 import { recordFailure } from "../../diagnostics/failureLedger";
-import { describeError } from "@continuedev/shared/util/errorReport";
+import { describeError } from "../../internal/util/errorReport";
 import {
   CallToolResultSchema,
   ErrorCode,
@@ -45,14 +45,14 @@ import {
   MCPServerStatus,
   MCPTool,
 } from "../..";
-import { resolveRelativePathInDir } from "@continuedev/shared/util/ideUtils";
+import { resolveRelativePathInDir } from "../../internal/util/ideUtils";
 import {
   GITHUB_MCP_SECRET_NAME,
   mcpPresetToolPolicy,
   type McpPresetToolPolicy,
-} from "@continuedev/shared/context/mcp/mcpPresets";
+} from "../../internal/context/mcp/mcpPresets";
 import { getEnvPathFromUserShell } from "../../util/shellPath";
-import { maskMcpSessionRecoveryForDisplay } from "@continuedev/shared/context/mcp/mcpSessionRecovery";
+import { maskMcpSessionRecoveryForDisplay } from "../../internal/context/mcp/mcpSessionRecovery";
 import { getOauthToken } from "./MCPOauth";
 import {
   MCP_ADVERTISED_CLIENT_CAPABILITIES,

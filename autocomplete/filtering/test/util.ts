@@ -1,7 +1,7 @@
 import { expect } from "vitest";
 import MockLLM from "../../../llm/llms/Mock";
 import { testConfigHandler, testIde } from "../../../test/fixtures";
-import { joinPathsToUri } from "@continuedev/shared/util/uri";
+import { joinPathsToUri } from "../../../internal/util/uri";
 import { CompletionProvider } from "../../CompletionProvider";
 import { AutocompleteInput } from "../../util/types";
 
@@ -47,7 +47,6 @@ export async function testAutocompleteFiltering(
     ide,
     async () => llm,
     () => {},
-    async () => [],
   );
 
   const line = prefix.split("\n").length - 1;

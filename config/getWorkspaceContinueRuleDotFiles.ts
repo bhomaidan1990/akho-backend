@@ -1,6 +1,6 @@
 import { ConfigValidationError } from "./yaml-schema";
 import { IDE, RuleWithSource } from "..";
-import { joinPathsToUri } from "@continuedev/shared/util/uri";
+import { joinPathsToUri } from "../internal/util/uri";
 export const SYSTEM_PROMPT_DOT_FILE = ".continuerules";
 
 export async function getWorkspaceContinueRuleDotFiles(ide: IDE) {

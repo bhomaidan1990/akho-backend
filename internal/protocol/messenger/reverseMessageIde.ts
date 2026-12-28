@@ -161,9 +161,6 @@ export class ReverseMessageIde {
       return this.ide.getFileResults(data.pattern, data.maxResults);
     });
 
-    this.on("getProblems", (data) => {
-      return this.ide.getProblems(data.filepath);
-    });
 
     this.on("subprocess", (data) => {
       return this.ide.subprocess(data.command, data.cwd);
@@ -185,24 +182,9 @@ export class ReverseMessageIde {
       return this.ide.isWorkspaceRemote();
     });
 
-    this.on("gotoDefinition", (data) => {
-      return this.ide.gotoDefinition(data.location);
-    });
 
-    this.on("gotoTypeDefinition", (data) => {
-      return this.ide.gotoTypeDefinition(data.location);
-    });
 
-    this.on("getSignatureHelp", (data) => {
-      return this.ide.getSignatureHelp(data.location);
-    });
 
-    this.on("getReferences", (data) => {
-      return this.ide.getReferences(data.location);
-    });
 
-    this.on("getDocumentSymbols", (data) => {
-      return this.ide.getDocumentSymbols(data.textDocumentIdentifier);
-    });
   }
 }

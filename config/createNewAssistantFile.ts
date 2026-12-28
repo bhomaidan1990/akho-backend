@@ -1,5 +1,5 @@
 import { IDE } from "..";
-import { joinPathsToUri } from "@continuedev/shared/util/uri";
+import { joinPathsToUri } from "../internal/util/uri";
 
 const DEFAULT_ASSISTANT_FILE = `# Example configuration file. Replace every example model id with
 # a discovered or provider-documented model id from your settings.

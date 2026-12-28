@@ -1,9 +1,9 @@
-import { getBrowserAuditLog } from "core/audit/browserAuditLog";
-import { getDurableAuditLog } from "core/audit/durableAuditLog";
+import { getBrowserAuditLog } from "../../../audit/browserAuditLog.ts";
+import { getDurableAuditLog } from "../../../audit/durableAuditLog.ts";
 import type {
   AuditAppendInput,
   BrowserAuditAppendInput,
-} from "@continuedev/shared/contracts/audit";
+} from "../../../internal/contracts/audit.ts";
 
 /**
  * Narrow Node-only boundary between Desktop main and the shared audit

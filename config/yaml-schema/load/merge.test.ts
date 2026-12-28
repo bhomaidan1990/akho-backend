@@ -1,5 +1,5 @@
 import { describe, expect, it } from "@jest/globals";
-import type { RequestOptions } from "@continuedev/shared/config/yaml-schema/schemas/models";
+import type { RequestOptions } from "../../../internal/config/yaml-schema/schemas/models";
 import { mergeConfigYamlRequestOptions } from "./merge.js";
 
 describe("mergeConfigYamlRequestOptions", () => {

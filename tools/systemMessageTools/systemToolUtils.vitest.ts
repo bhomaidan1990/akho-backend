@@ -2,7 +2,7 @@ import { describe, expect, test } from "vitest";
 import {
   closeTag,
   splitAtCodeblocksAndNewLines,
-} from "@continuedev/shared/tools/systemMessageTools/systemToolUtils";
+} from "../../internal/tools/systemMessageTools/systemToolUtils";
 
 describe("closeTag", () => {
   const testCases = [

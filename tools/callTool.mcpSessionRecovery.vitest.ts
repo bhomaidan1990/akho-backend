@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MCPManagerSingleton } from "../context/mcp/MCPManagerSingleton";
-import { callMcpToolTool } from "@continuedev/shared/tools/definitions/callMcpTool";
+import { callMcpToolTool } from "../internal/tools/definitions/callMcpTool";
 import { callTool, encodeMCPToolUri } from "./callTool";
-import { computeMcpSessionRecoveryApprovalBinding } from "@continuedev/shared/context/mcp/mcpSessionRecovery";
+import { computeMcpSessionRecoveryApprovalBinding } from "../internal/context/mcp/mcpSessionRecovery";
 
 /**
  * Generic session-state recovery (issue 440). Fixture stateful server

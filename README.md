@@ -1,28 +1,54 @@
-# Akho
+# akho-backend
 
-## Dependencies
+Backend for Akho: agent core, host services, HTTP and WebSocket transport.
+Split from bhomaidan1990/akho with history preserved. No shared package,
+no Electron, no computer control, no LSP.
 
-```bash
-sudo apt install xdotool
-# MCP server
-uv tool install code-review-graph==2.4.0.1
-#  run from the repo root
-code-review-graph build
-```
-
-## Setup
+## Run with Docker
 
 ```bash
-npm install
-npm run build -w gui && npm run build --prefix desktop
+AKHO_TOKEN=change-me WORKSPACE_DIR=/path/to/workspace docker compose up --build
+curl http://127.0.0.1:8080/healthz
+curl -H "Authorization: Bearer change-me" http://127.0.0.1:8080/api/workspaces
 ```
 
-## Start
+The backend binds localhost by default in compose. Workspace access is
+equivalent to shell access: never expose it publicly without auth and TLS.
+Provider keys come from environment variables or a local `.env` file
+(see compose `env_file`); Ollama on the host is reached through
+`host.docker.internal` (`OLLAMA_URL`).
+
+## Run locally
 
 ```bash
-npm run start --prefix desktop
+npm ci
+npm run build
+AKHO_TOKEN=change-me AKHO_WORKSPACES=/path/to/workspace npm start
 ```
 
-If Electron fails to start because the sandbox is unavailable in your
-Linux environment, retry with `ELECTRON_DISABLE_SANDBOX=1` prefixed.
-That disables the Chromium sandbox, so prefer the plain command.
+Without `AKHO_TOKEN`, a token is generated at `$AKHO_DATA_DIR/token`.
+
+## API
+
+- `GET /healthz` health, no auth
+- `GET /api/workspaces` list registered workspaces, auth required
+- `POST /api/workspaces` register `{"path": "..."}` under `AKHO_WORKSPACE_ROOT`
+- `GET /api/workspaces/:id/files?path=.` list workspace files
+- `GET|PUT /api/workspaces/:id/file?path=rel/path` read or write a text file
+- `WS /ws?workspace=<id>` envelope protocol, see `contracts/protocol.json`
+  and `contracts/fixtures.json`. Regenerate with `npm run contracts`.
+
+Each workspace runs one engine child process supervised by the server.
+Frontend, code editor, and Chrome extension live in their own repos and
+connect over this API.
+
+## Test
+
+```bash
+npx tsc -p . --noEmit
+npm run build
+npm run test:server
+npm run vitest
+npm test
+npm run test:host
+```

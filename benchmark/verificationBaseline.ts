@@ -1,10 +1,10 @@
-import { DecompositionSubtask } from "@continuedev/shared/subagents/decompositionPlan";
-import { checkTypedWorkerResult } from "@continuedev/shared/subagents/sequentialExecution";
+import { DecompositionSubtask } from "../internal/subagents/decompositionPlan";
+import { checkTypedWorkerResult } from "../internal/subagents/sequentialExecution";
 import {
   VerificationInput,
   verifyDeterministically,
-} from "@continuedev/shared/subagents/verification";
-import { WorkerResult } from "@continuedev/shared/subagents/workerResult";
+} from "../internal/subagents/verification";
+import { WorkerResult } from "../internal/subagents/workerResult";
 
 /**
  * Fixed, versioned verification benchmark (issue #9, M3 parent

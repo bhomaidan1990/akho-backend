@@ -36,7 +36,7 @@ import { LLMClasses, llmFromDescription } from "../llm/llms";
 import { LLMReranker } from "../llm/llms/llm";
 import TransformersJsEmbeddingsProvider from "../llm/llms/TransformersJsEmbeddingsProvider";
 import { getAllPromptFiles } from "../promptFiles/getPromptFiles";
-import { copyOf } from "@continuedev/shared/util";
+import { copyOf } from "../internal/util/index";
 import { GlobalContext } from "../util/GlobalContext";
 import mergeJson from "../util/merge";
 import {
@@ -50,9 +50,9 @@ import {
 import { loadJsonMcpConfigs } from "../context/mcp/json/loadJsonMcpConfigs";
 import { filterUntrustedWorkspaceServers } from "../context/mcp/workspaceTrust";
 import { getBaseToolDefinitions, serializeTool } from "../tools";
-import { resolveRelativePathInDir } from "@continuedev/shared/util/ideUtils";
+import { resolveRelativePathInDir } from "../internal/util/ideUtils";
 import { getWorkspaceRcConfigs } from "./json/loadRcConfigs";
-import { modifyAnyConfigWithSharedConfig } from "@continuedev/shared/config/sharedConfig";
+import { modifyAnyConfigWithSharedConfig } from "../internal/config/sharedConfig";
 import {
   getModelByRole,
   isSupportedLanceDbCpuTargetForLinux,

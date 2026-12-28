@@ -1,4 +1,4 @@
-import { modifyAnyConfigWithSharedConfig } from "@continuedev/shared/config/sharedConfig";
+import { modifyAnyConfigWithSharedConfig } from "../../internal/config/sharedConfig";
 import { expect, test, vi } from "vitest";
 import type { ToolExtras } from "../..";
 import {

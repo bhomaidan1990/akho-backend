@@ -1,12 +1,12 @@
 import type {
   DecompositionPlan,
   DecompositionSubtask,
-} from "@continuedev/shared/subagents/decompositionPlan";
+} from "../internal/subagents/decompositionPlan";
 import type {
   WorkerResult,
   WorkerSnapshot,
-} from "@continuedev/shared/subagents/workerResult";
-import { emptyWorkerResult } from "@continuedev/shared/subagents/workerResult";
+} from "../internal/subagents/workerResult";
+import { emptyWorkerResult } from "../internal/subagents/workerResult";
 
 /**
  * Sequential write-plan execution (issue #25, M5.S2).

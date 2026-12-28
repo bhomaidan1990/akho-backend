@@ -2,7 +2,7 @@ import ignore from "ignore";
 
 import { ToolImpl } from ".";
 import { walkDir } from "../../indexing/walkDir";
-import { findUriInDirs } from "@continuedev/shared/util/uri";
+import { findUriInDirs } from "../../internal/util/uri";
 
 import { resolveInputPath } from "../../util/pathResolver";
 import {

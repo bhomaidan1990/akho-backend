@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { LLMConfigurationStatuses } from "@continuedev/shared/llm/constants";
+import { LLMConfigurationStatuses } from "../internal/llm/constants";
 
 import { ContinueConfig, ILLM } from "..";
 import { createRoutedCritic } from "./verification";

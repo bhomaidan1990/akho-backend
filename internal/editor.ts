@@ -1,19 +1,17 @@
+import type { IDE, RangeInFileWithNextEditInfo } from "./index";
 import type {
   AutocompleteInput,
   CompletionSuggestion,
 } from "./contracts/autocomplete";
-import type { IDE, Problem, RangeInFileWithNextEditInfo } from "./index";
 
 export type WorkbenchQuery =
   | { kind: "current" }
   | { kind: "open" }
-  | { kind: "problems"; fileUri?: string }
   | { kind: "terminal" };
 
 export interface WorkbenchContext {
   current?: Awaited<ReturnType<IDE["getCurrentFile"]>>;
   open?: string[];
-  problems?: Problem[];
   terminal?: string;
 }
 
@@ -350,9 +348,4 @@ export interface Desktop {
   onPlanState(handler: (state: PlanPanelState) => void): void;
   platform: string;
   popupMenu(label: string, x: number, y: number): void;
-  lspRequest(method: string, params: unknown): Promise<unknown>;
-  lspNotify(method: string, params: unknown): Promise<void>;
-  onLspDiagnostics(
-    handler: (value: { uri: string; diagnostics: unknown[] }) => void,
-  ): void;
 }

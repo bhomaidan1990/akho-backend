@@ -11,7 +11,7 @@ import {
   type BrowserAuditAppendInput,
   type BrowserAuditListResult,
   type DurableBrowserAuditEntry,
-} from "@continuedev/shared/contracts/audit";
+} from "../internal/contracts/audit";
 import { getAuditLogPath } from "../util/paths.js";
 import { withAuditProcessLock } from "./processLock";
 

@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   fingerprintFailure,
   normalizeFailureMessage,
-} from "@continuedev/shared/util/errorReport";
+} from "../internal/util/errorReport";
 
 import { defaultDiagnosticsDir, FailureLedger } from "./failureLedger";
 

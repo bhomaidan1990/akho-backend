@@ -7,8 +7,8 @@ import {
   lsTool,
   readFileRangeTool,
   readFileTool,
-} from "@continuedev/shared/tools/definitions";
-import { redactSecrets } from "@continuedev/shared/util/errorReport";
+} from "../internal/tools/definitions/index";
+import { redactSecrets } from "../internal/util/errorReport";
 
 import { fileGlobSearchImpl } from "../tools/implementations/globSearch";
 import { grepSearchImpl } from "../tools/implementations/grepSearch";

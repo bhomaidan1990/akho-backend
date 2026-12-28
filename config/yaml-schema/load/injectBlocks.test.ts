@@ -1,6 +1,6 @@
 import { Registry } from "../interfaces/index.js";
 import { PackageIdentifier } from "../interfaces/slugs.js";
-import { ConfigYaml } from "@continuedev/shared/config/yaml-schema/schemas/index";
+import { ConfigYaml } from "../../../internal/config/yaml-schema/schemas/index";
 import { unrollBlocks } from "./unroll.js";
 
 // Mock Registry for testing

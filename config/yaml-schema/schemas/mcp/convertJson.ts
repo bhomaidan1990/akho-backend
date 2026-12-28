@@ -3,7 +3,7 @@ import type {
   MCPServer,
   SseMcpServer,
   StdioMcpServer,
-} from "@continuedev/shared/config/yaml-schema/schemas/mcp/index";
+} from "../../../../internal/config/yaml-schema/schemas/mcp/index";
 import type {
   HttpMcpJsonConfig,
   McpJsonConfig,

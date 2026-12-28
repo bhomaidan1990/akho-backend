@@ -2,12 +2,12 @@ import { ToolExtras } from "../..";
 import { listMcpDiscoveryServers } from "../../context/mcp/mcpDiscoveryServers";
 import { recordToolingTrace } from "../../diagnostics/toolingTrace";
 import { ToolImpl } from ".";
-import { summarizeMcpInputSchema } from "@continuedev/shared/tools/mcpArgumentValidation";
-import { mcpPresetToolModalities } from "@continuedev/shared/context/mcp/mcpPresets";
+import { summarizeMcpInputSchema } from "../../internal/tools/mcpArgumentValidation";
+import { mcpPresetToolModalities } from "../../internal/context/mcp/mcpPresets";
 import {
   evaluateMcpToolCapability,
   resolveMcpToolModalities,
-} from "@continuedev/shared/context/mcp/mcpToolModalities";
+} from "../../internal/context/mcp/mcpToolModalities";
 import { MCPManagerSingleton } from "../../context/mcp/MCPManagerSingleton";
 import { mcpModelCapability } from "./readImage";
 
@@ -18,7 +18,7 @@ export {
   validateMcpToolArguments,
   validateMcpToolArgumentsDetailed,
   type McpArgumentValidation,
-} from "@continuedev/shared/tools/mcpArgumentValidation";
+} from "../../internal/tools/mcpArgumentValidation";
 
 const MAX_DISCOVERY_RESULTS = 5;
 // 160 (was 200) so per-tool modality annotation (issue 446) fits

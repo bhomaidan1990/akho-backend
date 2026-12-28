@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { BuiltInToolNames } from "@continuedev/shared/tools/builtIn";
+import { BuiltInToolNames } from "../../internal/tools/builtIn";
 import {
   classifyToolRisk,
   decidePermission,
   makeAuditEntry,
   validatePermissionRule,
-} from "@continuedev/shared/tools/permissions/permissionModes";
+} from "../../internal/tools/permissions/permissionModes";
 
 describe("interactive terminal permission policy", () => {
   const base = {

@@ -38,7 +38,7 @@ import {
   ThinkingChatMessage,
   ToolCallDelta,
 } from "..";
-import { stripImages } from "@continuedev/shared/util/messageContent";
+import { stripImages } from "../internal/util/messageContent";
 
 function appendReasoningFieldsIfSupported(
   msg: ChatCompletionAssistantMessageParam & {

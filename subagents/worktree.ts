@@ -4,13 +4,13 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
-import type { WorkerDiffSummary } from "@continuedev/shared/subagents/workerResult";
+import type { WorkerDiffSummary } from "../internal/subagents/workerResult";
 import {
   assessApplyVerification,
   CheckOutcome,
   CheckRecord,
   parseCheckRecords,
-} from "@continuedev/shared/subagents/verification";
+} from "../internal/subagents/verification";
 
 import { getContinueGlobalPath } from "../util/paths";
 

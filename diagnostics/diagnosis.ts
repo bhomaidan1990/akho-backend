@@ -13,11 +13,11 @@ import type {
   DiagnosisEvidence,
   DiagnosisReport,
   FailureEvent,
-} from "@continuedev/shared/contracts/diagnostics";
+} from "../internal/contracts/diagnostics";
 import {
   normalizeFailureMessage,
   redactSecrets,
-} from "@continuedev/shared/util/errorReport";
+} from "../internal/util/errorReport";
 import {
   canExplain,
   classifyNode,

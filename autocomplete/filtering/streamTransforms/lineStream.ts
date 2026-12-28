@@ -6,7 +6,7 @@ import { LineStream } from "../../../diff/util";
 import {
   headerIsMarkdown,
   isMarkdownFile,
-} from "@continuedev/shared/utils/markdownUtils";
+} from "../../../internal/utils/markdownUtils";
 import { processBlockNesting as processBlockNestingUtil } from "../../../utils/streamMarkdownUtils";
 
 export { filterCodeBlockLines } from "./filterCodeBlock";

@@ -3,7 +3,7 @@ import type { FileType, IDE } from "../";
 import {
   findUriInDirs,
   getUriPathBasename,
-} from "@continuedev/shared/util/uri";
+} from "../internal/util/uri";
 import { getGlobalContinueIgArray } from "./continueignore";
 import { defaultIgnoreFileAndDir } from "./ignore";
 import { getIgnoreContext } from "./walkDir";

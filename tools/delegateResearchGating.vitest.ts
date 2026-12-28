@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 
-import { SUBAGENT_PHASE_A_LIMITS } from "@continuedev/shared/subagents/workerResult";
-import { BuiltInToolNames } from "@continuedev/shared/tools/builtIn";
+import { SUBAGENT_PHASE_A_LIMITS } from "../internal/subagents/workerResult";
+import { BuiltInToolNames } from "../internal/tools/builtIn";
 
 import { getConfigDependentToolDefinitions } from "./index";
 
@@ -112,7 +112,7 @@ test("delegate_status is also advertised for write-only asynchronous runs", asyn
 
 test("delegate_status permission: inspect read-only, cancel and retry require permission", async () => {
   const { delegateStatusTool } =
-    await import("@continuedev/shared/tools/definitions/delegateStatus");
+    await import("../internal/tools/definitions/delegateStatus");
   expect(delegateStatusTool.readonly).toBe(false);
   expect(delegateStatusTool.defaultToolPolicy).toBe("allowedWithPermission");
   const evaluate = delegateStatusTool.evaluateToolCallPolicy!;

@@ -21,8 +21,8 @@ import {
   mcpPresetToolPolicy,
   PENPOT_MCP_SECRET_NAME,
   PENPOT_MCP_URL,
-} from "@continuedev/shared/context/mcp/mcpPresets";
-import { normalizeMcpServerInput } from "@continuedev/shared/context/mcp/mcpServerInput";
+} from "../../internal/context/mcp/mcpPresets";
+import { normalizeMcpServerInput } from "../../internal/context/mcp/mcpServerInput";
 import {
   mcpSecretLookup,
   resolveMcpSecretRefs,

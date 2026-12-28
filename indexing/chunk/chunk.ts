@@ -4,7 +4,7 @@ import { supportedLanguages } from "../../util/treeSitter.js";
 import {
   getUriFileExtension,
   getUriPathBasename,
-} from "@continuedev/shared/util/uri";
+} from "../../internal/util/uri";
 
 import { basicChunker } from "./basic.js";
 import { codeChunker } from "./code.js";

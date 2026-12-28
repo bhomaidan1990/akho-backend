@@ -3,7 +3,7 @@ import * as os from "os";
 import * as path from "path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MCPManagerSingleton } from "../context/mcp/MCPManagerSingleton";
-import { callMcpToolTool } from "@continuedev/shared/tools/definitions/callMcpTool";
+import { callMcpToolTool } from "../internal/tools/definitions/callMcpTool";
 import { callTool, encodeMCPToolUri } from "./callTool";
 
 const SECRET = "sk-ledger-secret-value-1234567890";

@@ -456,18 +456,15 @@ export class EngineManager {
     let line = JSON.stringify(stamped);
     const child = this.child;
     if (child && Buffer.byteLength(line) > MAX_MESSAGE_BYTES) {
-      const captureReply = msg.messageType === "captureScreenshot";
       line = JSON.stringify({
         ...stamped,
         data: {
           done: true,
           status: "error",
-          error: captureReply
-            ? `Screenshot exceeds the ${MAX_MESSAGE_BYTES}-byte IPC limit. Lower CONTINUE_SCREENSHOT_MAX_WIDTH and restart the app.`
-            : `Request exceeds the ${MAX_MESSAGE_BYTES}-byte IPC limit. Start a new chat with a smaller batch or downscale large images.`,
+          error: `Request exceeds the ${MAX_MESSAGE_BYTES}-byte IPC limit. Start a new chat with a smaller batch or downscale large images.`,
         },
       });
-      if (!captureReply) {
+      {
         const generation = this.generation;
         queueMicrotask(() => this.handleLine(child, generation, line));
         return;

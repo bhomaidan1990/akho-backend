@@ -5,8 +5,8 @@ import * as path from "node:path";
 
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
-import { verifyDeterministically } from "@continuedev/shared/subagents/verification";
-import type { WorkerDiffSummary } from "@continuedev/shared/subagents/workerResult";
+import { verifyDeterministically } from "../internal/subagents/verification";
+import type { WorkerDiffSummary } from "../internal/subagents/workerResult";
 
 import type { WriteWorktree } from "./worktree";
 

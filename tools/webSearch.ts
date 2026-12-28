@@ -11,7 +11,7 @@ import {
   webSearchEngine,
   WebSearchEngineId,
   WebSearchStatus,
-} from "@continuedev/shared/webSearch/engines";
+} from "../internal/webSearch/engines";
 
 import { getDurableAuditLog } from "../audit/durableAuditLog";
 import { ContextItem, ExperimentalConfig, FetchFunction } from "..";

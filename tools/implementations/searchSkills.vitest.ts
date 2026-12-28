@@ -37,12 +37,12 @@ describe("rankSkills", () => {
   it("searches and reads the shipped LFM3 skill for an image/file task", async () => {
     const files: Record<string, string> = {
       "file:///ws/.continue/skills/lfm3/SKILL.md": readFileSync(
-        new URL("../../../desktop/skills/lfm3/SKILL.md", import.meta.url),
+        new URL("../../skills/lfm3/SKILL.md", import.meta.url),
         "utf8",
       ),
       "file:///ws/.continue/skills/chrome-devtools/SKILL.md": readFileSync(
         new URL(
-          "../../../desktop/skills/chrome-devtools/SKILL.md",
+          "../../skills/chrome-devtools/SKILL.md",
           import.meta.url,
         ),
         "utf8",

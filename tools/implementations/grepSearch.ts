@@ -3,7 +3,7 @@ import { ContextItem } from "../..";
 import {
   ContinueError,
   ContinueErrorReason,
-} from "@continuedev/shared/util/errors";
+} from "../../internal/util/errors";
 import { throwIfFileIsSecurityConcern } from "../../indexing/ignore";
 import { formatGrepSearchResults } from "../../util/grepSearch";
 import { resolveInputPath } from "../../util/pathResolver";

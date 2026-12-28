@@ -1,4 +1,4 @@
-import { MCP_PRESETS } from "@continuedev/shared/context/mcp/mcpPresets";
+import { MCP_PRESETS } from "../../internal/context/mcp/mcpPresets";
 import type { InternalMcpOptions, MCPServerStatus } from "../..";
 import { MCPManagerSingleton } from "./MCPManagerSingleton";
 import { readDisabledMcpServers } from "./mcpDisabledStore";

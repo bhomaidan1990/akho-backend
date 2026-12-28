@@ -32,11 +32,11 @@ import type {
   FailureRecoveryOutcome,
   FailureSeverity,
   RecurringFailureIssue,
-} from "@continuedev/shared/contracts/diagnostics";
+} from "../internal/contracts/diagnostics.ts";
 import {
   isModelKindClass,
   normalizeModelKindClass,
-} from "@continuedev/shared/llm/modelKind";
+} from "../internal/llm/modelKind.ts";
 import {
   fingerprintFailure,
   redactSecrets,
@@ -44,7 +44,7 @@ import {
   isEngineShutdownNoise,
   normalizeFailureMessage,
   type ErrorReport,
-} from "@continuedev/shared/util/errorReport";
+} from "../internal/util/errorReport.ts";
 
 export const MAX_FAILURE_EVENTS = 5000;
 export const MAX_FAILURE_AGE_MS = 90 * 24 * 60 * 60 * 1000;

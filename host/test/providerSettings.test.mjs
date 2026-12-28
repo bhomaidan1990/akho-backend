@@ -14,7 +14,7 @@ import {
   tailscaleApprovalUrl,
   validateSsh,
   watchOllamaSsh,
-} from "../src/main/ollamaSsh.ts";
+} from "../main/ollamaSsh.ts";
 import {
   appConfigYaml,
   harvestCustomModels,
@@ -24,7 +24,7 @@ import {
   removeProviderSettings,
   saveProviderSettings,
   toUiProviders,
-} from "../src/main/providerSettings.ts";
+} from "../main/providerSettings.ts";
 
 // App config generated from settings; the name argument of the old
 // managed generator is gone, experimental/imported ride in appConfig.
@@ -45,7 +45,7 @@ const sshModelsOverlayYaml = (providers) => {
   );
   return stringifyYaml({ models });
 };
-import { SecretStore } from "../src/main/secretStore.ts";
+import { SecretStore } from "../main/secretStore.ts";
 
 const DUMMY = "sk-dummy-secret-value-12345";
 const ROTATED = "sk-rotated-secret-value-67890";
@@ -1155,7 +1155,7 @@ test("app config honors a migrated secretRef on a provider", async () => {
 
 test("cleanSshTitle migrates combined machine+model label, preserves user rename", async () => {
   const { cleanSshTitle } =
-    await import("../src/main/providerSettings.ts").catch(() => ({}));
+    await import("../main/providerSettings.ts").catch(() => ({}));
   if (!cleanSshTitle) return; // TS source import covered by build in CI
   assert.equal(
     cleanSshTitle("Jetson Mistral", ["mistral-5-nano:latest"]),
@@ -1169,7 +1169,7 @@ test("cleanSshTitle migrates combined machine+model label, preserves user rename
 });
 
 test("deriveSshLabel precedence: alias, host alias, user@host, SSH", async () => {
-  const { deriveSshLabel } = await import("../src/main/providerSettings.ts");
+  const { deriveSshLabel } = await import("../main/providerSettings.ts");
   const base = { id: "x", provider: "ollama", models: ["alpha-1:latest"] };
   assert.equal(
     deriveSshLabel({

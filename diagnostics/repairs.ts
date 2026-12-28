@@ -24,8 +24,8 @@ import type {
   RepairId,
   RepairPreview,
   RepairPreviewInput,
-} from "@continuedev/shared/contracts/diagnostics";
-import { redactSecrets } from "@continuedev/shared/util/errorReport";
+} from "../internal/contracts/diagnostics";
+import { redactSecrets } from "../internal/util/errorReport";
 
 import { SPEECH_BACKENDS, type SpeechBackend } from "../util/speechBackend";
 

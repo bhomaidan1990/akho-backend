@@ -9,7 +9,7 @@ import {
   referencedNames,
   secretReferenceNames,
   WithheldEnvLog,
-} from "../src/main/engineEnv.ts";
+} from "../main/engineEnv.ts";
 
 function folders(t: TestContext, files: Record<string, string>) {
   const dir = mkdtempSync(join(tmpdir(), "continue-engine-env-"));
@@ -107,10 +107,10 @@ test("references are found in every config file the engine reads", (t) => {
 test("withheld env log is count-only and once per app run", () => {
   const log = new WithheldEnvLog();
   const first = log.message(["OTHER", "MY_TOOL"]);
-  assert.match(first, /withheld 2 variables/);
-  assert.match(first, /CONTINUE_ENGINE_ENV/);
-  assert.match(first, /CONTINUE_DEBUG_ENGINE_ENV=1/);
-  assert.doesNotMatch(first, /OTHER|MY_TOOL/);
+  assert.match(first ?? "", /withheld 2 variables/);
+  assert.match(first ?? "", /CONTINUE_ENGINE_ENV/);
+  assert.match(first ?? "", /CONTINUE_DEBUG_ENGINE_ENV=1/);
+  assert.doesNotMatch(first ?? "", /OTHER|MY_TOOL/);
   assert.equal(log.message(["OTHER", "MY_TOOL"]), null);
   assert.equal(log.message([]), null);
 });
@@ -118,8 +118,8 @@ test("withheld env log is count-only and once per app run", () => {
 test("withheld env log lists names only in explicit debug mode", () => {
   const log = new WithheldEnvLog();
   const first = log.message(["OTHER", "MY_TOOL"], true);
-  assert.match(first, /withheld 2 variables/);
-  assert.match(first, /MY_TOOL, OTHER/);
+  assert.match(first ?? "", /withheld 2 variables/);
+  assert.match(first ?? "", /MY_TOOL, OTHER/);
   assert.equal(log.message(["OTHER"], true), null);
 });
 
@@ -228,7 +228,7 @@ test("launch noise is classified: useful passes, noise drops, unknown warns once
   assert.equal(unknown.env.SOME_UNKNOWN_THING, undefined);
   assert.deepEqual(unknown.withheld, ["SOME_UNKNOWN_THING"]);
   const log = new WithheldEnvLog();
-  assert.match(log.message(unknown.withheld), /withheld 1 variable/);
+  assert.match(log.message(unknown.withheld) ?? "", /withheld 1 variable/);
   assert.equal(log.message(unknown.withheld), null);
 
   // Secret-like names never pass by prefix.

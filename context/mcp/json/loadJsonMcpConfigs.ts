@@ -16,13 +16,13 @@ import {
   DEFAULT_IGNORE_FILETYPES,
 } from "../../../indexing/ignore";
 import { walkDir } from "../../../indexing/walkDir";
-import { deduplicateArray } from "@continuedev/shared/util";
+import { deduplicateArray } from "../../../internal/util/index";
 import { getGlobalFolderWithName } from "../../../util/paths";
 import { localPathToUri } from "../../../util/pathToUri";
 import {
   getUriPathBasename,
   joinPathsToUri,
-} from "@continuedev/shared/util/uri";
+} from "../../../internal/util/uri";
 
 /**
  * Loads MCP configs from JSON files in ~/.continue/mcpServers and workspace .continue/mcpServers

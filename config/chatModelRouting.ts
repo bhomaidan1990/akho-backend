@@ -6,10 +6,10 @@ import {
   RoutingDecision,
   RoutingRequirements,
   RoutingTrace,
-} from "@continuedev/shared/llm/modelRouter";
-import { modelSelectionKey } from "@continuedev/shared/llm/modelSelection";
-import { LLMConfigurationStatuses } from "@continuedev/shared/llm/constants";
-import { resolveModelOrigin } from "@continuedev/shared/llm/modelOrigin";
+} from "../internal/llm/modelRouter";
+import { modelSelectionKey } from "../internal/llm/modelSelection";
+import { LLMConfigurationStatuses } from "../internal/llm/constants";
+import { resolveModelOrigin } from "../internal/llm/modelOrigin";
 
 import { ChatMessage, ContinueConfig, IDE, ILLM } from "..";
 import { withChatModel } from "./selectedModels";

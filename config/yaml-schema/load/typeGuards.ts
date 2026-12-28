@@ -1,5 +1,5 @@
 import * as z from "zod";
-import { blockItemWrapperSchema } from "@continuedev/shared/config/yaml-schema/schemas/index";
+import { blockItemWrapperSchema } from "../../../internal/config/yaml-schema/schemas/index";
 
 export const isBlockItemWrapper = (
   block: unknown,

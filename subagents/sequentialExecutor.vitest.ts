@@ -4,7 +4,7 @@ import * as path from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
 
-import { WorkerResult } from "@continuedev/shared/subagents/workerResult";
+import { WorkerResult } from "../internal/subagents/workerResult";
 
 import {
   buildSubtaskPrompt,
@@ -13,7 +13,7 @@ import {
   SequentialPlanExecutor,
   SubtaskRunner,
 } from "./sequentialExecutor";
-import { validateDecompositionPlan } from "@continuedev/shared/subagents/decompositionPlan";
+import { validateDecompositionPlan } from "../internal/subagents/decompositionPlan";
 
 function planInput() {
   return {
@@ -432,8 +432,8 @@ describe("createPhaseASubtaskRunner", () => {
 });
 
 // Admission and reservations (issue #22, M4.S2).
-import { ReservationManager } from "@continuedev/shared/subagents/admission";
-import { resolveCapacity } from "@continuedev/shared/subagents/capacityTelemetry";
+import { ReservationManager } from "../internal/subagents/admission";
+import { resolveCapacity } from "../internal/subagents/capacityTelemetry";
 
 function cloudPool(capacity: number) {
   return resolveCapacity({

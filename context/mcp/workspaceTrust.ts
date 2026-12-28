@@ -4,7 +4,7 @@ import {
   classifyMcpServerOrigin,
   isIncompleteMcpServer,
   isWorkspaceMcpOrigin,
-} from "@continuedev/shared/context/mcp/mcpServerInput";
+} from "../../internal/context/mcp/mcpServerInput";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { IDE, InternalMcpOptions, McpTrustState } from "../..";

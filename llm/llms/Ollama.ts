@@ -15,9 +15,9 @@ import {
   ThinkingChatMessage,
   AssistantChatMessage,
 } from "../../index.js";
-import { DEFAULT_MAX_TOKENS } from "@continuedev/shared/llm/constants";
-import { parseMistralToolCalls } from "@continuedev/shared/tools/systemMessageTools/mistralToolCalls";
-import { renderChatMessage } from "@continuedev/shared/util/messageContent";
+import { DEFAULT_MAX_TOKENS } from "../../internal/llm/constants";
+import { parseMistralToolCalls } from "../../internal/tools/systemMessageTools/mistralToolCalls";
+import { renderChatMessage } from "../../internal/util/messageContent";
 import { getRemoteModelInfo } from "../../util/ollamaHelper.js";
 import { extractBase64FromDataUrl } from "../../util/url.js";
 import { BaseLLM } from "../index.js";
@@ -28,11 +28,10 @@ import {
 import {
   couldBeToolMarker,
   splitCompleteToolBuffer,
-  translateNativeComputerUse,
   parseXmlToolCalls,
 } from "./parseXmlToolCalls.js";
 import { recordFailure } from "../../diagnostics/failureLedger.js";
-import { describeError } from "@continuedev/shared/util/errorReport";
+import { describeError } from "../../internal/util/errorReport";
 
 type OllamaChatMessage = {
   role: ChatMessageRole;
@@ -1400,8 +1399,6 @@ class Ollama extends BaseLLM implements ModelInstaller {
         ) {
           const parsed = parseXmlToolCalls(content);
           if (parsed.toolCalls.length || parsed.transformed) {
-            // Terminate/question become final text with no tool call;
-            // never leak the raw computer_use block as content.
             chatMessage.content = parsed.text;
             if (parsed.toolCalls.length) {
               chatMessage.toolCalls = parsed.toolCalls;
@@ -1419,22 +1416,14 @@ class Ollama extends BaseLLM implements ModelInstaller {
           const nativeCalls: NonNullable<AssistantChatMessage["toolCalls"]> =
             [];
           for (const tc of toolCalls) {
-            if (tc.function.name === "computer_use") {
-              const translated = translateNativeComputerUse(
-                (tc.function.arguments ?? {}) as Record<string, unknown>,
-              );
-              nativeCalls.push(...translated.toolCalls);
-              if (translated.text) chatMessage.content = translated.text;
-            } else {
-              nativeCalls.push({
-                type: "function",
-                id: `tc_${uuidv4()}`,
-                function: {
-                  name: tc.function.name,
-                  arguments: JSON.stringify(tc.function.arguments),
-                },
-              });
-            }
+            nativeCalls.push({
+              type: "function",
+              id: `tc_${uuidv4()}`,
+              function: {
+                name: tc.function.name,
+                arguments: JSON.stringify(tc.function.arguments),
+              },
+            });
           }
           if (nativeCalls.length) chatMessage.toolCalls = nativeCalls;
         }

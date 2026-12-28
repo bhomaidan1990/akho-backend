@@ -1,11 +1,11 @@
-import type { ILLM, Tool } from "@continuedev/shared";
+import type { ILLM, Tool } from "../internal/index";
 import {
   DecompositionBudgetLimits,
   DecompositionPlan,
   DecompositionSubtask,
   DEFAULT_DECOMPOSITION_LIMITS,
   validateDecompositionPlan,
-} from "@continuedev/shared/subagents/decompositionPlan";
+} from "../internal/subagents/decompositionPlan";
 import {
   checkTypedWorkerResult,
   isTerminalSubtaskStatus,
@@ -15,28 +15,28 @@ import {
   synthesizeSequentialEvidence,
   waitingReasonFor,
   ZERO_USAGE,
-} from "@continuedev/shared/subagents/sequentialExecution";
+} from "../internal/subagents/sequentialExecution";
 import {
   FailureCategory,
   MAX_REPAIR_ATTEMPTS,
   RepairHistoryEntry,
   RepairOutcome,
-} from "@continuedev/shared/subagents/repairReplan";
+} from "../internal/subagents/repairReplan";
 import {
   emptyWorkerResult,
   WorkerResult,
   WorkerSnapshot,
   WorkerRoutingTrace,
   WorkerSchedulingState,
-} from "@continuedev/shared/subagents/workerResult";
-import { buildReadOnlyWorkerPrompt } from "@continuedev/shared/subagents/workerPrompt";
+} from "../internal/subagents/workerResult";
+import { buildReadOnlyWorkerPrompt } from "../internal/subagents/workerPrompt";
 
 import {
   PoolRequirement,
   ReservationManager,
   requirementFromSnapshot,
-} from "@continuedev/shared/subagents/admission";
-import type { CapacitySnapshot } from "@continuedev/shared/subagents/capacityTelemetry";
+} from "../internal/subagents/admission";
+import type { CapacitySnapshot } from "../internal/subagents/capacityTelemetry";
 
 import {
   registerOrchestrator,

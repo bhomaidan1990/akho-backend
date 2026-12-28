@@ -39,13 +39,13 @@ describe("error taxonomy", () => {
     ["history/load", new Error("boom"), "ipc", true],
     ["showFile", "plain text", "ipc", true],
     [
-      "desktop/modelState",
+      "host/modelState",
       new Error("Object has been destroyed"),
       "ipc",
       false,
     ],
     [
-      "desktop/updateSharedConfig",
+      "host/updateSharedConfig",
       new Error("Engine stopped; request terminated"),
       "ipc",
       false,

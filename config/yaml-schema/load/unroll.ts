@@ -1,7 +1,7 @@
 import {
   formatZodError,
   parseConfigYaml,
-} from "@continuedev/shared/config/yaml-schema/load/unroll";
+} from "../../../internal/config/yaml-schema/load/unroll";
 import * as YAML from "yaml";
 import { mergeConfigYamlRequestOptions, RequestOptions } from "../browser.js";
 import { PlatformClient, Registry } from "../interfaces/index.js";
@@ -25,17 +25,17 @@ import {
   blockSchema,
   ConfigYaml,
   Rule,
-} from "@continuedev/shared/config/yaml-schema/schemas/index";
+} from "../../../internal/config/yaml-schema/schemas/index";
 import {
   ConfigResult,
   ConfigValidationError,
-} from "@continuedev/shared/config/yaml-schema/validation";
+} from "../../../internal/config/yaml-schema/validation";
 import { BlockDuplicationDetector } from "./blockDuplicationDetector.js";
 import { packageIdentifierToShorthandSlug } from "./clientRender.js";
 import {
   BlockType,
   getBlockType,
-} from "@continuedev/shared/config/yaml-schema/load/getBlockType";
+} from "../../../internal/config/yaml-schema/load/getBlockType";
 
 export { parseConfigYaml };
 

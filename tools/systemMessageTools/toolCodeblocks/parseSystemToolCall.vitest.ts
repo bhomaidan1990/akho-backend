@@ -2,8 +2,8 @@ import { beforeEach, describe, expect, it } from "vitest";
 import {
   getInitialToolCallParseState,
   ToolCallParseState,
-} from "@continuedev/shared/tools/systemMessageTools/types";
-import { handleToolCallBuffer } from "@continuedev/shared/tools/systemMessageTools/toolCodeblocks/parseSystemToolCall";
+} from "../../../internal/tools/systemMessageTools/types";
+import { handleToolCallBuffer } from "../../../internal/tools/systemMessageTools/toolCodeblocks/parseSystemToolCall";
 
 describe("handleToolCallBuffer", () => {
   let state: ToolCallParseState;

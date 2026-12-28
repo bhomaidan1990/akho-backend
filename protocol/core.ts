@@ -1,14 +1,14 @@
-import type { ToCoreFromIdeOrWebviewProtocol as WireProtocol } from "@continuedev/shared/protocol/core";
+import type { ToCoreFromIdeOrWebviewProtocol as WireProtocol } from "../internal/protocol/core";
 import type { RangeInFileWithNextEditInfo } from "../index";
 import type {
   BrowserAuditAppendInput,
   DurableBrowserAuditEntry,
-} from "@continuedev/shared/contracts/audit";
+} from "../internal/contracts/audit";
 
 export {
   OnboardingModes,
   type ListHistoryOptions,
-} from "@continuedev/shared/protocol/core";
+} from "../internal/protocol/core";
 
 export type BackendProtocol = {
   // Main-process SecretStore injection into the engine env. Sent only

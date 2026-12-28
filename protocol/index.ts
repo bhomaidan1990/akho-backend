@@ -1,7 +1,7 @@
 import type {
   FromIdeProtocol as FromIde,
   ToCoreProtocol as ToCore,
-} from "@continuedev/shared/protocol";
+} from "../internal/protocol/index";
 import type { BackendProtocol } from "./core";
 
 export type {
@@ -10,7 +10,7 @@ export type {
   ToIdeProtocol,
   ToWebviewProtocol,
   FromCoreProtocol,
-} from "@continuedev/shared/protocol";
+} from "../internal/protocol/index";
 
 export type FromIdeProtocol = FromIde & BackendProtocol;
 export type ToCoreProtocol = ToCore & BackendProtocol;

@@ -4,7 +4,7 @@ import {
   headerIsMarkdown,
   isMarkdownFile,
   MarkdownBlockStateTracker,
-} from "@continuedev/shared/utils/markdownUtils";
+} from "../internal/utils/markdownUtils";
 
 describe("headerIsMarkdown", () => {
   // Test exact match with common Markdown identifiers

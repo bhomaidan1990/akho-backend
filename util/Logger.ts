@@ -1,5 +1,5 @@
 import winston from "winston";
-import { colorsEnabled } from "@continuedev/shared/util/colorEnv";
+import { colorsEnabled } from "../internal/util/colorEnv";
 
 function stderrColorsEnabled(): boolean {
   return colorsEnabled(process.env, Boolean(process.stderr?.isTTY));

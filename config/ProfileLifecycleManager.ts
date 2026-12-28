@@ -9,7 +9,7 @@ import {
 import { Logger } from "../util/Logger.js";
 import { finalToBrowserConfig } from "./load.js";
 import { IProfileLoader } from "./profile/IProfileLoader.js";
-import type { ProfileDescription } from "@continuedev/shared/contracts/profile";
+import type { ProfileDescription } from "../internal/contracts/profile";
 
 export type { ProfileDescription };
 

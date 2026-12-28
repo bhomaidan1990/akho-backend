@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { LLMConfigurationStatuses } from "@continuedev/shared/llm/constants";
-import { RoutingRequirements } from "@continuedev/shared/llm/modelRouter";
+import { LLMConfigurationStatuses } from "../internal/llm/constants";
+import { RoutingRequirements } from "../internal/llm/modelRouter";
 
 import { ContinueConfig, ILLM } from "..";
 import {

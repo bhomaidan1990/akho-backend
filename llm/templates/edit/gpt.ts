@@ -1,5 +1,5 @@
 import { PromptTemplateFunction } from "../../..";
-import { dedent } from "@continuedev/shared/util";
+import { dedent } from "../../../internal/util/index";
 
 const gptInsertionEditPrompt: PromptTemplateFunction = (_, otherData) => {
   return dedent`

@@ -4,10 +4,10 @@ import {
   TOOL_INSTRUCTIONS_TAG,
   addSystemMessageToolsToSystemMessage,
   generateToolsSystemMessage,
-} from "@continuedev/shared/tools/systemMessageTools/buildToolsSystemMessage";
+} from "../../../internal/tools/systemMessageTools/buildToolsSystemMessage";
 
-import { SystemMessageToolCodeblocksFramework } from "@continuedev/shared/tools/systemMessageTools/toolCodeblocks";
-import { closeTag } from "@continuedev/shared/tools/systemMessageTools/systemToolUtils";
+import { SystemMessageToolCodeblocksFramework } from "../../../internal/tools/systemMessageTools/toolCodeblocks/index";
+import { closeTag } from "../../../internal/tools/systemMessageTools/systemToolUtils";
 
 const SHARED_TOOL_FIELDS = {
   displayTitle: "DUD",

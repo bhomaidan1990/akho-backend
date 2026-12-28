@@ -5,7 +5,7 @@ import {
   RuleWithSource,
   UserChatMessage,
 } from "../..";
-import { getApplicableRules } from "@continuedev/shared/llm/rules/getSystemMessageWithRules";
+import { getApplicableRules } from "../../internal/llm/rules/getSystemMessageWithRules";
 
 describe("Nested directory rules application", () => {
   // The rule in nested-folder/rules.md (without globs)

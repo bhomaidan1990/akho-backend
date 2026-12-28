@@ -282,4 +282,4 @@ export {
 export {
   modelSupportsImages,
   modelSupportsReasoning,
-} from "@continuedev/shared/llm/modelCapabilities";
+} from "../internal/llm/modelCapabilities";

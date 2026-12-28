@@ -1,4 +1,4 @@
-import { stripImages } from "@continuedev/shared/util/messageContent";
+import { stripImages } from "../internal/util/messageContent";
 import type { BaseSessionMetadata, ILLM, Session } from "../index";
 import historyManager from "../util/history";
 import {

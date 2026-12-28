@@ -1,20 +1,20 @@
-import type { OperationEffect } from "@continuedev/shared/tools/operations";
-import { redactSecrets } from "@continuedev/shared/util/errorReport";
+import type { OperationEffect } from "../../internal/tools/operations";
+import { redactSecrets } from "../../internal/util/errorReport";
 import {
   closestMcpToolName,
   formatMcpToolNameList,
-} from "@continuedev/shared/tools/mcpToolName";
+} from "../../internal/tools/mcpToolName";
 import type {
   McpFailingFieldContext,
   McpFailureSchemaContext,
   McpSchemaFieldContext,
-} from "@continuedev/shared/tools/mcpArgumentValidation";
+} from "../../internal/tools/mcpArgumentValidation";
 
 export type {
   McpFailingFieldContext,
   McpFailureSchemaContext,
   McpSchemaFieldContext,
-} from "@continuedev/shared/tools/mcpArgumentValidation";
+} from "../../internal/tools/mcpArgumentValidation";
 
 /**
  * Structured classification of MCP tool failures (ErrorLens phase 1).

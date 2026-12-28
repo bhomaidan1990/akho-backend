@@ -8,7 +8,7 @@ import {
 import {
   findUriInDirs,
   getUriPathBasename,
-} from "@continuedev/shared/util/uri";
+} from "../../internal/util/uri";
 
 const isAgentFile = (uri: string): boolean =>
   SUPPORTED_AGENT_FILES.includes(getUriPathBasename(uri));

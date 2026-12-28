@@ -7,10 +7,10 @@ import type {
   ContextItem,
   ContinueConfig,
   InternalToolCallOptions,
-} from "@continuedev/shared";
+} from "./internal/index";
 import type { CodebaseIndexer } from "./indexing/CodebaseIndexer";
 
-export * from "@continuedev/shared";
+export * from "./internal/index";
 
 export interface ToolExtras {
   ide: IDE;

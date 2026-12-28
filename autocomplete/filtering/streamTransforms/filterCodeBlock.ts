@@ -3,7 +3,7 @@ import { LineStream } from "../../../diff/util";
 import {
   collectAllLines,
   MarkdownBlockStateTracker,
-} from "@continuedev/shared/utils/markdownUtils";
+} from "../../../internal/utils/markdownUtils";
 
 import {
   processBlockNesting,

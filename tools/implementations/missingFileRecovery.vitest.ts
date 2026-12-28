@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, test, vi } from "vitest";
 
-import { readFileTool } from "@continuedev/shared/tools/definitions/readFile";
-import { grepSearchTool } from "@continuedev/shared/tools/definitions/grepSearch";
-import { readFileRangeTool } from "@continuedev/shared/tools/definitions/readFileRange";
+import { readFileTool } from "../../internal/tools/definitions/readFile";
+import { grepSearchTool } from "../../internal/tools/definitions/grepSearch";
+import { readFileRangeTool } from "../../internal/tools/definitions/readFileRange";
 
 import type { ToolExtras } from "../..";
 import {

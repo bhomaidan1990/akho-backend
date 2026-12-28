@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 
-import type { WorkerRunSnapshot } from "@continuedev/shared/subagents/workerResult";
-import { TERMINAL_WORKER_STATUSES } from "@continuedev/shared/subagents/workerResult";
+import type { WorkerRunSnapshot } from "../internal/subagents/workerResult";
+import { TERMINAL_WORKER_STATUSES } from "../internal/subagents/workerResult";
 
 import type { ReconciledRun } from "./journal";
 

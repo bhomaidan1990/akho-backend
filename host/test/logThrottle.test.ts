@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { LogThrottle } from "../src/main/logThrottle.ts";
+import { LogThrottle } from "../main/logThrottle.ts";
 
 test("first logs, repeats suppressed, count reported after window", () => {
   const t = new LogThrottle(30_000);

@@ -9,7 +9,7 @@ import {
   redactArgSummary,
   sanitizePermissionMode,
   validatePermissionRule,
-} from "@continuedev/shared/tools/permissions/permissionModes";
+} from "../../internal/tools/permissions/permissionModes";
 
 const base = (over: Partial<PermissionInput>): PermissionInput => ({
   mode: "smart",
@@ -49,12 +49,7 @@ describe("classifyToolRisk", () => {
     ).toBe("unknown");
   });
 
-  it("classifies image capture/loading as sensitive, never read", () => {
-    // readonly:true must not turn a desktop screenshot or a photo load
-    // into a silent Smart auto-approval.
-    expect(classifyToolRisk("take_screenshot", { readonly: true })).toBe(
-      "sensitive",
-    );
+  it("classifies image loading as sensitive, never read", () => {
     expect(classifyToolRisk("read_image", { readonly: true })).toBe(
       "sensitive",
     );
@@ -70,8 +65,8 @@ describe("smart mode (acceptance)", () => {
     }
   });
 
-  it("asks before screenshot/read_image even though they are readonly", () => {
-    for (const toolName of ["take_screenshot", "read_image"]) {
+  it("asks before read_image even though it is readonly", () => {
+    for (const toolName of ["read_image"]) {
       const d = decidePermission(
         base({
           toolName,

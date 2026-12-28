@@ -26,7 +26,7 @@ import {
   findUriInDirs,
   getLastNUriRelativePathParts,
   getUriPathBasename,
-} from "@continuedev/shared/util/uri";
+} from "../internal/util/uri";
 import { tagToString } from "./utils";
 
 type SnippetChunk = ChunkWithoutID & { title: string; signature: string };

@@ -12,7 +12,6 @@ import { postprocessCompletion } from "../autocomplete/postprocessing/index.js";
 import { shouldPrefilter } from "../autocomplete/prefiltering/index.js";
 import { getAllSnippetsWithoutRace } from "../autocomplete/snippets/index.js";
 import { AutocompleteCodeSnippet } from "../autocomplete/snippets/types.js";
-import { GetLspDefinitionsFunction } from "../autocomplete/types.js";
 import { getAst } from "../autocomplete/util/ast.js";
 import { AutocompleteDebouncer } from "../autocomplete/util/AutocompleteDebouncer.js";
 import AutocompleteLruCache from "../autocomplete/util/AutocompleteLruCache.js";
@@ -81,7 +80,6 @@ export class NextEditProvider {
     private readonly ide: IDE,
     private readonly _injectedGetLlm: () => Promise<ILLM | undefined>,
     private readonly _onError: (e: any) => void,
-    private readonly getDefinitionsFromLsp: GetLspDefinitionsFunction,
     endpointType: "default" | "fineTuned",
   ) {
     this.completionStreamer = new CompletionStreamer(this.onError.bind(this));
@@ -95,7 +93,6 @@ export class NextEditProvider {
     ide: IDE,
     injectedGetLlm: () => Promise<ILLM | undefined>,
     onError: (e: any) => void,
-    getDefinitionsFromLsp: GetLspDefinitionsFunction,
     endpointType: "default" | "fineTuned",
   ): NextEditProvider {
     if (!NextEditProvider.instance) {
@@ -104,7 +101,6 @@ export class NextEditProvider {
         ide,
         injectedGetLlm,
         onError,
-        getDefinitionsFromLsp,
         endpointType,
       );
     }
@@ -385,7 +381,6 @@ export class NextEditProvider {
       getAllSnippetsWithoutRace({
         helper,
         ide: this.ide,
-        getDefinitionsFromLsp: this.getDefinitionsFromLsp,
         contextRetrievalService: this.contextRetrievalService,
       }),
       this.ide.getWorkspaceDirs(),

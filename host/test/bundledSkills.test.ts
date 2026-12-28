@@ -10,9 +10,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import { installBundledSkills } from "../src/main/bundledSkills.ts";
+import { installBundledSkills } from "../main/bundledSkills.ts";
 
-const shippedSkills = join(import.meta.dirname, "..", "skills");
+const shippedSkills = join(import.meta.dirname, "..", "..", "skills");
 
 test("installs every shipped skill into an empty skills folder", () => {
   const target = join(mkdtempSync(join(tmpdir(), "bundled-skills-")), "skills");

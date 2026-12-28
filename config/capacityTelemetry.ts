@@ -4,7 +4,7 @@ import {
   CapacitySnapshot,
   resolveCapacity,
   resolveCapacityPools,
-} from "@continuedev/shared/subagents/capacityTelemetry";
+} from "../internal/subagents/capacityTelemetry";
 
 import { ContinueConfig, ILLM } from "..";
 import { modelOrigin } from "./chatModelRouting";
