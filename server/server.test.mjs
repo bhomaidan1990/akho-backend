@@ -100,6 +100,7 @@ test("backend server health, auth, workspace files, websocket streamChat", async
       ...process.env,
       AKHO_TOKEN: "test-token",
       AKHO_PORT: String(port),
+      AKHO_PAIRING_CODE: "test-pairing-code",
       AKHO_WORKSPACES: workspace,
       AKHO_WORKSPACE_ROOT: root,
       AKHO_DATA_DIR: dataDir,
@@ -129,6 +130,47 @@ test("backend server health, auth, workspace files, websocket streamChat", async
     ).json();
     assert.equal(workspaces.workspaces.length, 1);
     const id = workspaces.workspaces[0].id;
+    const exchange = (code) =>
+      fetch(`${base}/api/pairing/exchange`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ code, client: "akho-chrome-extension" }),
+      });
+    assert.equal((await exchange("wrong-code")).status, 401);
+    const paired = await exchange("test pairing code");
+    assert.equal(paired.status, 200);
+    const pairedBody = await paired.json();
+    assert.equal(pairedBody.workspaceId, id);
+    assert.ok(pairedBody.token);
+    assert.equal((await exchange("test-pairing-code")).status, 401);
+    const bearerProtocol =
+      "akho.bearer." + Buffer.from(pairedBody.token).toString("base64url");
+    const pairedWs = new WebSocket(
+      `ws://127.0.0.1:${port}/ws?workspace=${id}`,
+      ["akho.v1", bearerProtocol],
+    );
+    const hello = await new Promise((resolve, reject) => {
+      pairedWs.on("message", (raw) => {
+        const msg = JSON.parse(String(raw));
+        if (msg.messageType === "akho/hello") resolve(msg);
+      });
+      pairedWs.on("error", reject);
+    });
+    assert.equal(pairedWs.protocol, "akho.v1");
+    assert.equal(hello.schemaVersion, 1);
+    assert.equal(hello.data.schemaVersion, 1);
+    assert.equal(hello.data.workspace.id, id);
+    pairedWs.close();
+    const badWs = new WebSocket(`ws://127.0.0.1:${port}/ws?workspace=${id}`, [
+      "akho.v1",
+      "akho.bearer." + Buffer.from("wrong").toString("base64url"),
+    ]);
+    const badStatus = await new Promise((resolve) => {
+      badWs.on("unexpected-response", (req, res) => resolve(res.statusCode));
+      badWs.on("open", () => resolve(101));
+      badWs.on("error", () => resolve(0));
+    });
+    assert.equal(badStatus, 401);
     const file = await (
       await fetch(`${base}/api/workspaces/${id}/file?path=a.txt`, {
         headers: auth,

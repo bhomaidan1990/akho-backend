@@ -5,10 +5,12 @@ import {
 } from "node:http";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   readFileSync,
   realpathSync,
+  rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
@@ -41,6 +43,9 @@ export interface ServerOptions {
   workspaceRoot: string;
   workspaces: string[];
   enginePath: string;
+  pairingCode?: string;
+  pairingCodeExpiresAt?: number;
+  pairingCodePath?: string;
 }
 
 function isUnder(root: string, target: string): boolean {
@@ -81,6 +86,32 @@ export function loadOptions(
   );
   const here = dirname(fileURLToPath(import.meta.url));
   const enginePath = env.AKHO_ENGINE_PATH ?? join(here, "engine.cjs");
+  const pairingCodeExpiresAt = Date.now() + 10 * 60 * 1000;
+  let pairingCode = env.AKHO_PAIRING_CODE ?? "";
+  let pairingCodePath: string | undefined;
+  if (!pairingCode) {
+    const alphabet = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+    pairingCode = [...randomBytes(12)]
+      .map((byte) => alphabet[byte % alphabet.length])
+      .join("");
+    pairingCodePath = join(dataDir, "pairing-code.json");
+    writeFileSync(
+      pairingCodePath,
+      JSON.stringify(
+        {
+          code: pairingCode,
+          expiresAt: new Date(pairingCodeExpiresAt).toISOString(),
+        },
+        null,
+        2,
+      ) + "\n",
+      { mode: 0o600 },
+    );
+    chmodSync(pairingCodePath, 0o600);
+    console.error(
+      `akho-backend: pairing code at ${pairingCodePath} (10 minutes)`,
+    );
+  }
   return {
     host: env.AKHO_HOST ?? "127.0.0.1",
     port: Number(env.AKHO_PORT ?? 8080),
@@ -89,6 +120,9 @@ export function loadOptions(
     workspaceRoot,
     workspaces,
     enginePath,
+    pairingCode,
+    pairingCodeExpiresAt,
+    pairingCodePath,
   };
 }
 
@@ -146,15 +180,45 @@ export class WorkspaceRegistry {
   }
 }
 
+function secretEqual(presented: string, expected: string): boolean {
+  if (!presented || !expected) return false;
+  const a = createHash("sha256").update(presented).digest();
+  const b = createHash("sha256").update(expected).digest();
+  return timingSafeEqual(a, b);
+}
+
+function normalizePairingCode(code: string): string {
+  return code.replace(/[\s-]/g, "").toUpperCase();
+}
+
+export function wsProtocols(req: IncomingMessage): string[] {
+  return String(req.headers["sec-websocket-protocol"] ?? "")
+    .split(",")
+    .map((protocol) => protocol.trim())
+    .filter(Boolean);
+}
+
+function authorizedWs(req: IncomingMessage, token: string): boolean {
+  if (authorized(req, token)) return true;
+  for (const protocol of wsProtocols(req)) {
+    if (!protocol.startsWith("akho.bearer.")) continue;
+    try {
+      const presented = Buffer.from(
+        protocol.slice("akho.bearer.".length),
+        "base64url",
+      ).toString("utf8");
+      if (secretEqual(presented, token)) return true;
+    } catch {}
+  }
+  return false;
+}
+
 function authorized(req: IncomingMessage, token: string): boolean {
   const header = req.headers.authorization ?? "";
   const presented = header.startsWith("Bearer ")
     ? header.slice(7)
     : String(req.headers["x-akho-token"] ?? "");
-  if (!presented) return false;
-  const a = createHash("sha256").update(presented).digest();
-  const b = createHash("sha256").update(token).digest();
-  return timingSafeEqual(a, b);
+  return secretEqual(presented, token);
 }
 
 function sendJson(res: ServerResponse, status: number, body: unknown) {
@@ -180,6 +244,12 @@ export function createBackendServer(options: ServerOptions) {
     options.dataDir,
     options.workspaces,
   );
+  const pairing = {
+    code: normalizePairingCode(options.pairingCode ?? ""),
+    expiresAt: options.pairingCodeExpiresAt ?? Date.now() + 10 * 60 * 1000,
+    attempts: 0,
+    used: false,
+  };
   const managers = new Map<string, EngineManager>();
   const clients = new Map<string, Set<WebSocket>>();
 
@@ -233,6 +303,40 @@ export function createBackendServer(options: ServerOptions) {
           schemaVersion: IPC_SCHEMA_VERSION,
         });
       }
+      if (url.pathname === "/api/pairing/exchange") {
+        if (req.method !== "POST") {
+          return sendJson(res, 405, { error: "method not allowed" });
+        }
+        const body = JSON.parse(await readBody(req));
+        const client = body?.client;
+        if (
+          client !== undefined &&
+          (typeof client !== "string" || client.length > 64)
+        ) {
+          return sendJson(res, 400, { error: "invalid client" });
+        }
+        const presented = normalizePairingCode(String(body?.code ?? ""));
+        const valid =
+          !pairing.used &&
+          pairing.attempts < 5 &&
+          Date.now() <= pairing.expiresAt &&
+          secretEqual(presented, pairing.code);
+        if (!valid) {
+          pairing.attempts += 1;
+          return sendJson(res, 401, { error: "invalid pairing code" });
+        }
+        pairing.used = true;
+        if (options.pairingCodePath) {
+          rmSync(options.pairingCodePath, { force: true });
+        }
+        const workspace = registry.list()[0];
+        return sendJson(res, 200, {
+          token: options.token,
+          workspaceId: workspace?.id,
+          workspace,
+          client,
+        });
+      }
       if (!authorized(req, options.token)) {
         return sendJson(res, 401, { error: "unauthorized" });
       }
@@ -280,10 +384,14 @@ export function createBackendServer(options: ServerOptions) {
     }
   });
 
-  const wss = new WebSocketServer({ noServer: true });
+  const wss = new WebSocketServer({
+    noServer: true,
+    handleProtocols: (protocols) =>
+      protocols.has("akho.v1") ? "akho.v1" : false,
+  });
   server.on("upgrade", (req, socket, head) => {
     const url = new URL(req.url ?? "/", "http://localhost");
-    if (url.pathname !== "/ws" || !authorized(req, options.token)) {
+    if (url.pathname !== "/ws" || !authorizedWs(req, options.token)) {
       socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
       socket.destroy();
       return;

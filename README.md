@@ -35,7 +35,18 @@ Without `AKHO_TOKEN`, a token is generated at `$AKHO_DATA_DIR/token`.
 - `POST /api/workspaces` register `{"path": "..."}` under `AKHO_WORKSPACE_ROOT`
 - `GET /api/workspaces/:id/files?path=.` list workspace files
 - `GET|PUT /api/workspaces/:id/file?path=rel/path` read or write a text file
-- `WS /ws?workspace=<id>` envelope protocol, see `contracts/protocol.json`
+- `POST /api/pairing/exchange` exchange a one-time pairing code
+  `{"code": "...", "client": "akho-chrome-extension"}` for
+  `{"token": "...", "workspaceId": "..."}`. The code is generated at
+  startup, expires in 10 minutes, allows 5 failed attempts, and is
+  written mode 0600 to `$AKHO_DATA_DIR/pairing-code.json` (set
+  `AKHO_PAIRING_CODE` to supply your own instead). Wrong, expired, or
+  reused codes get `401`.
+- `WS /ws?workspace=<id>` envelope protocol, see `contracts/protocol.json`.
+  Browsers authenticate with subprotocols `akho.v1` plus
+  `akho.bearer.<base64url(token)>`; the server echoes `akho.v1` and
+  sends the `akho/hello` envelope with `schemaVersion: 1`. Header auth
+  (`Authorization: Bearer` or `x-akho-token`) still works.
   and `contracts/fixtures.json`. Regenerate with `npm run contracts`.
 
 Each workspace runs one engine child process supervised by the server.
@@ -63,6 +74,8 @@ API and WebSocket proxied with the token injected server-side).
 WORKSPACE_DIR=/path/to/workspace docker compose up --build
 ```
 
-Frontend and editor build contexts default to their GitHub `devel`
-branches. For local checkouts set `FRONTEND_CONTEXT` and
-`EDITOR_CONTEXT` to local paths. Stop with `docker compose down`.
+Frontend and editor build contexts default to pinned commit SHAs
+(frontend `7ea9869`, editor `c9c9276`), never moving branches; update
+the pins in `docker-compose.yml` deliberately after those PRs merge.
+For local checkouts set `FRONTEND_CONTEXT` and `EDITOR_CONTEXT` to
+local paths. Stop with `docker compose down`.
