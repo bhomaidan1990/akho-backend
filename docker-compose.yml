@@ -29,7 +29,7 @@ services:
     depends_on:
       - backend
   editor:
-    build: ${EDITOR_CONTEXT:-https://github.com/bhomaidan1990/akho-code-editor.git#343f87b0556c04fcf76d445c40ffa7b52977a34a}
+    build: ${EDITOR_CONTEXT:-https://github.com/bhomaidan1990/akho-code-editor.git#391813225ee5713dc29112b24ee2fc8858e2bfcf}
     image: akho-code-editor:local
     restart: unless-stopped
     environment:

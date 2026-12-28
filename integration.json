@@ -1,0 +1,31 @@
+{
+  "components": {
+    "editor": {
+      "branch": "feat/compose-chat-embed",
+      "composeService": "editor",
+      "repo": "bhomaidan1990/akho-code-editor",
+      "sha": "391813225ee5713dc29112b24ee2fc8858e2bfcf"
+    },
+    "extension": {
+      "branch": "feat/websocket-pairing-client",
+      "repo": "bhomaidan1990/akho-chrome-extension",
+      "sha": "7d019de2c7f5048c50b984aacf33bf0ca4cd13d5"
+    },
+    "frontend": {
+      "branch": "fix/port-akho-196-199",
+      "composeService": "frontend",
+      "repo": "bhomaidan1990/akho-frontend",
+      "sha": "7ea986902c06cd780102f1aa0552161ed0f77bfe"
+    },
+    "plugins": {
+      "branch": "feat/pr200-secret-extensions",
+      "repo": "bhomaidan1990/akho-plugins",
+      "sha": "1076b37de24a3ff9bf3cdd9d02aa9347994bbe2f"
+    }
+  },
+  "gateway": {
+    "composeService": "gateway",
+    "image": "nginx:1.27-alpine@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10"
+  },
+  "schemaVersion": 1
+}

@@ -17,7 +17,8 @@
     "test:host": "node --test host/test/*.test.ts host/test/*.test.mjs",
     "test:server": "node --test server/server.test.mjs",
     "contracts": "node scripts/generate-contracts.mjs",
-    "format:check": "prettier --check \"server/**/*.ts\" \"scripts/*.mjs\" \"*.json\" \"*.md\" \".github/**/*.yml\""
+    "format:check": "prettier --check \"server/**/*.ts\" \"scripts/*.mjs\" \"*.json\" \"*.md\" \".github/**/*.yml\"",
+    "test:integration": "node scripts/integration-smoke.mjs --dry-run"
   },
   "type": "module",
   "license": "Apache-2.0",

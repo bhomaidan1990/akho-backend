@@ -1,0 +1,46 @@
+name: Integration
+on:
+  push:
+    branches: [devel]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: integration-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      AKHO_TOKEN: integration-ci-token
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.24.0
+      - name: Manifest and compose pins agree
+        run: node scripts/integration-smoke.mjs --dry-run
+      - name: Pinned SHAs exist on GitHub
+        run: node scripts/integration-smoke.mjs --verify-remote
+      - name: Fetch plugins and extension at manifest pins
+        run: node scripts/integration-smoke.mjs --fetch-components .integration
+      - name: Validate plugins at pin
+        run: python3 .integration/akho-plugins/scripts/validate.py
+      - name: Test extension at pin
+        run: |
+          npm ci --ignore-scripts --prefix .integration/akho-chrome-extension
+          npm --prefix .integration/akho-chrome-extension test
+      - name: Compose config is valid
+        run: docker compose config -q
+      - name: Full stack smoke
+        run: |
+          docker compose up --build -d
+          AKHO_BACKEND_URL=http://127.0.0.1:8080 node scripts/integration-smoke.mjs
+      - name: Compose logs on failure
+        if: failure()
+        run: docker compose logs --tail 200
+      - name: Stop stack
+        if: always()
+        run: docker compose down -v --remove-orphans

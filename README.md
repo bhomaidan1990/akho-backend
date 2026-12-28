@@ -97,8 +97,14 @@ API and WebSocket proxied with the token injected server-side).
 WORKSPACE_DIR=/path/to/workspace docker compose up --build
 ```
 
-Frontend and editor build contexts default to pinned commit SHAs
-(frontend `7ea9869`, editor `343f87b`), never moving branches; update
-the pins in `docker-compose.yml` deliberately after those PRs merge.
+Cross-repo pins live in `integration.json`: frontend, editor, plugins,
+and Chrome extension commit SHAs plus the gateway image digest, never
+moving branches. Compose build contexts must match the manifest;
+`node scripts/integration-smoke.mjs --dry-run` checks that offline,
+`--verify-remote` checks every pinned SHA exists on GitHub, and the
+no-argument form smokes a running stack through the gateway. The
+Integration workflow runs all three plus plugin validation and the
+extension tests at their pins. Update `integration.json` and
+`docker-compose.yml` together, deliberately, after those PRs merge.
 For local checkouts set `FRONTEND_CONTEXT` and `EDITOR_CONTEXT` to
 local paths. Stop with `docker compose down`.
