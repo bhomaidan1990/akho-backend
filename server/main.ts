@@ -374,7 +374,9 @@ export function createBackendServer(options: ServerOptions) {
     async close() {
       for (const manager of managers.values())
         await manager.stop().catch(() => undefined);
+      for (const client of wss.clients) client.terminate();
       wss.close();
+      server.closeAllConnections();
       await new Promise<void>((resolveClose) =>
         server.close(() => resolveClose()),
       );

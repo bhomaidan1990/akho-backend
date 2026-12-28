@@ -187,7 +187,7 @@ test("backend server health, auth, workspace files, websocket streamChat", async
     assert.equal(
       final.data.status,
       "success",
-      JSON.stringify(messages).slice(0, 2000),
+      JSON.stringify(messages).slice(0, 2000) + " log: " + log.slice(-2000),
     );
     const text = messages
       .filter((m) => m.messageType === "llm/streamChat")
