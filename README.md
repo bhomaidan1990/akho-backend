@@ -35,7 +35,41 @@ Without `AKHO_TOKEN`, a token is generated at `$AKHO_DATA_DIR/token`.
 - `POST /api/workspaces` register `{"path": "..."}` under `AKHO_WORKSPACE_ROOT`
 - `GET /api/workspaces/:id/files?path=.` list workspace files
 - `GET|PUT /api/workspaces/:id/file?path=rel/path` read or write a text file
-- `WS /ws?workspace=<id>` envelope protocol, see `contracts/protocol.json`
+- `PATCH /api/workspaces/:id/file?path=old` rename to `{"newPath": "new"}`
+  (no overwrite), `DELETE` the same URL deletes the file. Both go
+  through the workspace filesystem policy.
+- `GET /api/workspaces/:id/binary?path=rel/path` image (png, jpg, gif,
+  webp) or PDF bytes as `{contentType, size, base64}`, 16 MiB cap,
+  extension and magic bytes must agree.
+- `POST /api/workspaces/:id/git` git panel request (`state`, `diff`,
+  `commitDiff`, `stage`, `unstage`, `stageHunk`, `unstageHunk`,
+  `commit`, `switchBranch`). Destructive and network actions
+  (discard, delete untracked, fetch, pull, push, stash) return `501`
+  with a capability error: they need native confirmation and a
+  credential channel the HTTP API does not have.
+- `POST /api/workspaces/:id/shell/argv` start an argv shell run
+  (`{executable, args, cwd?, timeoutMs?}`), returns `202 {runId}`;
+  `GET /api/workspaces/:id/shell/:runId` polls the outcome,
+  `POST /api/workspaces/:id/shell/cancel` cancels by `runId`.
+  Destructive argv is denied and `POST .../shell/raw` returns `501`:
+  raw shell needs per-run native confirmation.
+- `GET /api/capabilities` capability contract for panels, including
+  deferred git, shell, and SSH items with reasons.
+  `GET /api/ssh/status` reports SSH as unavailable and
+  `POST /api/ssh/connect` returns `501`: SSH tunnels stay host-side,
+  the backend holds no user SSH keys or agent.
+- `POST /api/pairing/exchange` exchange a one-time pairing code
+  `{"code": "...", "client": "akho-chrome-extension"}` for
+  `{"token": "...", "workspaceId": "..."}`. The code is generated at
+  startup, expires in 10 minutes, allows 5 failed attempts, and is
+  written mode 0600 to `$AKHO_DATA_DIR/pairing-code.json` (set
+  `AKHO_PAIRING_CODE` to supply your own instead). Wrong, expired, or
+  reused codes get `401`.
+- `WS /ws?workspace=<id>` envelope protocol, see `contracts/protocol.json`.
+  Browsers authenticate with subprotocols `akho.v1` plus
+  `akho.bearer.<base64url(token)>`; the server echoes `akho.v1` and
+  sends the `akho/hello` envelope with `schemaVersion: 1`. Header auth
+  (`Authorization: Bearer` or `x-akho-token`) still works.
   and `contracts/fixtures.json`. Regenerate with `npm run contracts`.
 
 Each workspace runs one engine child process supervised by the server.
@@ -56,3 +90,25 @@ npm run vitest
 npm test
 npm run test:host
 ```
+
+## Full stack with Docker Compose
+
+Compose builds backend, frontend, and code editor, plus a gateway on
+`http://127.0.0.1:8090` (editor at `/`, chat embedded from `/chat/`,
+API and WebSocket proxied with the token injected server-side).
+
+```bash
+WORKSPACE_DIR=/path/to/workspace docker compose up --build
+```
+
+Cross-repo pins live in `integration.json`: frontend, editor, plugins,
+and Chrome extension commit SHAs plus the gateway image digest, never
+moving branches. Compose build contexts must match the manifest;
+`node scripts/integration-smoke.mjs --dry-run` checks that offline,
+`--verify-remote` checks every pinned SHA exists on GitHub, and the
+no-argument form smokes a running stack through the gateway. The
+Integration workflow runs all three plus plugin validation and the
+extension tests at their pins. Update `integration.json` and
+`docker-compose.yml` together, deliberately, after those PRs merge.
+For local checkouts set `FRONTEND_CONTEXT` and `EDITOR_CONTEXT` to
+local paths. Stop with `docker compose down`.
