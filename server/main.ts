@@ -405,9 +405,8 @@ export function createBackendServer(options: ServerOptions) {
         });
       }
       if (url.pathname === "/api/pairing/exchange") {
-        const origin = req.headers.origin;
-        if (origin && !isAllowedOrigin(origin, options.allowedOrigins)) {
-          return sendJson(res, 403, { error: "untrusted origin" });
+        if (req.headers.origin) {
+          return sendJson(res, 403, { error: "pairing is restricted to origin-less native clients" });
         }
         if (req.method !== "POST") {
           return sendJson(res, 405, { error: "method not allowed" });
