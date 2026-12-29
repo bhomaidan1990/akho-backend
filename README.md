@@ -76,8 +76,9 @@ Without `AKHO_TOKEN`, a token is generated at `$AKHO_DATA_DIR/token`.
   `{"token": "...", "workspaceId": "..."}`. The code is generated at
   startup, expires in 10 minutes, allows 5 failed attempts, and is
   written mode 0600 to `$AKHO_DATA_DIR/pairing-code.json` (set
-  `AKHO_PAIRING_CODE` to supply your own instead). Wrong, expired, or
-  reused codes get `401`.
+  `AKHO_PAIRING_CODE` to supply your own instead). The exchange is
+  origin-less native-client-only because it returns a bearer credential;
+  browser origins are rejected. Wrong, expired, or reused codes get `401`.
 - `WS /ws?workspace=<id>` envelope protocol, see `contracts/protocol.json`.
   Browser traffic must pass through a trusted reverse proxy that injects
   `Authorization: Bearer` server-side; browser JavaScript must not hold or
