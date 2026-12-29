@@ -42,6 +42,10 @@ Each workspace runs one engine child process supervised by the server.
 Frontend, code editor, and Chrome extension live in their own repos and
 connect over this API.
 
+## Plugins
+
+MCP integrations use Agent Plugins 1.1.0: root `plugin.json`, root `mcp.json`, and `skills/<name>/SKILL.md` where applicable. Backend settings belong under `com.akho.backend`; credentials stay in the secret store. Docker consumes akho-plugins 0.1.1 pinned by commit SHA (`455e63d`) and installs its 17 skills at startup. Hooks in the package are not executed by default.
+
 ## Test
 
 ```bash

@@ -20,6 +20,7 @@ import { WebSocketServer, type WebSocket } from "ws";
 import { validateEnvelope, IPC_SCHEMA_VERSION } from "../host/ipc/envelope";
 import { workspaceIdForPath } from "../host/ipc/workspaceId";
 import { EngineManager, type EngineMessage } from "../host/main/engineManager";
+import { installBundledSkills } from "../host/main/bundledSkills";
 import { createWorkspaceFsPolicy } from "../host/security/workspaceFsPolicy";
 import {
   listAuthorized,
@@ -384,7 +385,20 @@ export function createBackendServer(options: ServerOptions) {
   };
 }
 
+export function installPluginSkills(env: NodeJS.ProcessEnv = process.env) {
+  const pluginsDir = env.AKHO_PLUGINS_DIR;
+  if (!pluginsDir) return 0;
+  const source = join(pluginsDir, "skills");
+  if (!existsSync(source)) return 0;
+  const globalDir = env.CONTINUE_GLOBAL_DIR ?? join(env.AKHO_DATA_DIR ?? ".akho-data", "global");
+  const target = join(globalDir, "skills");
+  mkdirSync(target, { recursive: true });
+  installBundledSkills(source, target);
+  return 1;
+}
+
 async function main() {
+  installPluginSkills();
   const options = loadOptions();
   const backend = createBackendServer(options);
   const port = await backend.listen();
