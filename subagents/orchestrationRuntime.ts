@@ -18,6 +18,7 @@ export function buildOrchestrationRuntimeState(
 ): OrchestrationRuntimeState {
   if (!config) {
     return {
+      availability: deriveOrchestrationAvailability(),
       selectedModel: null,
       research: null,
       writes: null,
@@ -29,6 +30,9 @@ export function buildOrchestrationRuntimeState(
   const model: ILLM | undefined = config.selectedModelByRole.chat ?? undefined;
   if (!model) {
     return {
+      availability: deriveOrchestrationAvailability(
+        config.experimental ?? {},
+      ),
       selectedModel: null,
       research: null,
       writes: null,
@@ -68,6 +72,7 @@ export function buildOrchestrationRuntimeState(
       : `Effective write concurrency: ${writerConcurrency} of ${availability.writerLimit}. ${writeCapacity.explanation}`;
 
   return {
+    availability,
     selectedModel: {
       title: model.title ?? model.model,
       origin: modelOrigin(model) ?? "unknown",

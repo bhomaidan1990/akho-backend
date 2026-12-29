@@ -140,7 +140,7 @@ export const delegateWriteImpl: ToolImpl = async (args, extras) => {
   );
   if (tasks.length > effectiveConcurrency) {
     throw new Error(
-      `Parallel write scheduling received ${tasks.length} tasks, but the selected model host currently supports trusted capacity for only ${effectiveConcurrency} concurrent writer(s) (configured writer cap: ${cap}). No workers started and no files changed. Split the batch or review the selected model's trusted capacity in Settings > Experimental.`,
+      `Parallel write scheduling received ${tasks.length} tasks, but the selected model host currently supports trusted capacity for only ${effectiveConcurrency} concurrent writer(s) (configured writer cap: ${cap}). No workers started and no files changed. Split the batch or review the selected model's trusted capacity in Settings > Subagents.`,
     );
   }
   setMaxWriteSlots(effectiveConcurrency, extras.sessionId ?? "__phase_c__");
