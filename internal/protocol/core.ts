@@ -6,7 +6,23 @@ import type {
   ModelRole,
 } from "../config/yaml-schema/browser";
 import type { ToolPolicy } from "../tools/terminalSecurity";
+import type {
+  PermissionMode,
+  PermissionRule,
+} from "../tools/permissions/permissionModes";
 import type { OrchestrationRuntimeState } from "../subagents/orchestrationRuntime";
+import type { ToolModeAccessOverrides } from "../tools/toolSettings";
+
+export interface ToolAuthorization {
+  permissionMode: PermissionMode;
+  autonomousOptedIn: boolean;
+  delegateResearchPolicy?: ToolPolicy;
+  permissionRules?: PermissionRule[];
+  toolModeAccess?: ToolModeAccessOverrides;
+  effectiveTools?: string[];
+  toolPolicy?: ToolPolicy;
+  hasPlan?: boolean;
+}
 
 import type {
   AutocompleteCodeSnippet,
@@ -360,6 +376,9 @@ export type ToCoreFromIdeOrWebviewProtocol = {
       title: string;
       modelKey?: string;
       messageOptions?: MessageOption;
+      sessionId?: string;
+      mode?: MessageModes;
+      toolAuthorization?: ToolAuthorization;
     },
     AsyncGenerator<ChatMessage, PromptLog>,
   ];
@@ -443,6 +462,7 @@ export type ToCoreFromIdeOrWebviewProtocol = {
       internalOptions?: InternalToolCallOptions;
       mode?: MessageModes;
       modelKey?: string;
+      toolAuthorization?: ToolAuthorization;
     },
     {
       contextItems: ContextItem[];

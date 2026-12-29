@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   classifyToolRisk,
   decidePermission,
+  decideToolAuthorization,
+  PERMISSION_REASONS,
   makeAuditEntry,
   matchesArgPattern,
   PermissionInput,
@@ -47,6 +49,114 @@ describe("classifyToolRisk", () => {
     expect(
       classifyToolRisk("github_get_issue", { isMcp: true, readonly: true }),
     ).toBe("unknown");
+  });
+
+  it("classifies plan tools by registry risk, access stays write", () => {
+    expect(classifyToolRisk("create_plan")).toBe("read");
+    expect(classifyToolRisk("update_plan")).toBe("read");
+    expect(classifyToolRisk("delegate_research")).toBe("read");
+    expect(classifyToolRisk("delegate_status")).toBe("write");
+    expect(classifyToolRisk("terminal_session")).toBe("shell");
+    expect(classifyToolRisk("interactive_terminal")).toBe("shell");
+  });
+
+  it("registry availability and overrides gate before permission", () => {
+    const denied = decideToolAuthorization({
+      ...base({
+        toolName: "run_terminal_command",
+        basePolicy: "allowedWithPermission",
+      }),
+      sessionMode: "chat",
+      mode: "autonomous",
+      autonomousOptedIn: true,
+    });
+    expect(denied.policy).toBe("disabled");
+    expect(denied.reason).toBe("tool-mode-deny");
+    expect(PERMISSION_REASONS).toContain("tool-mode-deny");
+    const allowed = decideToolAuthorization({
+      ...base({
+        toolName: "run_terminal_command",
+        basePolicy: "allowedWithPermission",
+      }),
+      sessionMode: "chat",
+      toolModeAccess: { chat: ["read", "write"] },
+      mode: "autonomous",
+      autonomousOptedIn: true,
+    });
+    expect(allowed.policy).toBe("allowedWithoutPermission");
+    expect(allowed.reason).toBe("autonomous-auto");
+    const planReadOnly = decideToolAuthorization({
+      ...base({
+        toolName: "run_terminal_command",
+        basePolicy: "allowedWithPermission",
+      }),
+      sessionMode: "plan",
+      toolModeAccess: { plan: ["read"] },
+      mode: "autonomous",
+      autonomousOptedIn: true,
+    });
+    expect(planReadOnly.policy).toBe("disabled");
+    expect(planReadOnly.reason).toBe("tool-mode-deny");
+    const disabled = decideToolAuthorization({
+      ...base({ toolName: "run_terminal_command", basePolicy: "disabled" }),
+      sessionMode: "chat",
+      toolModeAccess: { chat: ["read", "write"] },
+      mode: "autonomous",
+      autonomousOptedIn: true,
+    });
+    expect(disabled.policy).toBe("disabled");
+    const manual = decideToolAuthorization({
+      ...base({
+        toolName: "run_terminal_command",
+        basePolicy: "allowedWithPermission",
+      }),
+      sessionMode: "agent",
+      mode: "manual",
+    });
+    expect(manual.policy).toBe("allowedWithPermission");
+    const unknownMode = decideToolAuthorization({
+      ...base({ toolName: "read_file" }),
+      sessionMode: "evil",
+      mode: "autonomous",
+      autonomousOptedIn: true,
+    });
+    expect(unknownMode.policy).toBe("disabled");
+    expect(unknownMode.reason).toBe("tool-mode-deny");
+    const shellDeny = decideToolAuthorization({
+      ...base({
+        toolName: "run_terminal_command",
+        args: { command: "rm -rf build" },
+        basePolicy: "allowedWithPermission",
+        rules: [rule({ decision: "deny", argPattern: "rm *" })],
+      }),
+      sessionMode: "agent",
+      mode: "autonomous",
+      autonomousOptedIn: true,
+    });
+    expect(shellDeny.policy).toBe("disabled");
+    expect(shellDeny.reason).toBe("remembered-deny");
+  });
+
+  it("autonomous allowed policy for create_plan auto-approves and disabled blocks", () => {
+    const allowed = decidePermission(
+      base({
+        mode: "autonomous",
+        autonomousOptedIn: true,
+        toolName: "create_plan",
+        basePolicy: "allowedWithPermission",
+        defaultToolPolicy: "allowedWithPermission",
+      }),
+    );
+    expect(allowed.policy).toBe("allowedWithoutPermission");
+    const blocked = decidePermission(
+      base({
+        mode: "autonomous",
+        autonomousOptedIn: true,
+        toolName: "create_plan",
+        basePolicy: "disabled",
+      }),
+    );
+    expect(blocked.policy).toBe("disabled");
   });
 
   it("classifies image loading as sensitive, never read", () => {

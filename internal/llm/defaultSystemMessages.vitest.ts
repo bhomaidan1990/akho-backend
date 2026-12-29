@@ -4,6 +4,7 @@ import {
   DEFAULT_AGENT_SYSTEM_MESSAGE,
   DEFAULT_CHAT_SYSTEM_MESSAGE,
   DEFAULT_PLAN_SYSTEM_MESSAGE,
+  defaultSystemMessageForMode,
 } from "./defaultSystemMessages";
 
 describe("Phase 5 composition patterns in agent system message (#433)", () => {
@@ -69,5 +70,42 @@ describe("Narration rule in agent system message (#148)", () => {
   it("keeps the narration rule out of the chat and plan system messages", () => {
     expect(DEFAULT_CHAT_SYSTEM_MESSAGE).not.toContain("Narration:");
     expect(DEFAULT_PLAN_SYSTEM_MESSAGE).not.toContain("Narration:");
+  });
+});
+
+describe("central tool settings mirror", () => {
+  it("Plan message has no shell or per-call bans and states central settings", () => {
+    expect(DEFAULT_PLAN_SYSTEM_MESSAGE).not.toMatch(/cannot run shell/i);
+    expect(DEFAULT_PLAN_SYSTEM_MESSAGE).not.toMatch(/per-call approval/i);
+    expect(DEFAULT_PLAN_SYSTEM_MESSAGE).not.toMatch(
+      /Built-in write tools are unavailable/i,
+    );
+    expect(DEFAULT_PLAN_SYSTEM_MESSAGE).toMatch(/center tool settings/i);
+    expect(DEFAULT_PLAN_SYSTEM_MESSAGE).toMatch(/selected permission mode/i);
+    expect(DEFAULT_PLAN_SYSTEM_MESSAGE).not.toMatch(/per-call/i);
+  });
+
+  it("Agent message uses create_plan split and update_plan tracking", () => {
+    expect(DEFAULT_AGENT_SYSTEM_MESSAGE).toMatch(
+      /call create_plan first and split/i,
+    );
+    expect(DEFAULT_AGENT_SYSTEM_MESSAGE).toMatch(
+      /track progress with update_plan/i,
+    );
+    expect(DEFAULT_AGENT_SYSTEM_MESSAGE).toMatch(/center tool settings/i);
+  });
+
+  it("Chat message states read only default and user overrides", () => {
+    expect(DEFAULT_CHAT_SYSTEM_MESSAGE).toMatch(/defaults to read tools only/i);
+    expect(DEFAULT_CHAT_SYSTEM_MESSAGE).toMatch(/center tool settings/i);
+    expect(
+      defaultSystemMessageForMode("chat", { chat: ["read", "write"] }),
+    ).toMatch(/Read and write tools are available/i);
+    expect(defaultSystemMessageForMode("plan", { plan: ["read"] })).toMatch(
+      /defaults to read tools only/i,
+    );
+    expect(
+      defaultSystemMessageForMode("background", { background: ["read"] }),
+    ).toMatch(/defaults to read tools only/i);
   });
 });

@@ -7,7 +7,7 @@ export const updatePlanTool: Tool = {
   wouldLikeTo: "update implementation plan progress",
   isCurrently: "updating implementation plan progress",
   hasAlready: "updated implementation plan progress",
-  readonly: true,
+  readonly: false,
   group: BUILT_IN_GROUP_NAME,
   defaultToolPolicy: "allowedWithoutPermission",
   function: {

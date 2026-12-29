@@ -1,6 +1,16 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { deriveComplexitySignals, maybeAutoDelegate } from "./autoDelegation";
+import {
+  argsFingerprint,
+  type PermissionRule,
+} from "../internal/tools/permissions/permissionModes";
+
+import {
+  decideAutoDelegationAuthorization,
+  deriveComplexitySignals,
+  evaluateAutoDelegationGate,
+  maybeAutoDelegate,
+} from "./autoDelegation";
 
 const complexRequest = [
   "Investigate the auth flow in auth/session.ts and the billing flow in billing/invoice.ts and the search flow in search/index.ts.",
@@ -29,6 +39,8 @@ const enabledFlags = {
   enableDecompositionPlanning: true,
 };
 
+const authorize = () => ({ allowed: true });
+
 describe("deriveComplexitySignals", () => {
   it("scores a multi-area request with criteria as complex", () => {
     const signals = deriveComplexitySignals(complexRequest);
@@ -53,6 +65,7 @@ describe("maybeAutoDelegate", () => {
       requestText: complexRequest,
       planner,
       dispatch,
+      authorize,
     });
     expect(result.mode).toBe("single-agent");
     expect(result.contextText).toBeUndefined();
@@ -68,6 +81,7 @@ describe("maybeAutoDelegate", () => {
       requestText: "Fix the typo in README.md",
       planner,
       dispatch,
+      authorize,
     });
     expect(result.mode).toBe("single-agent");
     expect(result.contextText).toBeUndefined();
@@ -98,6 +112,7 @@ describe("maybeAutoDelegate", () => {
       requestText: complexRequest,
       planner,
       dispatch,
+      authorize,
     });
     expect(result.mode).toBe("decomposed");
     expect(result.workersStarted).toBe(3);
@@ -125,12 +140,17 @@ describe("maybeAutoDelegate", () => {
       requestText: complexRequest,
       planner: async () => validPlan,
       dispatch,
+      authorize,
     });
     expect(result.mode).toBe("decomposed");
-    expect(result.failures).toEqual(["billing: failed", "search: blocked"]);
+    expect(result.failures).toEqual([
+      "synthesis: partial",
+      "billing: failed",
+      "search: blocked",
+    ]);
     expect(result.contextText).toContain("billing: failed");
-    expect(result.contextText).toContain("never present failed");
-    expect(result.notice).toContain("failed or blocked");
+    expect(result.contextText).toContain("never as completed");
+    expect(result.notice).toContain("Failed or blocked");
   });
 
   it("falls back to single-agent with a surfaced notice when dispatch throws", async () => {
@@ -141,8 +161,13 @@ describe("maybeAutoDelegate", () => {
       dispatch: async () => {
         throw new Error("worker host unavailable");
       },
+      authorize,
     });
     expect(result.mode).toBe("single-agent");
+    expect(result.outcome).toBe("failed");
+    expect(result.contextText).toContain(
+      "Automatic delegation outcome: failed",
+    );
     expect(result.notice).toContain("worker host unavailable");
     expect(result.contextText).toContain("single agent");
   });
@@ -154,6 +179,7 @@ describe("maybeAutoDelegate", () => {
       requestText: complexRequest,
       planner: async () => ({ schemaVersion: 1, objective: "x", subtasks: [] }),
       dispatch,
+      authorize,
     });
     expect(result.mode).toBe("single-agent");
     expect(dispatch).not.toHaveBeenCalled();
@@ -176,8 +202,427 @@ describe("maybeAutoDelegate", () => {
       requestText: complexRequest,
       planner: async () => writePlan,
       dispatch,
+      authorize,
     });
     expect(result.mode).toBe("single-agent");
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
+  it("falls back to single-agent when authorize denies, dispatch untouched", async () => {
+    const dispatch = vi.fn(async () => [{ content: "{}" }]);
+    const result = await maybeAutoDelegate({
+      flags: enabledFlags,
+      requestText: complexRequest,
+      planner: async () => validPlan,
+      dispatch,
+      authorize: () => ({ allowed: false, reason: "manual-ask" }),
+    });
+    expect(result.mode).toBe("single-agent");
+    expect(result.workersStarted).toBe(0);
+    expect(result.failures).toEqual(["manual-ask"]);
+    expect(result.notice).toContain("not started");
+    expect(result.contextText).toContain(
+      "Automatic delegation outcome: not-started",
+    );
+    expect(result.contextText).toContain("single agent");
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+});
+
+const rememberedRule = (decision: "allow" | "deny") => ({
+  id: "rule-1",
+  toolName: "delegate_research",
+  decision,
+  createdAt: 1,
+});
+
+describe("evaluateAutoDelegationGate", () => {
+  const baseGate = {
+    sessionId: "session-1",
+    mode: "agent",
+    toolAuthorization: {
+      permissionMode: "smart" as const,
+      autonomousOptedIn: false,
+      delegateResearchPolicy: "allowedWithoutPermission" as const,
+      permissionRules: [],
+    },
+    effectiveToolNames: ["delegate_research", "read_file"],
+    configuredTool: {
+      readonly: true,
+      defaultToolPolicy: "allowedWithoutPermission" as const,
+    },
+  };
+
+  it.each([
+    ["missing session", { sessionId: undefined }, "missing-session"],
+    ["chat mode", { mode: "chat" }, "mode-not-agent"],
+    ["plan mode", { mode: "plan" }, "mode-not-agent"],
+    ["background mode", { mode: "background" }, "mode-not-agent"],
+    ["missing mode", { mode: undefined }, "mode-not-agent"],
+    [
+      "missing authorization",
+      { toolAuthorization: undefined },
+      "missing-authorization",
+    ],
+    [
+      "invalid permissionMode",
+      {
+        toolAuthorization: {
+          ...baseGate.toolAuthorization,
+          permissionMode: "yolo",
+        },
+      },
+      "invalid-permission-mode",
+    ],
+    [
+      "delegate_research missing from effective tools",
+      { effectiveToolNames: ["read_file"] },
+      "delegate-research-unavailable",
+    ],
+    [
+      "configured tool absent",
+      { configuredTool: undefined },
+      "delegate-research-unavailable",
+    ],
+  ])("denies: %s", (_label, overrides, expectedReason) => {
+    const gate = evaluateAutoDelegationGate({
+      ...baseGate,
+      ...(overrides as object),
+    });
+    expect(gate.allowed).toBe(false);
+    expect(gate.reason).toBe(expectedReason);
+  });
+
+  it("allows a fully valid gate input", () => {
+    const gate = evaluateAutoDelegationGate(baseGate);
+    expect(gate.allowed).toBe(true);
+    expect(gate.reason).toBe("ok");
+  });
+
+  it("toolModeAccess override can deny delegate_research in agent", () => {
+    const gate = evaluateAutoDelegationGate({
+      ...baseGate,
+      toolAuthorization: {
+        ...baseGate.toolAuthorization,
+        toolModeAccess: { agent: ["write"] },
+      },
+    });
+    expect(gate.allowed).toBe(false);
+    expect(gate.reason).toBe("tool-mode-deny");
+    const auth = decideAutoDelegationAuthorization({
+      permissionMode: "autonomous",
+      autonomousOptedIn: true,
+      sessionMode: "agent",
+      toolModeAccess: { agent: ["write"] },
+      basePolicy: "allowedWithPermission",
+      defaultToolPolicy: "allowedWithoutPermission",
+    });
+    expect(auth.allowed).toBe(false);
+    expect(auth.policy).toBe("disabled");
+    expect(auth.reason).toBe("tool-mode-deny");
+  });
+
+  it("reflects a registry availability flip in effective tools", () => {
+    const before = evaluateAutoDelegationGate({
+      ...baseGate,
+      effectiveToolNames: ["read_file"],
+    });
+    const after = evaluateAutoDelegationGate(baseGate);
+    expect(before.allowed).toBe(false);
+    expect(after.allowed).toBe(true);
+  });
+});
+
+describe("decideAutoDelegationAuthorization", () => {
+  const baseAuth = {
+    permissionMode: "smart" as const,
+    autonomousOptedIn: false,
+    readonly: true,
+    basePolicy: "allowedWithoutPermission" as const,
+    defaultToolPolicy: "allowedWithoutPermission" as const,
+  };
+
+  it.each([
+    [
+      "autonomous opted in",
+      {
+        permissionMode: "autonomous",
+        autonomousOptedIn: true,
+        basePolicy: "allowedWithPermission",
+        defaultToolPolicy: "allowedWithoutPermission",
+      },
+      true,
+      "allowedWithoutPermission",
+    ],
+    [
+      "autonomous not opted in",
+      {
+        permissionMode: "autonomous",
+        autonomousOptedIn: false,
+        basePolicy: "allowedWithPermission",
+        defaultToolPolicy: "allowedWithoutPermission",
+      },
+      false,
+      "allowedWithPermission",
+    ],
+    [
+      "manual mode",
+      { permissionMode: "manual", autonomousOptedIn: false },
+      false,
+      "allowedWithPermission",
+    ],
+    [
+      "smart default read risk",
+      {
+        permissionMode: "smart",
+        autonomousOptedIn: false,
+        basePolicy: "allowedWithoutPermission",
+        defaultToolPolicy: "allowedWithoutPermission",
+      },
+      true,
+      "allowedWithoutPermission",
+    ],
+    [
+      "missing permissionMode",
+      { permissionMode: undefined, autonomousOptedIn: false },
+      false,
+      "allowedWithPermission",
+    ],
+    [
+      "invalid permissionMode",
+      { permissionMode: "yolo", autonomousOptedIn: false },
+      false,
+      "allowedWithPermission",
+    ],
+  ])(
+    "authorization: %s",
+    (_label, overrides, expectedAllowed, expectedPolicy) => {
+      const result = decideAutoDelegationAuthorization({
+        ...baseAuth,
+        ...(overrides as object),
+      });
+      expect(result.allowed).toBe(expectedAllowed);
+      expect(result.policy).toBe(expectedPolicy);
+    },
+  );
+
+  it("blocked by remembered deny rule", () => {
+    const result = decideAutoDelegationAuthorization({
+      ...baseAuth,
+      permissionMode: "autonomous",
+      autonomousOptedIn: true,
+      rules: [rememberedRule("deny")],
+    });
+    expect(result.allowed).toBe(false);
+    expect(result.policy).toBe("disabled");
+    expect(result.reason).toBe("remembered-deny");
+  });
+
+  it("blocked by args-scoped remembered deny rule", () => {
+    const args = { plan: { objective: "x" } };
+    const result = decideAutoDelegationAuthorization({
+      ...baseAuth,
+      permissionMode: "autonomous",
+      autonomousOptedIn: true,
+      args,
+      rules: [
+        { ...rememberedRule("deny"), argsFingerprint: argsFingerprint(args) },
+      ],
+    });
+    expect(result.allowed).toBe(false);
+    expect(result.policy).toBe("disabled");
+    expect(result.reason).toBe("remembered-deny");
+  });
+
+  it("allowed by remembered allow rule", () => {
+    const result = decideAutoDelegationAuthorization({
+      ...baseAuth,
+      permissionMode: "manual",
+      autonomousOptedIn: false,
+      rules: [rememberedRule("allow")],
+    });
+    expect(result.allowed).toBe(true);
+    expect(result.policy).toBe("allowedWithoutPermission");
+    expect(result.reason).toBe("remembered-allow");
+  });
+
+  it("smart explicit ask blocks via basePolicy allowedWithPermission with default allowedWithoutPermission", () => {
+    const result = decideAutoDelegationAuthorization({
+      ...baseAuth,
+      permissionMode: "smart",
+      autonomousOptedIn: false,
+      basePolicy: "allowedWithPermission",
+      defaultToolPolicy: "allowedWithoutPermission",
+    });
+    expect(result.allowed).toBe(false);
+    expect(result.policy).toBe("allowedWithPermission");
+    expect(result.reason).toBe("explicit-tool-ask");
+  });
+
+  it("smart explicit auto allows via basePolicy allowedWithoutPermission and defaultToolPolicy allowedWithPermission", () => {
+    const result = decideAutoDelegationAuthorization({
+      ...baseAuth,
+      permissionMode: "smart",
+      autonomousOptedIn: false,
+      basePolicy: "allowedWithoutPermission",
+      defaultToolPolicy: "allowedWithPermission",
+    });
+    expect(result.allowed).toBe(true);
+    expect(result.policy).toBe("allowedWithoutPermission");
+  });
+
+  it("disabled base policy blocks every mode", () => {
+    for (const mode of ["manual", "smart", "autonomous"] as const) {
+      const result = decideAutoDelegationAuthorization({
+        permissionMode: mode,
+        autonomousOptedIn: true,
+        basePolicy: "disabled",
+      });
+      expect(result.allowed).toBe(false);
+      expect(result.policy).toBe("disabled");
+    }
+  });
+
+  it("basePolicy flip changes the decision", () => {
+    const blocked = decideAutoDelegationAuthorization({
+      ...baseAuth,
+      basePolicy: "disabled",
+    });
+    const allowed = decideAutoDelegationAuthorization({
+      ...baseAuth,
+      basePolicy: "allowedWithoutPermission",
+    });
+    expect(blocked.allowed).toBe(false);
+    expect(allowed.allowed).toBe(true);
+  });
+});
+
+describe("settled honesty", () => {
+  const runDispatch = (items: { content: string; modelContent?: string }[]) =>
+    maybeAutoDelegate({
+      flags: enabledFlags,
+      requestText: complexRequest,
+      planner: async () => validPlan,
+      dispatch: async () => items,
+      authorize,
+    });
+  const payload = (extra: Record<string, unknown>) => [
+    {
+      content: JSON.stringify({
+        workers: [{ workerId: "auth", status: "completed" }],
+        workersStarted: 1,
+        ...extra,
+      }),
+    },
+  ];
+  it.each([
+    [
+      "synthesis partial",
+      payload({ synthesis: { status: "partial" } }),
+      "partial",
+    ],
+    [
+      "synthesis blocked",
+      payload({ synthesis: { status: "blocked" } }),
+      "blocked",
+    ],
+    [
+      "synthesis failed",
+      payload({ synthesis: { status: "failed" } }),
+      "partial",
+    ],
+    [
+      "verification FAIL",
+      payload({ verification: { outcome: "FAIL" } }),
+      "partial",
+    ],
+    [
+      "repairReplan blocked",
+      payload({ repairReplan: { blocked: { nextAction: "retry" } } }),
+      "blocked",
+    ],
+    ["BLOCKED notice", payload({ notice: "run BLOCKED here" }), "blocked"],
+    [
+      "async receipt",
+      [{ content: JSON.stringify({ async: true, ref: {} }) }],
+      "failed",
+    ],
+    [
+      "single-agent zero",
+      [
+        {
+          content: JSON.stringify({ mode: "single-agent", workersStarted: 0 }),
+        },
+      ],
+      "not-started",
+    ],
+    ["unparseable", [{ content: "not json" }], "failed"],
+    ["empty object", [{ content: "{}" }], "failed"],
+  ])("never completed: %s", async (_label, items, expectedOutcome) => {
+    const result = await runDispatch(items as { content: string }[]);
+    expect(result.outcome).toBe(expectedOutcome);
+    expect(result.outcome).not.toBe("completed");
+    expect(result.failures.length).toBeGreaterThan(0);
+    expect(result.contextText).toContain("Automatic delegation outcome:");
+    expect(result.contextText).toContain("untrusted evidence");
+  });
+  it("completed only when settled clean", async () => {
+    const result = await runDispatch(
+      payload({
+        synthesis: { status: "completed" },
+        verification: { outcome: "PASS" },
+      }),
+    );
+    expect(result.outcome).toBe("completed");
+    expect(result.failures).toEqual([]);
+  });
+  it("modelContent preferred per item without duplication", async () => {
+    const result = await runDispatch([
+      {
+        content: JSON.stringify({
+          workers: [{ workerId: "auth", status: "completed" }],
+          workersStarted: 1,
+          marker: "ORIGINAL_SECRET_MARKER",
+        }),
+        modelContent: "MODEL_VIEW",
+      },
+      { content: "SECOND_CONTENT" },
+    ]);
+    expect(result.contextText).toContain("MODEL_VIEW");
+    expect(result.contextText).toContain("SECOND_CONTENT");
+    expect(result.contextText).not.toContain("ORIGINAL_SECRET_MARKER");
+  });
+  it("truncation preserves outcome header", async () => {
+    const result = await runDispatch([
+      {
+        content: JSON.stringify({
+          workers: [{ workerId: "auth", status: "completed" }],
+          workersStarted: 1,
+          synthesis: { status: "partial" },
+        }),
+        modelContent: "x".repeat(30000),
+      },
+    ]);
+    expect(result.contextText).toContain(
+      "Automatic delegation outcome: partial",
+    );
+    expect(result.contextText).toContain("[delegated findings truncated]");
+    expect(result.contextText?.length).toBeLessThan(26000);
+  });
+  it("abort throws and dispatch untouched", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const dispatch = vi.fn(async () => [{ content: "{}" }]);
+    await expect(
+      maybeAutoDelegate({
+        flags: enabledFlags,
+        requestText: complexRequest,
+        planner: async () => validPlan,
+        dispatch,
+        authorize,
+        signal: controller.signal,
+      }),
+    ).rejects.toMatchObject({ name: "AbortError" });
     expect(dispatch).not.toHaveBeenCalled();
   });
 });

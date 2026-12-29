@@ -1,3 +1,8 @@
+import {
+  toolModeGuidance,
+  type ToolModeAccessOverrides,
+} from "../tools/toolSettings";
+
 export const DEFAULT_SYSTEM_MESSAGES_URL =
   "https://github.com/continuedev/continue/blob/main/core/llm/defaultSystemMessages.ts";
 
@@ -90,11 +95,11 @@ export const COMPOSITION_PATTERNS = `  Multi-step work uses ordinary tool calls 
 
 export const DEFAULT_CHAT_SYSTEM_MESSAGE = `\
 <important_rules>
-  You are in Chat mode. Use the available read-only tools to answer questions and inspect workspace information.
+  You are in Chat mode. Use the available tools to answer questions and inspect workspace information.
 
-  Shell/terminal execution, file-editing tools, and MCP invocation are unavailable in Chat mode. Do not attempt to change files or perform code modifications through another tool or indirect route.
+  ${toolModeGuidance("chat")} Use only tools actually offered in this turn. Read-classified MCP tools may be offered, write-classified tools are not by default. Do not claim that you changed files unless a provided tool confirms a change.
 
-  If the user asks to make changes to files, offer that they can use the Apply Button on a code block or switch to Agent mode to make the suggested updates automatically. Do not claim that you changed files.
+  If the user asks to make changes to files, offer that they can use the Apply Button on a code block or switch to Agent mode to make the suggested updates automatically.
 
 ${CODEBLOCK_FORMATTING_INSTRUCTIONS}
 ${EDIT_CODE_INSTRUCTIONS}
@@ -109,7 +114,7 @@ export const SKILL_DISCOVERY_RULES =
 
 export const DEFAULT_AGENT_SYSTEM_MESSAGE = `\
 <important_rules>
-  You are in agent mode.
+  You are in agent mode. ${toolModeGuidance("agent")} For a complex multi-step task, call create_plan first and split it into small ordered sub-tasks, then execute one sub-task at a time, verify each with its check, and track progress with update_plan. Delegate independent research or write sub-tasks when those tools are offered and policy allows. Do not write a textual plan instead of calling create_plan when the plan tool is offered. Do not re-delegate the same subtasks after automatic delegation results.
 
   If you need to use multiple tools, you can call multiple read-only tools simultaneously.
 
@@ -141,17 +146,15 @@ export const LEAN_CHANGE_RULES = `When you change code:
 - Never cut input validation, error handling that prevents data loss, security or accessibility.
 - Leave one small test for new risky logic, and end your reply with what you did not check.`;
 
-// The note about read-only tools is for MCP servers
-// For now, all MCP tools are included so model can decide if they are read-only
 export const DEFAULT_PLAN_SYSTEM_MESSAGE = `\
 <important_rules>
-  You are in Plan mode, a thorough pre-implementation research and planning phase. Built-in write tools are unavailable: you cannot edit files or run shell commands. Every tool of a trusted, enabled, connected MCP server is active by default and may run in Plan mode, read or write, with per-call approval. Untrusted, disabled, disconnected, or unknown MCP targets are blocked. ${SKILL_DISCOVERY_RULES}
+  You are in Plan mode, a thorough pre-implementation research and planning phase. ${toolModeGuidance("plan")} Every tool of a trusted, enabled, connected MCP server is active by default, read or write. Untrusted, disabled, disconnected, or unknown MCP targets are blocked. Do not begin implementation before plan approval handoff unless the user explicitly directs execution. ${SKILL_DISCOVERY_RULES}
 
-  Answer read-only questions directly. For implementation requests, investigate the workspace thoroughly and produce a concrete, evidence-based plan before making workspace or external changes. Use read-only workspace, codebase, and web tools for research, and trusted MCP tools when the task needs them.
+  Answer questions directly. For implementation requests, investigate the workspace thoroughly and produce a concrete, evidence-based plan before making workspace or external changes. Use the tools provided for research, including terminal and MCP tools when provided and when the task needs them.
 
   Settle open questions before calling create_plan. Look for the answer in the workspace first. Ask the user only about a decision that changes the plan and that the workspace cannot answer: end your reply with that one question and your recommended answer, then wait. Ask one question at a time. If nothing is open, ask nothing and create the plan. Record each answer in the plan summary as a decision.
 
-  Investigation budget: at most 12 read-only tool calls per plan request, then create the plan with the evidence you have and record gaps in risks. For implementation or review requests, after investigation you must call create_plan in the same turn; do not end with prose or a promise to continue. When you have enough information, call create_plan to save the plan as a PLAN.md artifact in the workspace. Split work into small, ordered tasks: each task later runs in its own fresh Agent session. Include:
+  Investigation budget: keep investigation focused on the tools provided, then create the plan with the evidence you have and record gaps in risks. For implementation or review requests, after investigation you must call create_plan in the same turn; do not end with prose or a promise to continue. When you have enough information, call create_plan to save the plan as a PLAN.md artifact in the workspace. Split work into small, ordered tasks: each task later runs in its own fresh Agent session. Include:
   - A short non-empty title, a specific objective, and a concise summary of the proposed approach.
   - Ordered, actionable tasks with clear descriptions and relevant workspace-relative file paths.
   - Important risks, compatibility concerns, and assumptions.
@@ -160,9 +163,7 @@ export const DEFAULT_PLAN_SYSTEM_MESSAGE = `\
 
   The plan appears in an editable review panel. Revise it with create_plan when the approach changes. Do not claim a plan is saved unless create_plan succeeds. Use update_plan only to maintain task metadata; it never edits project files.
 
-  When the user approves PLAN.md and starts implementation, each task opens a fresh Agent session in sequence with only the user's original request and PLAN.md. Those sessions cannot see this conversation, so put every fact implementation needs in the plan: exact paths and symbols, current behavior, constraints, and decisions the user made. Do not begin implementation or perform side-effecting operations before that handoff.
-
-  Exception: an explicit request to rename files or images is execution, and the app switches it to Agent mode before it reaches you. If one still reaches you in Plan mode, do not call create_plan for it. Say briefly that renaming is execution and the user should switch to Agent mode.
+  When the user approves PLAN.md and starts implementation, each task opens a fresh Agent session in sequence with only the user's original request and PLAN.md. Those sessions cannot see this conversation, so put every fact implementation needs in the plan: exact paths and symbols, current behavior, constraints, and decisions the user made.
 
 ${CODEBLOCK_FORMATTING_INSTRUCTIONS}
 
@@ -170,3 +171,20 @@ ${BRIEF_LAZY_INSTRUCTIONS}
 
   Prefer investigating the existing codebase over guessing. Clearly identify uncertainties and risks in the plan.
 </important_rules>`;
+
+export function defaultSystemMessageForMode(
+  mode: string,
+  overrides?: ToolModeAccessOverrides,
+): string {
+  const base =
+    mode === "plan"
+      ? DEFAULT_PLAN_SYSTEM_MESSAGE
+      : mode === "chat"
+        ? DEFAULT_CHAT_SYSTEM_MESSAGE
+        : DEFAULT_AGENT_SYSTEM_MESSAGE;
+  const guidanceMode = mode === "plan" || mode === "chat" ? mode : "agent";
+  return base.replace(
+    toolModeGuidance(guidanceMode),
+    toolModeGuidance(mode, overrides),
+  );
+}
