@@ -188,14 +188,14 @@ test("backend server health, auth, workspace files, websocket streamChat", async
       badWs.on("error", () => resolve(0));
     });
     assert.equal(badStatus, 401);
-    const rejectWs = (headers) => new Promise((resolve) => {
-      const client = new WebSocket(`ws://127.0.0.1:${port}/ws?workspace=${id}`, ["akho.v1"], { headers });
+    const rejectWs = (headers, protocols = ["akho.v1"]) => new Promise((resolve) => {
+      const client = new WebSocket(`ws://127.0.0.1:${port}/ws?workspace=${id}`, protocols, { headers });
       client.on("unexpected-response", (_req, res) => resolve(res.statusCode));
       client.on("open", () => { client.close(); resolve(101); });
       client.on("error", () => resolve(0));
     });
     assert.equal(await rejectWs({ authorization: "Bearer test-token", origin: "https://evil.example" }), 403);
-    assert.equal(await rejectWs({ "sec-websocket-protocol": `akho.v1, ${bearerProtocol}` }), 401);
+    assert.equal(await rejectWs({}, ["akho.v1", bearerProtocol]), 401);
     assert.equal(await rejectWs({ authorization: "Bearer test-token" }), 101);
     const file = await (
       await fetch(`${base}/api/workspaces/${id}/file?path=a.txt`, {
