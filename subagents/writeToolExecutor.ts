@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 
 import type { Tool } from "..";
+import { isPathWithinClaimedScope } from "../internal/subagents/writePlan";
 import { redactSecrets } from "../internal/util/errorReport";
 
 import { isProtectedPath } from "../indexing/ignore";
@@ -261,6 +262,8 @@ export interface WriteWorkerExecutorOptions {
    * to false: run_tests is blocked, never silently sandboxed.
    */
   allowTestExecution?: boolean;
+  /** Exclusive claimed paths: writes outside the claim are blocked. */
+  allowedPaths?: string[];
 }
 
 export function createWriteWorkerToolExecutor(
@@ -295,6 +298,13 @@ export function createWriteWorkerToolExecutor(
       } catch {
         return `Blocked: "${filepath}" crosses a symlink. Symlink paths are not available to write workers.`;
       }
+    }
+    if (
+      options.allowedPaths?.length &&
+      ["write_file", "edit_file", "delete_file"].includes(toolName) &&
+      (!filepath || !isPathWithinClaimedScope(filepath, options.allowedPaths))
+    ) {
+      return `Blocked: "${filepath ?? ""}" is outside this worker exclusive claimed scope (${options.allowedPaths.join(", ")}). Edit only claimed paths, or report a blocker.`;
     }
     let output: string;
     switch (toolName) {

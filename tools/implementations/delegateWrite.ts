@@ -11,6 +11,7 @@ import {
 import {
   buildWritePlanApprovalRequest,
   writePlanApprovalPrompt,
+  validateExclusiveWriteScopes,
   writePlanApprovalsSatisfied,
   WritePlanApprovalDecision,
   WritePlanApprovalKind,
@@ -133,6 +134,10 @@ export const delegateWriteImpl: ToolImpl = async (args, extras) => {
         '. No worker started and no files changed. Retry with corrected arguments in this shape: {"tasks":[{"title":"...","prompt":"..."}]}.',
     );
   }
+  const scopeError = validateExclusiveWriteScopes(tasks);
+  if (scopeError) {
+    throw new Error(scopeError);
+  }
   const effectiveConcurrency = phaseCWriteConcurrency(
     extras.llm,
     extras.config,
@@ -195,6 +200,10 @@ const runOneWriteWorker = async (
     );
   }
   const tasks = normalizeDelegateWriteTasks(args);
+  const scopeError = validateExclusiveWriteScopes(tasks);
+  if (scopeError) {
+    throw new Error(scopeError);
+  }
   if (tasks.length !== 1) {
     throw new Error(
       "Invalid arguments: delegate_write validation failed, expected exactly one task but got " +
@@ -274,6 +283,7 @@ const runOneWriteWorker = async (
     ),
     executeTool: createWriteWorkerToolExecutor(record.worktreeDir, {
       allowTestExecution,
+      ...(tasks[0].paths?.length ? { allowedPaths: tasks[0].paths } : {}),
     }),
     maxWorkers: 1,
     attempt: options.attempt ?? 1,
@@ -369,6 +379,9 @@ const runOneWriteWorker = async (
     const snapshot = await orchestrator.startRun(
       tasks.map((task) => ({
         ...task,
+        prompt: task.paths?.length
+          ? `${task.prompt}\nExclusive claimed scope: edit only ${task.paths.join(", ")}. Reads may inspect neighbors, writes outside this claim are blocked.`
+          : task.prompt,
         workerId: options.subtaskId ?? task.workerId,
       })),
       {

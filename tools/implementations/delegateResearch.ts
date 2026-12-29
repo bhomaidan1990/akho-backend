@@ -1323,10 +1323,15 @@ function coerceTaskList(candidate: unknown): WorkerTask[] {
     )
     .map((task) => {
       const workerId = (task as Record<string, unknown>).workerId;
+      const paths = (task as Record<string, unknown>).paths;
       return {
         title: task.title.slice(0, 80),
         prompt: task.prompt,
         ...(typeof workerId === "string" ? { workerId } : {}),
+        ...(Array.isArray(paths) &&
+        paths.every((value) => typeof value === "string")
+          ? { paths: paths as string[] }
+          : {}),
       };
     });
 }

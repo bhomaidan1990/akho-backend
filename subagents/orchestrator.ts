@@ -110,6 +110,8 @@ export interface WorkerTask {
   prompt: string;
   /** Stable worker identity; retry attempts preserve original ids. */
   workerId?: string;
+  /** Exclusive claimed paths for a fleet write worker. */
+  paths?: string[];
 }
 
 export type WorkerToolExecutor = (
