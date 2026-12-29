@@ -15,6 +15,7 @@ import {
 import Ollama from "./llms/Ollama";
 import { describeAttachedImages } from "../tools/implementations/readImage";
 import {
+  buildAutoDelegationContextMessages,
   buildPlannerPrompt,
   decideAutoDelegationAuthorization,
   evaluateAutoDelegationGate,
@@ -195,22 +196,18 @@ async function maybeRunAutoDelegation(args: {
           void ide.showToast("info", notice).catch(() => undefined);
         },
       });
-      if (auto.contextText) {
+      const injected = buildAutoDelegationContextMessages(auto, toolCallId);
+      if (injected.length > 0) {
         const insertAt =
           finalMessages.map((m) => m.role).lastIndexOf("user") + 1;
-        const injected = {
-          role: "tool" as const,
-          content: auto.contextText,
-          toolCallId,
-        };
         finalMessages =
           insertAt > 0
             ? [
                 ...finalMessages.slice(0, insertAt),
-                injected,
+                ...injected,
                 ...finalMessages.slice(insertAt),
               ]
-            : [...finalMessages, injected];
+            : [...finalMessages, ...injected];
       }
     } catch (error) {
       if (abortController.signal.aborted) throw error;

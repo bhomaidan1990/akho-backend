@@ -5,7 +5,9 @@ import {
   type PermissionRule,
 } from "../internal/tools/permissions/permissionModes";
 
+import { compileChatMessages, extractToolSequence } from "../llm/countTokens";
 import {
+  buildAutoDelegationContextMessages,
   decideAutoDelegationAuthorization,
   deriveComplexitySignals,
   evaluateAutoDelegationGate,
@@ -624,5 +626,164 @@ describe("settled honesty", () => {
       }),
     ).rejects.toMatchObject({ name: "AbortError" });
     expect(dispatch).not.toHaveBeenCalled();
+  });
+});
+
+describe("auto delegation context messages", () => {
+  const compile = (
+    messages: ReturnType<typeof buildAutoDelegationContextMessages>,
+  ) =>
+    compileChatMessages({
+      modelName: "test-model",
+      msgs: [{ role: "user", content: complexRequest }, ...messages],
+      knownContextLength: 100000,
+      maxTokens: 100,
+      supportsImages: false,
+    }).compiledChatMessages;
+
+  it("injects a matched assistant tool call and tool result for a dispatched plan", async () => {
+    let dispatchedPlan: unknown;
+    const result = await maybeAutoDelegate({
+      flags: enabledFlags,
+      requestText: complexRequest,
+      planner: async () => validPlan,
+      dispatch: async (plan) => {
+        dispatchedPlan = plan;
+        return [
+          {
+            content: JSON.stringify({
+              workers: [
+                { workerId: "auth", status: "completed" },
+                { workerId: "billing", status: "completed" },
+                { workerId: "search", status: "completed" },
+              ],
+              synthesis: { status: "completed" },
+              workersStarted: 3,
+            }),
+          },
+        ];
+      },
+      authorize,
+    });
+    expect(result.dispatchedPlan).toEqual(dispatchedPlan);
+    const messages = buildAutoDelegationContextMessages(
+      result,
+      "auto-delegation-test1",
+    );
+    expect(messages.map((m) => m.role)).toEqual(["assistant", "tool"]);
+    const assistant = messages[0];
+    const tool = messages[1];
+    if (assistant.role !== "assistant" || tool.role !== "tool") {
+      throw new Error("expected assistant then tool");
+    }
+    expect(assistant.content).toBe(
+      "Delegating the independent research subtasks to read-only workers.",
+    );
+    expect(assistant.toolCalls).toHaveLength(1);
+    expect(assistant.toolCalls?.[0].id).toBe("auto-delegation-test1");
+    expect(assistant.toolCalls?.[0].type).toBe("function");
+    expect(assistant.toolCalls?.[0].function?.name).toBe("delegate_research");
+    expect(
+      JSON.parse(assistant.toolCalls?.[0].function?.arguments ?? "{}"),
+    ).toEqual({ plan: dispatchedPlan });
+    expect(tool.toolCallId).toBe("auto-delegation-test1");
+    expect(tool.content).toBe(result.contextText);
+    expect(tool.content).toContain("Automatic delegation outcome: completed");
+    expect(tool.content).toContain("untrusted evidence");
+    expect(compile(messages).map((m) => m.role)).toEqual([
+      "user",
+      "assistant",
+      "tool",
+    ]);
+    const sequence = extractToolSequence([
+      { role: "user", content: complexRequest },
+      ...messages,
+    ]);
+    expect(sequence.map((m) => m.role)).toEqual(["assistant", "tool"]);
+  });
+
+  it("keeps the matched pair when dispatch ran but failed", async () => {
+    let dispatchedPlan: unknown;
+    const result = await maybeAutoDelegate({
+      flags: enabledFlags,
+      requestText: complexRequest,
+      planner: async () => validPlan,
+      dispatch: async (plan) => {
+        dispatchedPlan = plan;
+        throw new Error("worker host unavailable");
+      },
+      authorize,
+    });
+    expect(result.dispatchedPlan).toEqual(dispatchedPlan);
+    const messages = buildAutoDelegationContextMessages(
+      result,
+      "auto-delegation-test2",
+    );
+    expect(messages.map((m) => m.role)).toEqual(["assistant", "tool"]);
+    expect(compile(messages).map((m) => m.role)).toEqual([
+      "user",
+      "assistant",
+      "tool",
+    ]);
+  });
+
+  it.each([
+    [
+      "authorization denied",
+      {
+        planner: async () => validPlan,
+        authorize: () => ({ allowed: false, reason: "manual-ask" }),
+      },
+    ],
+    [
+      "planner unavailable",
+      {
+        planner: async () => ({
+          schemaVersion: 1,
+          objective: "x",
+          subtasks: [],
+        }),
+        authorize,
+      },
+    ],
+  ])(
+    "injects user-role evidence with no fabricated tool call when %s",
+    async (_label, overrides) => {
+      const dispatch = vi.fn(async () => [{ content: "{}" }]);
+      const result = await maybeAutoDelegate({
+        flags: enabledFlags,
+        requestText: complexRequest,
+        dispatch,
+        ...overrides,
+      });
+      expect(dispatch).not.toHaveBeenCalled();
+      expect(result.dispatchedPlan).toBeUndefined();
+      expect(result.contextText).toContain(
+        "Automatic delegation outcome: not-started",
+      );
+      const messages = buildAutoDelegationContextMessages(
+        result,
+        "auto-delegation-test3",
+      );
+      expect(messages.map((m) => m.role)).toEqual(["user"]);
+      expect(messages[0].content).toContain("not a user message");
+      expect(messages[0].content).toContain(result.contextText);
+      expect(JSON.stringify(messages)).not.toContain("toolCalls");
+      expect(JSON.stringify(messages)).not.toContain("auto-delegation-test3");
+      expect(compile(messages).map((m) => m.role)).toEqual(["user", "user"]);
+    },
+  );
+
+  it("injects nothing when there is no outcome context", async () => {
+    const result = await maybeAutoDelegate({
+      flags: {},
+      requestText: complexRequest,
+      planner: async () => validPlan,
+      dispatch: async () => [{ content: "{}" }],
+      authorize,
+    });
+    expect(
+      buildAutoDelegationContextMessages(result, "auto-delegation-test4"),
+    ).toEqual([]);
   });
 });
