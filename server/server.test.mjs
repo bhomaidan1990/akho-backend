@@ -170,6 +170,19 @@ test("backend server health, auth, workspace files, websocket streamChat", async
       ).status,
       403,
     );
+    assert.equal(
+      (
+        await fetch(`${base}/api/pairing/exchange`, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            origin: "http://127.0.0.1:8090",
+          },
+          body: JSON.stringify({ code: "test-pairing-code" }),
+        })
+      ).status,
+      403,
+    );
     const ollamaStatus = await fetch(`${base}/api/ollama/health`, { headers: auth });
     assert.equal(ollamaStatus.status, 200);
     assert.deepEqual(await ollamaStatus.json(), { ok: true, modelCount: 1 });
