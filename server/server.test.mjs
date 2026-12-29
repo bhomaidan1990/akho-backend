@@ -199,12 +199,14 @@ test("backend server health, auth, workspace files, websocket streamChat", async
     ).json();
     assert.equal(caps.fileRename, true);
     assert.equal(caps.shell.rawShell, false);
-    assert.equal(caps.ssh.connect, false);
+    assert.equal(caps.ssh.connect, true);
     assert.ok(caps.git.deferred.includes("push"));
     const ssh = await (
       await fetch(`${base}/api/ssh/status`, { headers: auth })
     ).json();
-    assert.equal(ssh.capability, false);
+    assert.equal(ssh.capability, true);
+    assert.equal(ssh.state, "disconnected");
+    assert.deepEqual(ssh.models, []);
     assert.equal(
       (
         await fetch(`${base}/api/ssh/connect`, {
@@ -213,8 +215,42 @@ test("backend server health, auth, workspace files, websocket streamChat", async
           body: "{}",
         })
       ).status,
-      501,
+      400,
     );
+    const sshConnect = await (
+      await fetch(`${base}/api/ssh/connect`, {
+        method: "POST",
+        headers: auth,
+        body: JSON.stringify({
+          mode: "existing",
+          localPort: ollama.port,
+          name: "mock-machine",
+        }),
+      })
+    ).json();
+    assert.equal(sshConnect.state, "connected");
+    assert.deepEqual(sshConnect.models, ["mock-model"]);
+    const sshDisconnect = await (
+      await fetch(`${base}/api/ssh/disconnect`, {
+        method: "POST",
+        headers: auth,
+        body: "{}",
+      })
+    ).json();
+    assert.equal(sshDisconnect.state, "disconnected");
+    assert.deepEqual(sshDisconnect.models, []);
+    const hooks = await (
+      await fetch(`${base}/api/hooks`, { headers: auth })
+    ).json();
+    assert.ok(hooks.events.includes("SessionStart"));
+    const hookFire = await (
+      await fetch(`${base}/api/hooks/fire`, {
+        method: "POST",
+        headers: auth,
+        body: JSON.stringify({ event: "Bogus" }),
+      })
+    ).json();
+    assert.match(hookFire.error, /unknown hook event/);
     const binary = await (
       await fetch(`${base}/api/workspaces/${id}/binary?path=img.png`, {
         headers: auth,

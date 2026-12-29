@@ -11,6 +11,9 @@ services:
     environment:
       AKHO_TOKEN: ${AKHO_TOKEN:-}
       OLLAMA_URL: ${OLLAMA_URL:-http://host.docker.internal:11434}
+      FORCE_COLOR: "1"
+      AKHO_SSH_IDENTITY_FILE: ${AKHO_SSH_IDENTITY_FILE:-}
+      AKHO_SSH_KNOWN_HOSTS_FILE: ${AKHO_SSH_KNOWN_HOSTS_FILE:-}
     env_file:
       - path: .env
         required: false

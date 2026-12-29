@@ -9,10 +9,11 @@ function stripAnsi(text: string): string {
   return text.replace(/\u001b\[[0-9;]*m/g, "");
 }
 
-function formatLogLine(
+export function formatLogLine(
   level: string,
   message: string,
   meta: Record<string, unknown>,
+  colors: boolean = stderrColorsEnabled(),
 ): string {
   const key = stripAnsi(level).toLowerCase();
   const labels: Record<string, string> = {
@@ -23,16 +24,16 @@ function formatLogLine(
   const label = labels[key] ?? key.toUpperCase();
   const metaStr = Object.keys(meta).length ? ` ${JSON.stringify(meta)}` : "";
   const prefix = "[@continuedev]";
-  if (!stderrColorsEnabled()) {
+  if (!colors) {
     return `${prefix} ${label}: ${message}${metaStr}`;
   }
-  const colors: Record<string, string> = {
+  const codes: Record<string, string> = {
     error: "\x1b[31m\x1b[1m",
     warn: "\x1b[33m",
     info: "\x1b[36m",
   };
   const reset = "\x1b[0m";
-  const open = colors[key] ?? "";
+  const open = codes[key] ?? "";
   return `${open}${prefix} ${label}${reset}: ${message}${metaStr}`;
 }
 
@@ -58,6 +59,14 @@ class LoggerClass {
               new winston.transports.File({
                 filename: "e2e.log",
                 level: "info",
+                format: winston.format.printf(({ level, message, ...meta }) =>
+                  formatLogLine(
+                    String(level),
+                    String(message),
+                    meta as Record<string, unknown>,
+                    false,
+                  ),
+                ),
               }),
             ]
           : []),

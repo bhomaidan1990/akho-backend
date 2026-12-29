@@ -25,6 +25,17 @@ import { EngineManager, type EngineMessage } from "../host/main/engineManager";
 import { handleGitRequest, type GitRequest } from "../host/main/gitService";
 import { ShellRunManager, ShellServiceError } from "../host/main/shellService";
 import { createWorkspaceFsPolicy } from "../host/security/workspaceFsPolicy";
+import { installBundledSkills } from "../host/main/bundledSkills";
+import { SshMachineManager } from "../host/main/sshMachine";
+import {
+  discoverHooks,
+  fireHooks,
+  HOOK_EVENTS,
+  type HookEvent,
+  type HookResult,
+} from "../host/main/hooks";
+import { colorsEnabled } from "../internal/util/colorEnv";
+import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import {
   deleteAuthorized,
   listAuthorized,
@@ -33,6 +44,58 @@ import {
   renameAuthorized,
   writeAuthorizedText,
 } from "../host/security/safeFs";
+
+const logLines: string[] = [];
+export function captureLogLine(chunk: string) {
+  for (const line of chunk.split("\n")) {
+    if (!line) continue;
+    logLines.push(line);
+    if (logLines.length > 500) logLines.shift();
+  }
+}
+export function recentLogLines() {
+  return [...logLines];
+}
+
+export function colorLog(level: "info" | "warn" | "error", message: string) {
+  if (!colorsEnabled(process.env, Boolean(process.stderr?.isTTY))) {
+    return `akho-backend ${level.toUpperCase()}: ${message}`;
+  }
+  const code = level === "error" ? "31;1" : level === "warn" ? "33" : "36";
+  return `\x1b[${code}makho-backend ${level.toUpperCase()}\x1b[0m: ${message}`;
+}
+
+function upsertSshModel(dataDir: string, endpoint: string | undefined, name: string, unavailable = false) {
+  const file = join(dataDir, "global", "app-config.yaml");
+  mkdirSync(dirname(file), { recursive: true });
+  let config: any = {};
+  if (existsSync(file)) {
+    try {
+      config = parseYaml(readFileSync(file, "utf8")) ?? {};
+    } catch {
+      config = {};
+    }
+  }
+  config.name ??= "App Settings";
+  config.version ??= "1.0.0";
+  config.schema ??= "v1";
+  const models = Array.isArray(config.models) ? config.models : [];
+  const index = models.findIndex((m: any) => m?.name === name);
+  const entry: any = {
+    ...(index >= 0 ? models[index] : {}),
+    name,
+    provider: "ollama",
+    model: "AUTODETECT",
+    roles: ["chat", "edit", "apply"],
+  };
+  if (endpoint) entry.apiBase = endpoint;
+  if (unavailable) entry.unavailable = true;
+  else delete entry.unavailable;
+  if (index >= 0) models[index] = entry;
+  else models.push(entry);
+  config.models = models;
+  writeFileSync(file, stringifyYaml(config));
+}
 
 export interface WorkspaceEntry {
   id: string;
@@ -65,6 +128,17 @@ export function loadOptions(
     env.AKHO_DATA_DIR ?? join(process.cwd(), ".akho-data"),
   );
   mkdirSync(dataDir, { recursive: true });
+  const hereForSkills = dirname(fileURLToPath(import.meta.url));
+  for (const source of [join(hereForSkills, "skills"), join(hereForSkills, "..", "skills")]) {
+    if (existsSync(source)) {
+      try {
+        installBundledSkills(source, join(dataDir, "global", "skills"));
+      } catch (error) {
+        console.error(`akho-backend: bundled skills install failed: ${String(error)}`);
+      }
+      break;
+    }
+  }
   let token = env.AKHO_TOKEN ?? "";
   if (!token && env.AKHO_TOKEN_FILE && existsSync(env.AKHO_TOKEN_FILE)) {
     token = readFileSync(env.AKHO_TOKEN_FILE, "utf8").trim();
@@ -316,10 +390,15 @@ export function capabilities() {
         "Raw shell and destructive argv need per-run native confirmation; the HTTP API has no such channel.",
     },
     ssh: {
-      status: false,
-      connect: false,
+      status: true,
+      connect: true,
+      disconnect: true,
       reason:
-        "SSH tunnels stay host-side; the backend container holds no user SSH keys or agent. Use an SSH or Tailscale tunnel that ends on loopback.",
+        "SSH is down by default and connects only on explicit activation. Mount SSH credentials read-only and set AKHO_SSH_IDENTITY_FILE and AKHO_SSH_KNOWN_HOSTS_FILE, or use Tailscale SSH from the host network identity.",
+    },
+    hooks: {
+      events: [...HOOK_EVENTS],
+      trustRequired: true,
     },
   };
 }
@@ -343,6 +422,59 @@ export function createBackendServer(options: ServerOptions) {
   >();
   const managers = new Map<string, EngineManager>();
   const clients = new Map<string, Set<WebSocket>>();
+  const sshMachine = new SshMachineManager({
+    onConnected: (endpoint, name) => {
+      upsertSshModel(options.dataDir, endpoint, name);
+      console.error(
+        colorLog("info", `SSH machine ${name} connected, Ollama at ${endpoint}`),
+      );
+    },
+    onDisconnected: (name) => {
+      if (name) upsertSshModel(options.dataDir, undefined, name, true);
+      console.error(
+        colorLog("warn", `SSH machine ${name ?? ""} disconnected, models unpublished`),
+      );
+    },
+  });
+  const trustedHooksFile = join(options.dataDir, "global", "trustedHooks.json");
+  const loadTrustedHooks = (): Set<string> => {
+    try {
+      return new Set(JSON.parse(readFileSync(trustedHooksFile, "utf8")));
+    } catch {
+      return new Set();
+    }
+  };
+  let lastHookResults: HookResult[] = [];
+  const hookDirs = () => [
+    { dir: join(options.dataDir, "global"), source: "user" },
+    ...registry.list().map((entry) => ({
+      dir: join(entry.path, ".continue"),
+      source: `workspace:${entry.id}`,
+    })),
+  ];
+  const runHooks = async (event: HookEvent, payload: unknown, cwd: string) => {
+    const results = await fireHooks(
+      discoverHooks(hookDirs(), loadTrustedHooks()),
+      hookDirs(),
+      event,
+      payload,
+      cwd,
+    );
+    if (results.length) {
+      lastHookResults = results;
+      for (const result of results) {
+        console.error(
+          colorLog(
+            result.ok ? "info" : "warn",
+            result.ok
+              ? `hook ${event} ${result.id} ok`
+              : `hook ${event} failed: ${result.error}`,
+          ),
+        );
+      }
+    }
+    return results;
+  };
 
   function managerFor(entry: WorkspaceEntry): EngineManager {
     let manager = managers.get(entry.id);
@@ -434,19 +566,70 @@ export function createBackendServer(options: ServerOptions) {
       if (url.pathname === "/api/capabilities" && req.method === "GET") {
         return sendJson(res, 200, capabilities());
       }
+      if (url.pathname === "/api/logs" && req.method === "GET") {
+        return sendJson(res, 200, { lines: recentLogLines() });
+      }
       if (url.pathname === "/api/ssh/status" && req.method === "GET") {
-        return sendJson(res, 200, {
-          capability: false,
-          state: "disconnected",
-          detail: capabilities().ssh.reason,
-        });
+        return sendJson(res, 200, sshMachine.status());
       }
       if (url.pathname === "/api/ssh/connect" && req.method === "POST") {
-        return sendJson(res, 501, {
-          ok: false,
-          error: capabilities().ssh.reason,
-          capability: "ssh.connect",
+        const body = JSON.parse((await readBody(req)) || "{}");
+        try {
+          const status = await sshMachine.connect(body);
+          return sendJson(
+            res,
+            status.state === "connected" ? 200 : 202,
+            status,
+          );
+        } catch (error: any) {
+          return sendJson(res, 400, {
+            ok: false,
+            error: String(error?.message ?? error),
+          });
+        }
+      }
+      if (url.pathname === "/api/ssh/disconnect" && req.method === "POST") {
+        return sendJson(res, 200, await sshMachine.disconnect());
+      }
+      if (url.pathname === "/api/hooks" && req.method === "GET") {
+        return sendJson(res, 200, {
+          events: [...HOOK_EVENTS],
+          hooks: discoverHooks(hookDirs(), loadTrustedHooks()),
+          lastResults: lastHookResults,
         });
+      }
+      if (url.pathname === "/api/hooks/trust" && req.method === "POST") {
+        const body = JSON.parse((await readBody(req)) || "{}");
+        const id = String(body?.id ?? "");
+        const known = discoverHooks(hookDirs(), loadTrustedHooks());
+        if (!known.some((hook) => hook.id === id && hook.valid)) {
+          return sendJson(res, 404, { error: "unknown or invalid hook id" });
+        }
+        const trusted = loadTrustedHooks();
+        trusted.add(id);
+        mkdirSync(dirname(trustedHooksFile), { recursive: true });
+        writeFileSync(trustedHooksFile, JSON.stringify([...trusted]) + "\n", {
+          mode: 0o600,
+        });
+        return sendJson(res, 200, {
+          hooks: discoverHooks(hookDirs(), loadTrustedHooks()),
+        });
+      }
+      if (url.pathname === "/api/hooks/fire" && req.method === "POST") {
+        const body = JSON.parse((await readBody(req)) || "{}");
+        const event = String(body?.event ?? "") as HookEvent;
+        if (!(HOOK_EVENTS as readonly string[]).includes(event)) {
+          return sendJson(res, 400, {
+            error: `unknown hook event, known events: ${HOOK_EVENTS.join(", ")}`,
+          });
+        }
+        const workspace = registry.list()[0];
+        const results = await runHooks(
+          event,
+          body?.payload ?? {},
+          workspace?.path ?? options.workspaceRoot,
+        );
+        return sendJson(res, 200, { event, results });
       }
       if (url.pathname === "/api/workspaces" && req.method === "GET") {
         return sendJson(res, 200, { workspaces: registry.list() });
@@ -658,6 +841,7 @@ export function createBackendServer(options: ServerOptions) {
           schemaVersion: IPC_SCHEMA_VERSION,
         }),
       );
+      void runHooks("SessionStart", { workspaceId: entry.id }, entry.path);
       client.on("message", (raw) => {
         const checked = validateEnvelope(String(raw), {
           workspaceId: entry.id,
@@ -674,6 +858,13 @@ export function createBackendServer(options: ServerOptions) {
           return;
         }
         const msg = checked.message as EngineMessage;
+        if (msg.messageType === "llm/streamChat") {
+          void runHooks(
+            "UserPromptSubmit",
+            { workspaceId: entry.id },
+            entry.path,
+          );
+        }
         const tracked = manager.trackRequest(msg);
         tracked?.catch((error) => {
           if (client.readyState === client.OPEN) {
@@ -694,7 +885,10 @@ export function createBackendServer(options: ServerOptions) {
         });
         manager.send(msg);
       });
-      client.on("close", () => set.delete(client));
+      client.on("close", () => {
+        set.delete(client);
+        void runHooks("Stop", { workspaceId: entry.id }, entry.path);
+      });
     });
   });
 
@@ -711,6 +905,7 @@ export function createBackendServer(options: ServerOptions) {
         : options.port;
     },
     async close() {
+      await sshMachine.disconnect(false).catch(() => undefined);
       for (const manager of managers.values())
         await manager.stop().catch(() => undefined);
       for (const client of wss.clients) client.terminate();
@@ -724,10 +919,15 @@ export function createBackendServer(options: ServerOptions) {
 }
 
 async function main() {
+  const writeStderr = process.stderr.write.bind(process.stderr);
+  process.stderr.write = ((chunk: any, ...rest: any[]) => {
+    captureLogLine(String(chunk));
+    return (writeStderr as any)(chunk, ...rest);
+  }) as typeof process.stderr.write;
   const options = loadOptions();
   const backend = createBackendServer(options);
   const port = await backend.listen();
-  console.error(`akho-backend listening on ${options.host}:${port}`);
+  console.error(colorLog("info", `listening on ${options.host}:${port}`));
   for (const signal of ["SIGTERM", "SIGINT"] as const) {
     process.on(signal, () => void backend.close().then(() => process.exit(0)));
   }

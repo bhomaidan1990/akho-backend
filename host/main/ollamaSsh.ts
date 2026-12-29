@@ -102,6 +102,8 @@ export interface WatchOllamaSshOptions {
   connectTimeoutMs?: number;
   /** Bounded Ollama probe after SSH forwarding is up. */
   probeTimeoutMs?: number;
+  identityFile?: string;
+  knownHostsFile?: string;
 }
 
 function sshFailureDetail(
@@ -234,7 +236,15 @@ export function watchOllamaSsh(
           "-o",
           "BatchMode=yes",
           "-o",
-          "StrictHostKeyChecking=yes",
+          options.knownHostsFile
+            ? "StrictHostKeyChecking=yes"
+            : "StrictHostKeyChecking=accept-new",
+          ...(options.knownHostsFile
+            ? ["-o", `UserKnownHostsFile=${options.knownHostsFile}`]
+            : []),
+          ...(options.identityFile
+            ? ["-i", options.identityFile, "-o", "IdentitiesOnly=yes"]
+            : []),
           "-o",
           "ExitOnForwardFailure=yes",
           "-o",

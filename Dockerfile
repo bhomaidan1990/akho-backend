@@ -14,9 +14,10 @@ RUN npm rebuild @vscode/sqlite3 node-pty esbuild \
 
 FROM node:24.24.0-bookworm-slim
 RUN apt-get update \
- && apt-get install -y --no-install-recommends git ca-certificates ffmpeg ripgrep \
+ && apt-get install -y --no-install-recommends git ca-certificates ffmpeg ripgrep openssh-client \
  && rm -rf /var/lib/apt/lists/*
 ENV NODE_ENV=production \
+    FORCE_COLOR=1 \
     HOME=/tmp \
     AKHO_HOST=0.0.0.0 \
     AKHO_PORT=8080 \
