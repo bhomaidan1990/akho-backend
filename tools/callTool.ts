@@ -96,6 +96,7 @@ import {
 import { codebaseToolImpl } from "./implementations/codebaseTool";
 import { browserToolImpl } from "./implementations/browser";
 import { createNewFileImpl } from "./implementations/createNewFile";
+import { editExistingFileImpl, multiEditImpl, singleFindAndReplaceImpl } from "./implementations/editFile";
 import { renameFileImpl } from "./implementations/renameFile";
 import { createRuleBlockImpl } from "./implementations/createRuleBlock";
 import { fetchUrlContentImpl } from "./implementations/fetchUrlContent";
@@ -1606,6 +1607,12 @@ export async function callBuiltInTool(
       return await readFileRangeImpl(args, extras);
     case BuiltInToolNames.CreateNewFile:
       return await createNewFileImpl(args, extras);
+    case BuiltInToolNames.EditExistingFile:
+      return await editExistingFileImpl(args, extras);
+    case BuiltInToolNames.SingleFindAndReplace:
+      return await singleFindAndReplaceImpl(args, extras);
+    case BuiltInToolNames.MultiEdit:
+      return await multiEditImpl(args, extras);
     case BuiltInToolNames.RenameFile:
       return await renameFileImpl(args, extras);
     case BuiltInToolNames.GrepSearch:
@@ -1688,7 +1695,7 @@ export async function callBuiltInTool(
 
 // Handles calls for core/non-client tools
 // Returns an error context item if the tool call fails
-// Note: Edit tool is handled on client
+// Edit tools run in the backend so every client gets the same result.
 export async function callTool(
   tool: Tool,
   toolCall: ToolCall,
