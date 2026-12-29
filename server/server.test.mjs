@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -114,6 +114,7 @@ test("backend server health, auth, workspace files, websocket streamChat", async
       AKHO_WORKSPACES: workspace,
       AKHO_WORKSPACE_ROOT: root,
       AKHO_DATA_DIR: dataDir,
+      OLLAMA_URL: `http://127.0.0.1:${ollama.port}`,
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -138,6 +139,9 @@ test("backend server health, auth, workspace files, websocket streamChat", async
     assert.equal((await fetch(`${base}/api/workspaces`, { method: "POST", headers: { ...auth, origin: "https://evil.example" }, body: JSON.stringify({ path: workspace }) })).status, 403);
     assert.equal((await fetch(`${base}/api/workspaces`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ path: workspace }) })).status, 401);
     assert.equal((await fetch(`${base}/api/pairing/exchange`)).status, 405);
+    const ollamaStatus = await fetch(`${base}/api/ollama/health`, { headers: auth });
+    assert.equal(ollamaStatus.status, 200);
+    assert.deepEqual(await ollamaStatus.json(), { ok: true, modelCount: 1 });
     const workspaces = await (
       await fetch(`${base}/api/workspaces`, { headers: auth })
     ).json();
@@ -210,7 +214,7 @@ test("backend server health, auth, workspace files, websocket streamChat", async
       method: "PUT", headers: { ...auth, origin: "https://evil.example" }, body: JSON.stringify({ content: "blocked" }),
     });
     assert.equal(blocked.status, 403);
-    assert.equal(readFileSync(join(workspace, "blocked.txt"), "utf8", { flag: "a+" }), "");
+    assert.equal(existsSync(join(workspace, "blocked.txt")), false);
     const caps = await (
       await fetch(`${base}/api/capabilities`, { headers: auth })
     ).json();
