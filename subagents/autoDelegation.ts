@@ -570,17 +570,19 @@ export function allocateWorkerBudgets(
       ),
     };
   });
+  const reserve = (perSubtask: number, limit: number): number =>
+    Math.min(split.subtasks.length * perSubtask, Math.floor(limit / 4));
   const contexts = fitAggregate(
     desired.map((budget) => budget.contextTokens),
-    limits.maxContextTokens,
+    limits.maxContextTokens - reserve(8000, limits.maxContextTokens),
   );
   const tools = fitAggregate(
     desired.map((budget) => budget.toolCalls),
-    limits.maxToolCalls,
+    limits.maxToolCalls - reserve(6, limits.maxToolCalls),
   );
   const times = fitAggregate(
     desired.map((budget) => budget.timeSeconds),
-    limits.maxTimeSeconds,
+    limits.maxTimeSeconds - reserve(60, limits.maxTimeSeconds),
   );
   return {
     ...split,

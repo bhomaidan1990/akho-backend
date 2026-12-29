@@ -306,6 +306,52 @@ describe("executeSequentialPlan", () => {
     );
   });
 
+  it("repair budget is bounded and aggregate headroom reaches later subtasks", async () => {
+    const plan = planInput();
+    for (const subtask of plan.subtasks) {
+      subtask.budget = {
+        contextTokens: 35000,
+        toolCalls: 18,
+        timeSeconds: 300,
+      };
+      subtask.dependencies = [];
+    }
+    const seenBudgets: Record<string, number[]> = {};
+    const runner: SubtaskRunner = async ({ subtask, repair }) => {
+      (seenBudgets[subtask.id] ??= []).push(subtask.budget.toolCalls);
+      const attemptUsage = {
+        contextTokens: 10000,
+        toolCalls: subtask.budget.toolCalls,
+        tokens: 1000,
+        wallMs: 1000,
+      };
+      if (subtask.id === "a" && !repair) {
+        return {
+          result: { ...goodResult(), findings: [], filesRead: [] },
+          usage: attemptUsage,
+        };
+      }
+      return { result: goodResult(), usage: attemptUsage };
+    };
+    const result = await executeSequentialPlan({
+      enabled: true,
+      planInput: plan,
+      runSubtask: runner,
+      limits: {
+        maxContextTokens: 200000,
+        maxToolCalls: 54,
+        maxTimeSeconds: 1800,
+      },
+    });
+    expect(seenBudgets.a[1]).toBeLessThanOrEqual(6);
+    expect(seenBudgets.c[0]).toBeLessThanOrEqual(12);
+    expect(result.records.map((record) => record.status)).toEqual([
+      "completed",
+      "completed",
+      "completed",
+    ]);
+  });
+
   it("cancel and retry are independent per subtask", async () => {
     const validation = validateDecompositionPlan(planInput());
     if (!validation.ok) throw new Error("plan");
