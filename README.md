@@ -110,24 +110,6 @@ npm test
 npm run test:host
 ```
 
-## Full stack with Docker Compose
+## Full Akho stack
 
-Compose builds backend, frontend, and code editor, plus a gateway on
-`http://127.0.0.1:8090` (editor at `/`, chat embedded from `/chat/`,
-API and WebSocket proxied with the token injected server-side).
-
-```bash
-WORKSPACE_DIR=/path/to/workspace docker compose up --build
-```
-
-Cross-repo pins live in `integration.json`: frontend, editor, plugins,
-and Chrome extension commit SHAs plus the gateway image digest, never
-moving branches. Compose build contexts must match the manifest;
-`node scripts/integration-smoke.mjs --dry-run` checks that offline,
-`--verify-remote` checks every pinned SHA exists on GitHub, and the
-no-argument form smokes a running stack through the gateway. The
-Integration workflow runs all three plus plugin validation and the
-extension tests at their pins. Update `integration.json` and
-`docker-compose.yml` together, deliberately, after those PRs merge.
-For local checkouts set `FRONTEND_CONTEXT` and `EDITOR_CONTEXT` to
-local paths. Stop with `docker compose down`.
+The multi-component deployment, component pins, browser gateway, and full-stack smoke tests are owned by [`akho`](https://github.com/bhomaidan1990/akho), branch `test`. This repository's `docker-compose.yml` intentionally runs only the backend; it does not duplicate frontend, editor, or gateway version pins.
