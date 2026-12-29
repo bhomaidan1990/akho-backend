@@ -39,6 +39,7 @@ import { isLemonadeInstalled } from "../util/lemonadeHelper.js";
 import { Logger } from "../util/Logger.js";
 import mergeJson from "../util/merge.js";
 import { renderChatMessage } from "../internal/util/messageContent";
+import { buildResponseMetrics } from "../internal/contracts/activityMetrics";
 import { isOllamaInstalled } from "../util/ollamaHelper.js";
 import {
   type APIError,
@@ -1348,6 +1349,7 @@ export abstract class BaseLLM implements ILLM {
     messageOptions?: MessageOption,
     ide?: Pick<IDE, "requestContextGrowth">,
   ): AsyncGenerator<ChatMessage, PromptLog> {
+    const startedAt = performance.now();
     this.lastRequestId = undefined;
     const { messages, window, prompt, completionOptions, logEnabled } =
       await this.prepareChatRequest(
@@ -1498,6 +1500,11 @@ export abstract class BaseLLM implements ILLM {
         interaction,
         usage,
       );
+      yield {
+        role: "assistant",
+        content: "",
+        metrics: buildResponseMetrics(usage, performance.now() - startedAt),
+      };
     } catch (e) {
       if (isAbortError(e)) {
         // User cancellation (incl. DOMException / nested-cause aborts
@@ -1519,6 +1526,7 @@ export abstract class BaseLLM implements ILLM {
           modelProvider: this.underlyingProviderName,
           prompt,
           completion: completion.join(""),
+          metrics: buildResponseMetrics(usage, performance.now() - startedAt),
         };
       }
       Logger.error(e as Error, {
@@ -1569,6 +1577,7 @@ export abstract class BaseLLM implements ILLM {
       prompt,
       completion: completion.join(""),
       ...(usage && { usage }),
+      metrics: buildResponseMetrics(usage, performance.now() - startedAt),
     };
   }
 

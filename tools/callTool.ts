@@ -75,6 +75,10 @@ import {
 import { canParseUrl } from "../util/url";
 import { BuiltInToolNames } from "../internal/tools/builtIn";
 import {
+  createWebActivityTracker,
+  type WebActivityMetrics,
+} from "../internal/contracts/activityMetrics";
+import {
   failingFieldsFromMessage,
   mcpFailureSchemaContext,
   searchMcpToolsImpl,
@@ -1699,7 +1703,22 @@ export async function callTool(
   errorReason?: ContinueErrorReason;
   mcpUiState?: McpUiState;
   mcpError?: McpErrorRecord;
+  webActivity?: WebActivityMetrics;
 }> {
+  const webTracker =
+    tool.function.name === BuiltInToolNames.SearchWeb ||
+    tool.function.name === BuiltInToolNames.FetchUrlContent
+      ? createWebActivityTracker(extras.fetch, (webActivity) =>
+          extras.onWebActivity?.({ toolCallId: toolCall.id, webActivity }),
+        )
+      : undefined;
+  if (webTracker) {
+    extras = { ...extras, fetch: webTracker.fetch };
+    extras.onWebActivity?.({
+      toolCallId: toolCall.id,
+      webActivity: webTracker.snapshot(),
+    });
+  }
   const isMcpCall =
     tool.function.name === BuiltInToolNames.CallMcpTool ||
     !!tool.uri?.startsWith("mcp://");
@@ -2130,10 +2149,12 @@ export async function callTool(
       });
     }
 
+    await webTracker?.settled();
     return {
       contextItems,
       errorMessage: undefined,
       mcpUiState,
+      ...(webTracker ? { webActivity: webTracker.finish() } : {}),
     };
   } catch (e) {
     // Fallback for MCP failure paths without a specific record site
@@ -2265,11 +2286,13 @@ export async function callTool(
       compression,
     );
 
+    await webTracker?.settled();
     return {
       contextItems: [],
       errorMessage,
       errorReason,
       mcpError,
+      ...(webTracker ? { webActivity: webTracker.finish(e) } : {}),
     };
   }
 }

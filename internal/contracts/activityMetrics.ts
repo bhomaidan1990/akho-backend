@@ -1,0 +1,192 @@
+export interface ResponseMetrics {
+  inputTokens?: number;
+  outputTokens?: number;
+  durationMs: number;
+  prefillMs?: number;
+  decodeMs?: number;
+  throughputTokensPerSecond?: number;
+  throughputBasis?: "decode" | "total";
+}
+
+export type WebActivityState = "active" | "ok" | "rate-limited" | "error";
+
+export interface WebActivityMetrics {
+  state: WebActivityState;
+  bytesIn?: number;
+  bytesOut?: number;
+}
+
+interface UsageLike {
+  promptTokens: number;
+  completionTokens: number;
+  prefillMs?: number;
+  decodeMs?: number;
+}
+
+function positive(value: number | undefined): number | undefined {
+  return value !== undefined && Number.isFinite(value) && value > 0
+    ? value
+    : undefined;
+}
+
+export function buildResponseMetrics(
+  usage: UsageLike | undefined,
+  durationMs: number,
+): ResponseMetrics {
+  const metrics: ResponseMetrics = {
+    durationMs:
+      Number.isFinite(durationMs) && durationMs > 0 ? durationMs : 0,
+  };
+  if (!usage) {
+    return metrics;
+  }
+  if (Number.isFinite(usage.promptTokens) && usage.promptTokens >= 0) {
+    metrics.inputTokens = usage.promptTokens;
+  }
+  if (Number.isFinite(usage.completionTokens) && usage.completionTokens >= 0) {
+    metrics.outputTokens = usage.completionTokens;
+  }
+  const prefillMs = positive(usage.prefillMs);
+  const decodeMs = positive(usage.decodeMs);
+  if (prefillMs !== undefined) {
+    metrics.prefillMs = prefillMs;
+  }
+  if (decodeMs !== undefined) {
+    metrics.decodeMs = decodeMs;
+  }
+  const basisMs = decodeMs ?? positive(metrics.durationMs);
+  if (metrics.outputTokens && basisMs) {
+    metrics.throughputTokensPerSecond =
+      metrics.outputTokens / (basisMs / 1000);
+    metrics.throughputBasis = decodeMs ? "decode" : "total";
+  }
+  return metrics;
+}
+
+function payloadBytes(body: unknown): number | undefined {
+  if (body === undefined || body === null) {
+    return 0;
+  }
+  if (typeof body === "string") {
+    return new TextEncoder().encode(body).byteLength;
+  }
+  if (body instanceof URLSearchParams) {
+    return new TextEncoder().encode(body.toString()).byteLength;
+  }
+  if (body instanceof ArrayBuffer) {
+    return body.byteLength;
+  }
+  if (ArrayBuffer.isView(body)) {
+    return body.byteLength;
+  }
+  if (typeof Blob !== "undefined" && body instanceof Blob) {
+    return body.size;
+  }
+  return undefined;
+}
+
+function isRateLimitSignal(error: unknown): boolean {
+  if (!error) {
+    return false;
+  }
+  const status = (error as { status?: unknown }).status;
+  if (status === 429) {
+    return true;
+  }
+  const message = error instanceof Error ? error.message : String(error);
+  return /rate.?limit|\b429\b/i.test(message);
+}
+
+export interface WebActivityTracker {
+  fetch: (url: string | URL, init?: any) => Promise<any>;
+  snapshot: () => WebActivityMetrics;
+  settled: () => Promise<void>;
+  finish: (error?: unknown) => WebActivityMetrics;
+}
+
+export function createWebActivityTracker(
+  fetchFn: (url: string | URL, init?: any) => Promise<any>,
+  onUpdate?: (metrics: WebActivityMetrics) => void,
+): WebActivityTracker {
+  let state: WebActivityState = "active";
+  let bytesIn = 0;
+  let bytesOut = 0;
+  let bytesInKnown = true;
+  let bytesOutKnown = true;
+  let sawFetch = false;
+  let sawRateLimit = false;
+  const pending: Promise<void>[] = [];
+
+  const snapshot = (): WebActivityMetrics => ({
+    state,
+    ...(sawFetch && bytesInKnown ? { bytesIn } : {}),
+    ...(sawFetch && bytesOutKnown ? { bytesOut } : {}),
+  });
+  const emit = () => onUpdate?.(snapshot());
+
+  const fetch = async (url: string | URL, init?: any) => {
+    sawFetch = true;
+    const requestBytes = payloadBytes(init?.body);
+    if (requestBytes === undefined) {
+      bytesOutKnown = false;
+    } else {
+      bytesOut += requestBytes;
+    }
+    emit();
+    let response: any;
+    try {
+      response = await fetchFn(url, init);
+    } catch (error) {
+      if (isRateLimitSignal(error)) {
+        sawRateLimit = true;
+      }
+      bytesInKnown = false;
+      emit();
+      throw error;
+    }
+    if (response?.status === 429) {
+      sawRateLimit = true;
+    }
+    const counting = (async () => {
+      try {
+        if (typeof response?.clone === "function") {
+          bytesIn += (await response.clone().arrayBuffer()).byteLength;
+        } else {
+          const declared = Number(
+            response?.headers?.get?.("content-length"),
+          );
+          if (Number.isFinite(declared) && declared >= 0) {
+            bytesIn += declared;
+          } else {
+            bytesInKnown = false;
+          }
+        }
+      } catch {
+        bytesInKnown = false;
+      }
+      emit();
+    })();
+    pending.push(counting);
+    emit();
+    return response;
+  };
+
+  return {
+    fetch,
+    snapshot,
+    settled: async () => {
+      await Promise.all(pending);
+    },
+    finish: (error?: unknown) => {
+      state =
+        sawRateLimit || isRateLimitSignal(error)
+          ? "rate-limited"
+          : error
+            ? "error"
+            : "ok";
+      const metrics = snapshot();
+      emit();
+      return metrics;
+    },
+  };
+}

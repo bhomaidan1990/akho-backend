@@ -12,6 +12,10 @@ import type { OnboardingModes } from "./protocol/core";
 import type { LLMConfigurationStatuses } from "./llm/constants";
 import type { BrowserRequest, BrowserResult } from "./contracts/browser";
 import type {
+  ResponseMetrics,
+  WebActivityMetrics,
+} from "./contracts/activityMetrics";
+import type {
   McpSessionRecoveryMetadata,
   McpSessionRecoverySetting,
 } from "./context/mcp/mcpSessionRecovery";
@@ -19,6 +23,7 @@ import type { ResolvedMcpToolModalities } from "./context/mcp/mcpToolModalities"
 
 export type { McpSessionRecoveryMetadata, McpSessionRecoverySetting };
 export type { ResolvedMcpToolModalities };
+export type { ResponseMetrics, WebActivityMetrics };
 
 export interface ChunkWithoutID {
   content: string;
@@ -413,6 +418,8 @@ export interface ThinkingChatMessage {
 export interface Usage {
   completionTokens: number;
   promptTokens: number;
+  prefillMs?: number;
+  decodeMs?: number;
   promptTokensDetails?: {
     cachedTokens?: number;
     /** This an Anthropic-specific property */
@@ -432,6 +439,7 @@ export interface AssistantChatMessage {
   content: MessageContent;
   toolCalls?: ToolCallDelta[];
   usage?: Usage;
+  metrics?: ResponseMetrics;
   /** Arbitrary per-message metadata (IDs, provider-specific info, etc.) */
   metadata?: Record<string, unknown>;
 }
@@ -495,6 +503,7 @@ export type FileSymbolMap = Record<string, SymbolWithRange[]>;
 
 export interface PromptLog {
   usage?: Usage;
+  metrics?: ResponseMetrics;
   modelTitle: string;
   modelProvider: string;
   prompt: string;
@@ -549,6 +558,7 @@ export interface ToolCallState {
   mcpSessionRecoveryApprovalBinding?: string;
   startedAt?: number;
   endedAt?: number;
+  webActivity?: WebActivityMetrics;
 }
 
 interface Reasoning {

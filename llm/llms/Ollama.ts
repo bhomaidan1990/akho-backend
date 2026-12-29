@@ -137,6 +137,27 @@ type OllamaErrorResponse = {
   error: string;
 };
 
+function ollamaUsage(
+  res: Extract<OllamaBaseResponse, { done: true }>,
+): AssistantChatMessage["usage"] {
+  if (
+    !Number.isSafeInteger(res.prompt_eval_count) ||
+    !Number.isSafeInteger(res.eval_count)
+  ) {
+    return undefined;
+  }
+  return {
+    promptTokens: res.prompt_eval_count,
+    completionTokens: res.eval_count,
+    ...(res.prompt_eval_duration > 0
+      ? { prefillMs: res.prompt_eval_duration / 1_000_000 }
+      : {}),
+    ...(res.eval_duration > 0
+      ? { decodeMs: res.eval_duration / 1_000_000 }
+      : {}),
+  };
+}
+
 type N8nChatReponse = {
   type: string;
   content?: string;
@@ -1381,15 +1402,8 @@ class Ollama extends BaseLLM implements ModelInstaller {
         }
         // Either not thinking, or not streaming
         const chatMessage: ChatMessage = { role: "assistant", content };
-        if (
-          res.done &&
-          Number.isSafeInteger(res.prompt_eval_count) &&
-          Number.isSafeInteger(res.eval_count)
-        ) {
-          chatMessage.usage = {
-            promptTokens: res.prompt_eval_count,
-            completionTokens: res.eval_count,
-          };
+        if (res.done) {
+          chatMessage.usage = ollamaUsage(res);
         }
 
         if (
@@ -1529,16 +1543,8 @@ class Ollama extends BaseLLM implements ModelInstaller {
               if ("done" in j && j.done) doneReason = j.done_reason;
               if ("message" in j && j.message?.thinking)
                 pendingThinking += j.message.thinking;
-              if (
-                "done" in j &&
-                j.done &&
-                Number.isSafeInteger(j.prompt_eval_count) &&
-                Number.isSafeInteger(j.eval_count)
-              ) {
-                pendingUsage = {
-                  promptTokens: j.prompt_eval_count,
-                  completionTokens: j.eval_count,
-                };
+              if ("done" in j && j.done) {
+                pendingUsage = ollamaUsage(j);
               }
               xmlPending += rawContent;
               yield* flushXml();

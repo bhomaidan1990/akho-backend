@@ -44,7 +44,10 @@ import {
   rejectPendingDiff,
 } from "./subagents/worktree";
 import { classifyOperation } from "./internal/tools/operations";
-import type { InternalToolCallOptions } from "./internal/index";
+import type {
+  InternalToolCallOptions,
+  WebActivityMetrics,
+} from "./internal/index";
 import { resolveWorkingDirectory } from "./tools/implementations/runTerminalCommand";
 import { describeAttachedImages } from "./tools/implementations/readImage";
 import {
@@ -1950,6 +1953,12 @@ export class Core {
     }) => {
       this.messenger.send("toolCallPartialOutput", params);
     };
+    const onWebActivity = (params: {
+      toolCallId: string;
+      webActivity: WebActivityMetrics;
+    }) => {
+      this.messenger.send("toolCallWebActivity", params);
+    };
 
     // Abort plumbing (#432): every core tool call registers its
     // toolCallId so the frontend Stop path can abort this exact call.
@@ -1968,6 +1977,7 @@ export class Core {
         modelKey,
         abortSignal: registration.signal,
         onPartialOutput,
+        onWebActivity,
         codeBaseIndexer: this.codeBaseIndexer,
         sessionId,
         autonomousOptedIn: autonomousOptedIn === true,
