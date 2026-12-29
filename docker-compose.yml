@@ -19,36 +19,5 @@ services:
       - akho-data:/data
     extra_hosts:
       - host.docker.internal:host-gateway
-  frontend:
-    build: ${FRONTEND_CONTEXT:-https://github.com/bhomaidan1990/akho-frontend.git#99ad0fb0fbae4e4c584fb8d65c3b44073409c496}
-    image: akho-frontend:local
-    restart: unless-stopped
-    environment:
-      AKHO_BACKEND_URL: http://backend:8080
-      AKHO_TOKEN: ${AKHO_TOKEN:-}
-    depends_on:
-      - backend
-  editor:
-    build: ${EDITOR_CONTEXT:-https://github.com/bhomaidan1990/akho-code-editor.git#cb22a5283cd25d0a17e89502c2bc0a855a0dff0b}
-    image: akho-code-editor:local
-    restart: unless-stopped
-    environment:
-      AKHO_TOKEN: ${AKHO_TOKEN:-}
-    depends_on:
-      - backend
-      - frontend
-  gateway:
-    image: nginx:1.27-alpine@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10
-    restart: unless-stopped
-    ports:
-      - "${AKHO_BIND:-127.0.0.1}:${AKHO_GATEWAY_PORT:-8090}:80"
-    environment:
-      AKHO_TOKEN: ${AKHO_TOKEN:-}
-    volumes:
-      - ./gateway:/etc/nginx/templates:ro
-    depends_on:
-      - backend
-      - frontend
-      - editor
 volumes:
   akho-data:
