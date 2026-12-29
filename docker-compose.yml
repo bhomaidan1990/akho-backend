@@ -9,7 +9,7 @@ services:
     ports:
       - "${AKHO_BIND:-127.0.0.1}:${AKHO_PORT:-8080}:8080"
     environment:
-      AKHO_TOKEN: ${AKHO_TOKEN:-}
+      AKHO_TOKEN: ${AKHO_TOKEN:?set AKHO_TOKEN in .env}
       OLLAMA_URL: ${OLLAMA_URL:-http://host.docker.internal:11434}
     env_file:
       - path: .env
