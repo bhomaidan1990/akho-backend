@@ -194,7 +194,9 @@ export async function fetchModels(
 ): Promise<FetchedModel[]> {
   switch (provider) {
     case "ollama":
-      return fetchOllamaModels();
+      return apiBase
+        ? fetchProviderModelsViaListModels(provider, apiKey, apiBase)
+        : fetchOllamaModels();
     case "openrouter":
       return fetchOpenRouterModels();
     case "anthropic":

@@ -37,6 +37,7 @@ import {
 import { isAbortError } from "../util/isAbortError.js";
 import { isLemonadeInstalled } from "../util/lemonadeHelper.js";
 import { Logger } from "../util/Logger.js";
+import { resolveTokenCounts } from "./tokenCounts.js";
 import mergeJson from "../util/merge.js";
 import { renderChatMessage } from "../internal/util/messageContent";
 import { isOllamaInstalled } from "../util/ollamaHelper.js";
@@ -397,9 +398,16 @@ export abstract class BaseLLM implements ILLM {
     usage: Usage | undefined,
     error?: any,
   ): InteractionStatus {
-    let promptTokens = this.countTokens(prompt);
-    let generatedTokens = this.countTokens(completion);
-    let thinkingTokens = thinking ? this.countTokens(thinking) : 0;
+    const counts = resolveTokenCounts(
+      prompt,
+      completion,
+      thinking,
+      usage,
+      (text) => this.countTokens(text),
+    );
+    const promptTokens = counts.promptTokens;
+    const generatedTokens = counts.generatedTokens;
+    const thinkingTokens = counts.thinkingTokens;
 
     void DevDataSqliteDb.logTokensGenerated(
       model,

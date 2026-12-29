@@ -172,7 +172,7 @@ interface OllamaTool {
 }
 
 function defaultOllamaApiBase() {
-  const host = process.env.OLLAMA_HOST;
+  const host = process.env.OLLAMA_URL ?? process.env.OLLAMA_HOST;
   if (!host) {
     return "http://localhost:11434/";
   }
