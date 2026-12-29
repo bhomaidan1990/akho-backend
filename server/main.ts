@@ -52,6 +52,7 @@ export interface ServerOptions {
   pairingCode?: string;
   pairingCodeExpiresAt?: number;
   pairingCodePath?: string;
+  allowedOrigins: string[];
 }
 
 function isUnder(root: string, target: string): boolean {
@@ -129,6 +130,10 @@ export function loadOptions(
     pairingCode,
     pairingCodeExpiresAt,
     pairingCodePath,
+    allowedOrigins: (env.AKHO_ALLOWED_ORIGINS ?? "http://127.0.0.1:8090,http://127.0.0.1:8091")
+      .split(",")
+      .map((origin) => origin.trim())
+      .filter(Boolean),
   };
 }
 
@@ -205,18 +210,21 @@ export function wsProtocols(req: IncomingMessage): string[] {
 }
 
 function authorizedWs(req: IncomingMessage, token: string): boolean {
-  if (authorized(req, token)) return true;
-  for (const protocol of wsProtocols(req)) {
-    if (!protocol.startsWith("akho.bearer.")) continue;
-    try {
-      const presented = Buffer.from(
-        protocol.slice("akho.bearer.".length),
-        "base64url",
-      ).toString("utf8");
-      if (secretEqual(presented, token)) return true;
-    } catch {}
+  const header = req.headers.authorization ?? "";
+  return header.startsWith("Bearer ") && secretEqual(header.slice(7), token);
+}
+
+function isAllowedOrigin(origin: string, allowedOrigins: string[]): boolean {
+  try {
+    const parsed = new URL(origin);
+    return parsed.origin === origin && allowedOrigins.includes(parsed.origin);
+  } catch {
+    return false;
   }
-  return false;
+}
+
+function isMutationMethod(method: string | undefined): boolean {
+  return method === "POST" || method === "PUT" || method === "PATCH" || method === "DELETE";
 }
 
 function authorized(req: IncomingMessage, token: string): boolean {
@@ -396,6 +404,10 @@ export function createBackendServer(options: ServerOptions) {
         });
       }
       if (url.pathname === "/api/pairing/exchange") {
+        const origin = req.headers.origin;
+        if (origin && !isAllowedOrigin(origin, options.allowedOrigins)) {
+          return sendJson(res, 403, { error: "untrusted origin" });
+        }
         if (req.method !== "POST") {
           return sendJson(res, 405, { error: "method not allowed" });
         }
@@ -431,6 +443,12 @@ export function createBackendServer(options: ServerOptions) {
       }
       if (!authorized(req, options.token)) {
         return sendJson(res, 401, { error: "unauthorized" });
+      }
+      if (isMutationMethod(req.method)) {
+        const origin = req.headers.origin;
+        if (origin ? !isAllowedOrigin(origin, options.allowedOrigins) : !authorizedWs(req, options.token)) {
+          return sendJson(res, 403, { error: "untrusted or missing request origin" });
+        }
       }
       if (url.pathname === "/api/capabilities" && req.method === "GET") {
         return sendJson(res, 200, capabilities());
@@ -596,7 +614,10 @@ export function createBackendServer(options: ServerOptions) {
           await renameAuthorized(policy, relPath, newPath);
           return sendJson(res, 200, { path: relPath, newPath, renamed: true });
         }
-        if (fileMatch[2] === "file" && req.method === "DELETE") {
+        if (fileMatch[2] !== "file" && ["PUT", "PATCH", "DELETE"].includes(req.method ?? "")) {
+        return sendJson(res, 405, { error: "method not allowed" });
+      }
+      if (fileMatch[2] === "file" && req.method === "DELETE") {
           await deleteAuthorized(policy, relPath);
           return sendJson(res, 200, { path: relPath, deleted: true });
         }
@@ -623,6 +644,12 @@ export function createBackendServer(options: ServerOptions) {
   });
   server.on("upgrade", (req, socket, head) => {
     const url = new URL(req.url ?? "/", "http://localhost");
+    const origin = req.headers.origin;
+    if (origin && !isAllowedOrigin(origin, options.allowedOrigins)) {
+      socket.write("HTTP/1.1 403 Forbidden\r\n\r\n");
+      socket.destroy();
+      return;
+    }
     if (url.pathname !== "/ws" || !authorizedWs(req, options.token)) {
       socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
       socket.destroy();
