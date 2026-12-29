@@ -362,15 +362,15 @@ describe("decideAutoDelegationAuthorization", () => {
       "allowedWithoutPermission",
     ],
     [
-      "autonomous not opted in",
+      "autonomous selected, stale session flag",
       {
         permissionMode: "autonomous",
         autonomousOptedIn: false,
         basePolicy: "allowedWithPermission",
         defaultToolPolicy: "allowedWithoutPermission",
       },
-      false,
-      "allowedWithPermission",
+      true,
+      "allowedWithoutPermission",
     ],
     [
       "manual mode",

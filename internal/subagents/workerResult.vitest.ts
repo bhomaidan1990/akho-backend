@@ -160,6 +160,41 @@ describe("result caps", () => {
     expect(total).toBeLessThanOrEqual(RESULT_CAPS.totalResultChars + 500);
     expect(capped.some((result) => result.truncated)).toBe(true);
   });
+
+  it("shared budget trimming preserves verified evidence in every result", () => {
+    const make = (id: string): WorkerResult => ({
+      schemaVersion: 1,
+      status: "completed",
+      summary: "s".repeat(1000),
+      findings: Array.from({ length: 12 }, (_, i) => ({
+        claim: "c".repeat(500),
+        evidence: [
+          {
+            path: `src/${id}.ts`,
+            line: i + 1,
+            observation: "o".repeat(300),
+            verified: i === 11,
+          },
+        ],
+      })),
+      filesRead: [`src/${id}.ts`],
+      blockers: [],
+    });
+    const capped = capTotalResults([
+      make("a"),
+      make("b"),
+      make("c"),
+      make("d"),
+    ]);
+    for (const result of capped) {
+      expect(result.findings.length).toBeGreaterThan(0);
+      expect(
+        result.findings.some((f) =>
+          f.evidence.some((e) => e.verified === true),
+        ),
+      ).toBe(true);
+    }
+  });
 });
 
 describe("parseWorkerRunSnapshot", () => {

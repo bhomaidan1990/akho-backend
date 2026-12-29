@@ -1945,7 +1945,9 @@ export class Core {
     }
 
     const resolvedAutonomousOptedIn =
-      toolAuthorization?.autonomousOptedIn ?? autonomousOptedIn === true;
+      toolAuthorization?.permissionMode === "autonomous" ||
+      toolAuthorization?.autonomousOptedIn === true ||
+      autonomousOptedIn === true;
     if (mode || toolAuthorization) {
       let targetTool;
       let toolArgs: Record<string, unknown> | undefined;
