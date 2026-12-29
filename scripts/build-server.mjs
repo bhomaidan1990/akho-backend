@@ -119,7 +119,6 @@ for (const assets of ["cmaps", "standard_fonts", "wasm"]) {
 }
 rmSync(join(outDir, "models"), { recursive: true, force: true });
 cpSync(join(repoDir, "models"), join(outDir, "models"), { recursive: true });
-cpSync(join(repoDir, "skills"), join(outDir, "skills"), { recursive: true });
 for (const worker of [
   "llamaTokenizerWorkerPool.mjs",
   "tiktokenWorkerPool.mjs",

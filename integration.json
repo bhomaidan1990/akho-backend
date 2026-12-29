@@ -1,10 +1,10 @@
 {
   "components": {
     "editor": {
-      "branch": "feat/compose-chat-embed",
+      "branch": "devel",
       "composeService": "editor",
       "repo": "bhomaidan1990/akho-code-editor",
-      "sha": "391813225ee5713dc29112b24ee2fc8858e2bfcf"
+      "sha": "461ed03b8db518048aa7c3759dd733b82397d05a"
     },
     "extension": {
       "branch": "feat/websocket-pairing-client",
@@ -12,15 +12,15 @@
       "sha": "7d019de2c7f5048c50b984aacf33bf0ca4cd13d5"
     },
     "frontend": {
-      "branch": "fix/port-akho-196-199",
+      "branch": "devel",
       "composeService": "frontend",
       "repo": "bhomaidan1990/akho-frontend",
-      "sha": "7ea986902c06cd780102f1aa0552161ed0f77bfe"
+      "sha": "7eeeb1821a4c52c084a54afedd7a6a1a8eb16e74"
     },
     "plugins": {
-      "branch": "feat/pr200-secret-extensions",
+      "branch": "devel",
       "repo": "bhomaidan1990/akho-plugins",
-      "sha": "1076b37de24a3ff9bf3cdd9d02aa9347994bbe2f"
+      "sha": "455e63da2443849fd49534bededbeaf64a18641a"
     }
   },
   "gateway": {

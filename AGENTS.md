@@ -3,12 +3,16 @@
 Instructions for any agent working on akho-backend. Split from bhomaidan1990/akho
 with history preserved; Akho itself stays untouched. This repo is the backend
 only: agent core at root, absorbed shared code in `internal/`, host services in
-`host/`, HTTP/WebSocket supervisor in `server/`, bundled skills in `skills/`,
+`host/`, HTTP/WebSocket supervisor in `server/`, plugins consumed pinned from akho-plugins,
 generated protocol contracts in `contracts/`. No shared package, no Electron or
 Desktop shell, no computer control, no LSP. Frontend, code editor, and Chrome
 extension live in their own repos and connect over the API in README.md.
 Default branch is `devel`, protected, PR required. Regenerate contracts with
 `npm run contracts` after protocol changes.
+
+## Plugin packages
+
+Use Agent Plugins 1.1.0 for MCP integrations: root `plugin.json` and `mcp.json`, with standard `skills/<name>/SKILL.md` when included. Backend settings use `com.akho.backend` extensions, legacy `com.akho.desktop` extensions are read for compatibility, credentials stay in the secret store, and schemas are validated locally, never fetched at runtime. The pinned akho-plugins package is consumed in Docker; hooks are not executed by default.
 
 ## Skill gate
 
