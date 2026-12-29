@@ -14,6 +14,12 @@ import {
 } from "../memory/contextAssembly";
 import Ollama from "./llms/Ollama";
 import { describeAttachedImages } from "../tools/implementations/readImage";
+import {
+  buildPlannerPrompt,
+  maybeAutoDelegate,
+} from "../subagents/autoDelegation";
+import { delegateResearchImpl } from "../tools/implementations/delegateResearch";
+import { fetchwithRequestOptions } from "./openai-adapters/fetch";
 
 import { TTS } from "../util/tts";
 
@@ -72,22 +78,116 @@ export async function* llmStreamChat(
   };
 
   try {
-    const window =
-      !messageOptions?.contextPlanId && model instanceof Ollama
-        ? await model.resolveChatWindow(
-            msg.data.messages,
-            completionOptions,
-            abortController.signal,
-            ide,
-          )
-        : undefined;
     const describedMessages = await describeAttachedImages(
       msg.data.messages,
       routedConfig,
       abortController.signal,
     );
+    const lastMessage = msg.data.messages[msg.data.messages.length - 1];
+    const requestText =
+      lastMessage?.role === "user"
+        ? typeof lastMessage.content === "string"
+          ? lastMessage.content
+          : lastMessage.content
+              .map((part) => (part.type === "text" ? part.text : ""))
+              .join("\n")
+        : "";
+    let finalMessages = describedMessages;
+    if (
+      requestText.trim() &&
+      !requestText.includes("Automatic delegation ran") &&
+      completionOptions.tools?.length &&
+      !abortController.signal.aborted
+    ) {
+      try {
+        const auto = await maybeAutoDelegate({
+          flags: routedConfig.experimental ?? {},
+          requestText,
+          contextTokens: Math.ceil(
+            describedMessages.reduce(
+              (sum, m) =>
+                sum +
+                (typeof m.content === "string"
+                  ? m.content.length
+                  : JSON.stringify(m.content).length),
+              0,
+            ) / 4,
+          ),
+          contextLimit: model.contextLength,
+          planner: async (repair) => {
+            const reply = await model.chat(
+              [
+                {
+                  role: "user",
+                  content: buildPlannerPrompt(requestText, repair),
+                },
+              ],
+              abortController.signal,
+              { maxTokens: 2000 },
+            );
+            return typeof reply.content === "string"
+              ? reply.content
+              : reply.content
+                  .map((part) => (part.type === "text" ? part.text : ""))
+                  .join("");
+          },
+          dispatch: (plan) =>
+            delegateResearchImpl(
+              { plan },
+              {
+                config: routedConfig,
+                ide,
+                llm: model,
+                fetch: (url, init) =>
+                  fetchwithRequestOptions(
+                    url,
+                    init,
+                    routedConfig.requestOptions,
+                  ),
+                tool:
+                  routedConfig.tools?.find(
+                    (t) => t.function.name === "delegate_research",
+                  ) ?? completionOptions.tools![0],
+                toolCallId: `auto-delegation-${Date.now()}`,
+                modelKey: msg.data.modelKey,
+                abortSignal: abortController.signal,
+              },
+            ),
+          onNotice: (notice) => {
+            void ide.showToast("info", notice).catch(() => undefined);
+          },
+        });
+        if (auto.contextText) {
+          const insertAt = finalMessages.map((m) => m.role).lastIndexOf("user");
+          const injected = {
+            role: "system" as const,
+            content: auto.contextText,
+          };
+          finalMessages =
+            insertAt >= 0
+              ? [
+                  ...finalMessages.slice(0, insertAt),
+                  injected,
+                  ...finalMessages.slice(insertAt),
+                ]
+              : [...finalMessages, injected];
+        }
+      } catch (error) {
+        if (abortController.signal.aborted) throw error;
+        // Auto delegation is best effort, chat continues single-agent.
+      }
+    }
+    const window =
+      !messageOptions?.contextPlanId && model instanceof Ollama
+        ? await model.resolveChatWindow(
+            finalMessages,
+            completionOptions,
+            abortController.signal,
+            ide,
+          )
+        : undefined;
     const messages = await assembleChatContext(
-      describedMessages,
+      finalMessages,
       ide,
       model,
       completionOptions,
@@ -96,6 +196,7 @@ export async function* llmStreamChat(
       window,
       msg.data.recallText,
     );
+
     // Same assembly API as llm/compileChat; idempotent, so GUI
     // precompiled messages (already injected) are not injected twice,
     // while direct streamChat callers still get memory.
