@@ -15,8 +15,18 @@ curl -H "Authorization: Bearer change-me" http://127.0.0.1:8080/api/workspaces
 The backend binds localhost by default in compose. Workspace access is
 equivalent to shell access: never expose it publicly without auth and TLS.
 Provider keys come from environment variables or a local `.env` file
-(see compose `env_file`); Ollama on the host is reached through
-`host.docker.internal` (`OLLAMA_URL`).
+(see compose `env_file`). `OLLAMA_URL` is the backend's model endpoint and
+is honored by the Ollama provider. On Linux, Compose maps
+`host.docker.internal` to the host gateway. Keep Ollama bound only to that
+gateway address (not `0.0.0.0`) and restrict TCP/11434 to the Compose
+network subnet. To inspect the values, run `docker network inspect
+<compose-network>` and `docker compose exec backend getent hosts
+host.docker.internal`. Configure the Ollama service's `OLLAMA_HOST` as
+`<host-gateway-ip>:11434`, then add a host firewall allow rule for
+`<compose-subnet>` to `<host-gateway-ip>:11434` and deny other inbound
+sources. These are operator-run host changes; Akho never changes the host
+Ollama or firewall configuration. Set `OLLAMA_URL=http://host.docker.internal:11434`
+in `.env`.
 
 ## Run locally
 
@@ -53,6 +63,9 @@ Without `AKHO_TOKEN`, a token is generated at `$AKHO_DATA_DIR/token`.
   `POST /api/workspaces/:id/shell/cancel` cancels by `runId`.
   Destructive argv is denied and `POST .../shell/raw` returns `501`:
   raw shell needs per-run native confirmation.
+- `GET /api/ollama/health` authenticated connectivity diagnostic. It
+  requests `/api/tags` from the configured `OLLAMA_URL` and reports
+  reachability and model count (503 when unreachable).
 - `GET /api/capabilities` capability contract for panels, including
   deferred git, shell, and SSH items with reasons.
   `GET /api/ssh/status` reports SSH as unavailable and
@@ -63,13 +76,20 @@ Without `AKHO_TOKEN`, a token is generated at `$AKHO_DATA_DIR/token`.
   `{"token": "...", "workspaceId": "..."}`. The code is generated at
   startup, expires in 10 minutes, allows 5 failed attempts, and is
   written mode 0600 to `$AKHO_DATA_DIR/pairing-code.json` (set
-  `AKHO_PAIRING_CODE` to supply your own instead). Wrong, expired, or
-  reused codes get `401`.
+  `AKHO_PAIRING_CODE` to supply your own instead). The exchange is
+  origin-less native-client-only because it returns a bearer credential;
+  browser origins are rejected. Wrong, expired, or reused codes get `401`.
 - `WS /ws?workspace=<id>` envelope protocol, see `contracts/protocol.json`.
-  Browsers authenticate with subprotocols `akho.v1` plus
-  `akho.bearer.<base64url(token)>`; the server echoes `akho.v1` and
-  sends the `akho/hello` envelope with `schemaVersion: 1`. Header auth
-  (`Authorization: Bearer` or `x-akho-token`) still works.
+  Browser traffic must pass through a trusted reverse proxy that injects
+  `Authorization: Bearer` server-side; browser JavaScript must not hold or
+  send the backend token. The server validates WebSocket `Origin` against
+  `AKHO_ALLOWED_ORIGINS` (default: `http://127.0.0.1:8090` and
+  `http://127.0.0.1:8091`). Origin-less native clients must authenticate
+  with an explicit `Authorization: Bearer` header; bearer credentials in
+  WebSocket subprotocols are rejected. The server echoes `akho.v1` and
+  sends the `akho/hello` envelope with `schemaVersion: 1`. HTTP state-changing
+  requests require an allowlisted Origin; origin-less native requests must
+  use the bearer Authorization header. `GET` endpoints are read-only.
   and `contracts/fixtures.json`. Regenerate with `npm run contracts`.
 
 Each workspace runs one engine child process supervised by the server.
@@ -91,24 +111,6 @@ npm test
 npm run test:host
 ```
 
-## Full stack with Docker Compose
+## Full Akho stack
 
-Compose builds backend, frontend, and code editor, plus a gateway on
-`http://127.0.0.1:8090` (editor at `/`, chat embedded from `/chat/`,
-API and WebSocket proxied with the token injected server-side).
-
-```bash
-WORKSPACE_DIR=/path/to/workspace docker compose up --build
-```
-
-Cross-repo pins live in `integration.json`: frontend, editor, plugins,
-and Chrome extension commit SHAs plus the gateway image digest, never
-moving branches. Compose build contexts must match the manifest;
-`node scripts/integration-smoke.mjs --dry-run` checks that offline,
-`--verify-remote` checks every pinned SHA exists on GitHub, and the
-no-argument form smokes a running stack through the gateway. The
-Integration workflow runs all three plus plugin validation and the
-extension tests at their pins. Update `integration.json` and
-`docker-compose.yml` together, deliberately, after those PRs merge.
-For local checkouts set `FRONTEND_CONTEXT` and `EDITOR_CONTEXT` to
-local paths. Stop with `docker compose down`.
+The multi-component deployment, component pins, browser gateway, and full-stack smoke tests are owned by [`akho`](https://github.com/bhomaidan1990/akho), branch `test`. This repository's `docker-compose.yml` intentionally runs only the backend; it does not duplicate frontend, editor, or gateway version pins.

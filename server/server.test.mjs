@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -114,6 +114,7 @@ test("backend server health, auth, workspace files, websocket streamChat", async
       AKHO_WORKSPACES: workspace,
       AKHO_WORKSPACE_ROOT: root,
       AKHO_DATA_DIR: dataDir,
+      OLLAMA_URL: `http://127.0.0.1:${ollama.port}`,
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -135,6 +136,56 @@ test("backend server health, auth, workspace files, websocket streamChat", async
       authorization: "Bearer test-token",
       "content-type": "application/json",
     };
+    assert.equal(
+      (
+        await fetch(`${base}/api/workspaces`, {
+          method: "POST",
+          headers: { ...auth, origin: "https://evil.example" },
+          body: JSON.stringify({ path: workspace }),
+        })
+      ).status,
+      403,
+    );
+    assert.equal(
+      (
+        await fetch(`${base}/api/workspaces`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ path: workspace }),
+        })
+      ).status,
+      401,
+    );
+    assert.equal((await fetch(`${base}/api/pairing/exchange`)).status, 405);
+    assert.equal(
+      (
+        await fetch(`${base}/api/pairing/exchange`, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            origin: "https://evil.example",
+          },
+          body: JSON.stringify({ code: "test-pairing-code" }),
+        })
+      ).status,
+      403,
+    );
+    assert.equal(
+      (
+        await fetch(`${base}/api/pairing/exchange`, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            origin: "http://127.0.0.1:8090",
+          },
+          body: JSON.stringify({ code: "test-pairing-code" }),
+        })
+      ).status,
+      403,
+    );
+    const ollamaStatus = await fetch(`${base}/api/ollama/health`, { headers: auth });
+    assert.equal(ollamaStatus.status, 200);
+    assert.deepEqual(await ollamaStatus.json(), { ok: true, modelCount: 1 });
     const workspaces = await (
       await fetch(`${base}/api/workspaces`, { headers: auth })
     ).json();
@@ -157,7 +208,13 @@ test("backend server health, auth, workspace files, websocket streamChat", async
       "akho.bearer." + Buffer.from(pairedBody.token).toString("base64url");
     const pairedWs = new WebSocket(
       `ws://127.0.0.1:${port}/ws?workspace=${id}`,
-      ["akho.v1", bearerProtocol],
+      ["akho.v1"],
+      {
+        headers: {
+          authorization: `Bearer ${pairedBody.token}`,
+          origin: "http://127.0.0.1:8090",
+        },
+      },
     );
     const hello = await new Promise((resolve, reject) => {
       pairedWs.on("message", (raw) => {
@@ -171,16 +228,47 @@ test("backend server health, auth, workspace files, websocket streamChat", async
     assert.equal(hello.data.schemaVersion, 1);
     assert.equal(hello.data.workspace.id, id);
     pairedWs.close();
-    const badWs = new WebSocket(`ws://127.0.0.1:${port}/ws?workspace=${id}`, [
-      "akho.v1",
-      "akho.bearer." + Buffer.from("wrong").toString("base64url"),
-    ]);
+    const badWs = new WebSocket(
+      `ws://127.0.0.1:${port}/ws?workspace=${id}`,
+      ["akho.v1"],
+      {
+        headers: {
+          authorization: "Bearer wrong",
+          origin: "http://127.0.0.1:8090",
+        },
+      },
+    );
     const badStatus = await new Promise((resolve) => {
       badWs.on("unexpected-response", (req, res) => resolve(res.statusCode));
       badWs.on("open", () => resolve(101));
       badWs.on("error", () => resolve(0));
     });
     assert.equal(badStatus, 401);
+    const rejectWs = (headers, protocols = ["akho.v1"]) =>
+      new Promise((resolve) => {
+        const client = new WebSocket(
+          `ws://127.0.0.1:${port}/ws?workspace=${id}`,
+          protocols,
+          { headers },
+        );
+        client.on("unexpected-response", (_req, res) =>
+          resolve(res.statusCode),
+        );
+        client.on("open", () => {
+          client.close();
+          resolve(101);
+        });
+        client.on("error", () => resolve(0));
+      });
+    assert.equal(
+      await rejectWs({
+        authorization: "Bearer test-token",
+        origin: "https://evil.example",
+      }),
+      403,
+    );
+    assert.equal(await rejectWs({}, ["akho.v1", bearerProtocol]), 401);
+    assert.equal(await rejectWs({ authorization: "Bearer test-token" }), 101);
     const file = await (
       await fetch(`${base}/api/workspaces/${id}/file?path=a.txt`, {
         headers: auth,
@@ -189,11 +277,21 @@ test("backend server health, auth, workspace files, websocket streamChat", async
     assert.equal(file.content, "hello\n");
     const put = await fetch(`${base}/api/workspaces/${id}/file?path=b.txt`, {
       method: "PUT",
-      headers: auth,
+      headers: { ...auth, origin: "http://127.0.0.1:8091" },
       body: JSON.stringify({ content: "written\n" }),
     });
     assert.equal(put.status, 200);
     assert.equal(readFileSync(join(workspace, "b.txt"), "utf8"), "written\n");
+    const blocked = await fetch(
+      `${base}/api/workspaces/${id}/file?path=blocked.txt`,
+      {
+        method: "PUT",
+        headers: { ...auth, origin: "https://evil.example" },
+        body: JSON.stringify({ content: "blocked" }),
+      },
+    );
+    assert.equal(blocked.status, 403);
+    assert.equal(existsSync(join(workspace, "blocked.txt")), false);
     const caps = await (
       await fetch(`${base}/api/capabilities`, { headers: auth })
     ).json();
