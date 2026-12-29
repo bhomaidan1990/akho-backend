@@ -1,10 +1,10 @@
 {
   "components": {
     "editor": {
-      "branch": "devel",
+      "branch": "refactor/caddy-central-ingress",
       "composeService": "editor",
       "repo": "bhomaidan1990/akho-code-editor",
-      "sha": "461ed03b8db518048aa7c3759dd733b82397d05a"
+      "sha": "cb22a5283cd25d0a17e89502c2bc0a855a0dff0b"
     },
     "extension": {
       "branch": "feat/websocket-pairing-client",
@@ -15,7 +15,7 @@
       "branch": "devel",
       "composeService": "frontend",
       "repo": "bhomaidan1990/akho-frontend",
-      "sha": "7eeeb1821a4c52c084a54afedd7a6a1a8eb16e74"
+      "sha": "99ad0fb0fbae4e4c584fb8d65c3b44073409c496"
     },
     "plugins": {
       "branch": "devel",
