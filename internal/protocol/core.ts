@@ -111,6 +111,8 @@ export interface ListHistoryOptions {
   offset?: number;
   limit?: number;
   workspaceDirectory?: string;
+  includeArchived?: boolean;
+  archived?: boolean;
 }
 
 export type ToCoreFromIdeOrWebviewProtocol = {
@@ -131,6 +133,22 @@ export type ToCoreFromIdeOrWebviewProtocol = {
   "history/saveChunk": [
     { sessionId: string; transferId: string } & SessionChunk,
     void,
+  ];
+  "history/archive": [
+    { id: string; archived?: boolean },
+    { sessionId: string; archived: boolean },
+  ];
+  "history/unarchive": [
+    { id: string },
+    { sessionId: string; archived: boolean },
+  ];
+  "session/archive": [
+    { id: string; archived?: boolean },
+    { sessionId: string; archived: boolean },
+  ];
+  "session/unarchive": [
+    { id: string },
+    { sessionId: string; archived: boolean },
   ];
   "history/clear": [undefined, void];
   "history/search": [{ query: string; limit?: number }, SessionSearchResult[]];
@@ -345,8 +363,9 @@ export type ToCoreFromIdeOrWebviewProtocol = {
   "llm/complete": [
     {
       prompt: string;
-      completionOptions: LLMFullCompletionOptions;
-      title: string;
+      completionOptions?: LLMFullCompletionOptions;
+      title?: string;
+      modelKey?: string;
     },
     string,
   ];

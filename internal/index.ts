@@ -296,6 +296,7 @@ export interface Session {
   usage?: SessionUsage;
   running?: boolean;
   workspaceState?: string;
+  archived?: boolean;
 }
 
 export interface BaseSessionMetadata {
@@ -305,6 +306,7 @@ export interface BaseSessionMetadata {
   workspaceDirectory: string;
   messageCount?: number;
   running?: boolean;
+  archived?: boolean;
 }
 
 export interface RangeInFile {

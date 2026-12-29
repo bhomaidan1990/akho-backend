@@ -198,6 +198,65 @@ describe("Full session lifecycle", () => {
   });
 });
 
+describe("Rename and archive", () => {
+  beforeAll(() => historyManager.clearAll());
+  afterAll(() => historyManager.clearAll());
+
+  test("title-only rename preserves history, archive hides from list", () => {
+    historyManager.save({
+      sessionId: "round2-1",
+      title: "Original",
+      workspaceDirectory: "/workspace",
+      history: [
+        { message: { role: "user", content: "alpha" }, contextItems: [] },
+        {
+          message: { role: "assistant", content: "beta" },
+          contextItems: [],
+        },
+      ] as Session["history"],
+    });
+    historyManager.save({
+      sessionId: "round2-1",
+      title: "Renamed",
+    } as Session);
+    const renamed = historyManager.load("round2-1");
+    expect(renamed.title).toBe("Renamed");
+    expect(renamed.history).toHaveLength(2);
+    expect(
+      historyManager.list({}).find((s) => s.sessionId === "round2-1")
+        ?.messageCount,
+    ).toBe(1);
+
+    expect(historyManager.archive("round2-1")).toEqual({
+      sessionId: "round2-1",
+      archived: true,
+    });
+    expect(historyManager.load("round2-1").archived).toBe(true);
+    expect(
+      historyManager.list({}).some((s) => s.sessionId === "round2-1"),
+    ).toBe(false);
+    expect(
+      historyManager
+        .list({ includeArchived: true })
+        .find((s) => s.sessionId === "round2-1")?.archived,
+    ).toBe(true);
+    expect(
+      historyManager
+        .list({ archived: true })
+        .some((s) => s.sessionId === "round2-1"),
+    ).toBe(true);
+
+    historyManager.archive("round2-1", false);
+    expect(historyManager.load("round2-1").archived).toBeUndefined();
+    expect(
+      historyManager.list({}).some((s) => s.sessionId === "round2-1"),
+    ).toBe(true);
+    expect(() => historyManager.archive("round2-missing")).toThrow(
+      "does not exist",
+    );
+  });
+});
+
 describe("Workspace directory filtering", () => {
   beforeAll(() => {
     historyManager.clearAll();

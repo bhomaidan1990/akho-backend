@@ -151,3 +151,20 @@ test("an aborted handler answers with an error but is not reported as a failure"
     /^\[error\] \{"category":"ipc","source":"history\/list","message":"disk full","popup":true\}\n/,
   );
 });
+
+test("unknown message type answers with a legible error, not a timeout", async () => {
+  const frames: any[] = [];
+  const ipc = new (class extends IPCMessengerBase<any, any> {
+    _sendMsg(msg: any) {
+      frames.push(msg);
+    }
+  })();
+  (ipc as any)._handleData(
+    JSON.stringify({ messageType: "round2/unknown", messageId: "u1" }) + "\r\n",
+  );
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(frames.length, 1);
+  assert.equal(frames[0].messageId, "u1");
+  assert.equal(frames[0].data.status, "error");
+  assert.match(frames[0].data.error, /Unknown message type: round2\/unknown/);
+});

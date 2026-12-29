@@ -457,6 +457,17 @@ export class Core {
       return historyManager.load(msg.data.id);
     });
 
+    const setArchived = (msg: any, archived: boolean) =>
+      historyManager.archive(msg.data.id ?? msg.data.sessionId, archived);
+    on("history/archive", (msg) =>
+      setArchived(msg, msg.data.archived ?? true),
+    );
+    on("history/unarchive", (msg) => setArchived(msg, false));
+    on("session/archive", (msg) =>
+      setArchived(msg, msg.data.archived ?? true),
+    );
+    on("session/unarchive", (msg) => setArchived(msg, false));
+
     const sessionTransfers = new SessionTransfers();
     on("history/loadChunk", (msg) => {
       return sessionTransfers.loadChunk(
@@ -1132,9 +1143,17 @@ export class Core {
 
     on("llm/complete", async (msg) => {
       const { config } = await this.configHandler.loadConfig();
-      const model = config?.selectedModelByRole.chat;
+      const routed = config && withChatModel(config, msg.data.modelKey);
+      const model =
+        (msg.data.title
+          ? routed?.modelsByRole.chat.find((m) => m.title === msg.data.title)
+          : undefined) ?? routed?.selectedModelByRole.chat;
       if (!model) {
-        throw new Error("No chat model selected");
+        throw new Error(
+          msg.data.title
+            ? `No chat model selected and no configured chat model titled "${msg.data.title}": select a chat model in Settings before calling llm/complete`
+            : "No chat model selected: select a chat model in Settings before calling llm/complete",
+        );
       }
       const abortController = this.addMessageAbortController(msg.messageId);
 
@@ -1264,6 +1283,12 @@ export class Core {
 
     // Autocomplete
     on("autocomplete/complete", async (msg) => {
+      const { config } = await this.configHandler.loadConfig();
+      if (!config?.selectedModelByRole.autocomplete) {
+        throw new Error(
+          "No autocomplete model selected: select a model with autocomplete (FIM) capability in Settings. The selected chat model does not provide autocomplete, so no completion was generated.",
+        );
+      }
       if (await this.autocompleteUsesNextEdit()) {
         const edit = await this.nextEditProvider.provideInlineCompletionItems(
           msg.data,

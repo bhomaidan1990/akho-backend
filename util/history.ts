@@ -97,6 +97,12 @@ export class HistoryManager {
       })
       .reverse();
 
+    if (options.archived) {
+      sessions = sessions.filter((session) => session.archived);
+    } else if (!options.includeArchived) {
+      sessions = sessions.filter((session) => !session.archived);
+    }
+
     // Filter by workspace directory if provided
     if (options.workspaceDirectory) {
       const target = options.workspaceDirectory.toLowerCase();
@@ -220,8 +226,41 @@ export class HistoryManager {
     }
   }
 
+  archive(
+    sessionId: string,
+    archived = true,
+  ): { sessionId: string; archived: boolean } {
+    if (!fs.existsSync(getSessionFilePath(sessionId))) {
+      throw new Error(
+        `Session ${sessionId} does not exist, so it cannot be ${archived ? "archived" : "unarchived"}`,
+      );
+    }
+    this.save({ ...this.load(sessionId), archived });
+    return { sessionId, archived };
+  }
+
   save(rawSession: Session) {
-    const session = sanitizeSessionMarkers(rawSession);
+    // Partial saves (for example a title-only rename) must not wipe
+    // fields they do not carry: undefined fields keep the stored value.
+    let existing: Session | undefined;
+    const existingPath = getSessionFilePath(rawSession.sessionId);
+    if (fs.existsSync(existingPath)) {
+      try {
+        existing = JSON.parse(fs.readFileSync(existingPath, "utf8"));
+      } catch {
+        existing = undefined;
+      }
+    }
+    const carried = Object.fromEntries(
+      Object.entries(rawSession).filter(([, value]) => value !== undefined),
+    );
+    const session = sanitizeSessionMarkers({
+      history: [],
+      title: NEW_SESSION_TITLE,
+      workspaceDirectory: "",
+      ...existing,
+      ...carried,
+    } as Session);
     // A session belongs to the workspace it was first recorded under.
     // A save carrying a different workspaceDirectory (for example an old
     // GUI that restored this session into another folder and autosaved)
@@ -229,21 +268,12 @@ export class HistoryManager {
     // legacy session with no recorded workspace still works because the
     // existing value is empty then.
     let workspaceDirectory = session.workspaceDirectory;
-    const existingFile = getSessionFilePath(session.sessionId);
-    if (fs.existsSync(existingFile)) {
-      try {
-        const existing: Session = JSON.parse(
-          fs.readFileSync(existingFile, "utf8"),
-        );
-        if (
-          existing.workspaceDirectory &&
-          existing.workspaceDirectory !== session.workspaceDirectory
-        ) {
-          workspaceDirectory = existing.workspaceDirectory;
-        }
-      } catch {
-        // Unreadable existing file: fall through and overwrite as before.
-      }
+    if (
+      existing?.workspaceDirectory &&
+      existing.workspaceDirectory !== session.workspaceDirectory &&
+      rawSession.workspaceDirectory !== undefined
+    ) {
+      workspaceDirectory = existing.workspaceDirectory;
     }
     // Save the main session json file
     // Explicitely rewriting here to influence the written key order in the file!
@@ -283,6 +313,9 @@ export class HistoryManager {
     if (session.workspaceState) {
       orderedSession.workspaceState = session.workspaceState;
     }
+    if (session.archived) {
+      orderedSession.archived = true;
+    }
 
     fs.writeFileSync(sessionFile, JSON.stringify(orderedSession, undefined, 2));
 
@@ -313,6 +346,7 @@ export class HistoryManager {
           sessionMetadata.workspaceDirectory = workspaceDirectory;
           sessionMetadata.messageCount = messageCount;
           sessionMetadata.running = session.running;
+          sessionMetadata.archived = !!session.archived;
           found = true;
           break;
         }
@@ -326,6 +360,7 @@ export class HistoryManager {
           workspaceDirectory,
           messageCount,
           running: session.running,
+          archived: !!session.archived,
         };
         sessionsList.push(sessionMetadata);
       }

@@ -75,6 +75,39 @@ export class IPCMessengerBase<
       }
 
       const listeners = this.typeListeners.get(msg.messageType as any);
+      if (!listeners?.length) {
+        // Replies to engine-originated requests may arrive stale; every
+        // other unhandled type gets a legible error instead of a timeout.
+        const engineOriginated = new Set([
+          "browser/cancel",
+          "browser/request",
+          "getIdeInfo",
+          "getIdeSettings",
+          "host/context",
+          "indexProgress",
+          "showToast",
+          "configUpdate",
+          "didCloseFiles",
+          "toolCallPartialOutput",
+          "updateApplyState",
+          "webReader/status",
+        ]);
+        if (
+          !engineOriginated.has(msg.messageType) &&
+          !msg.messageType.startsWith("akho/")
+        ) {
+          this.send(
+            msg.messageType as any,
+            {
+              done: true,
+              error: `Unknown message type: ${msg.messageType}`,
+              status: "error",
+            } as any,
+            msg.messageId,
+          );
+        }
+        return;
+      }
       const invoke = async (handler: (message: Message) => any) => {
         try {
           const response = await handler(msg);

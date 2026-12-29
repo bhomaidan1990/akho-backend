@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { getParserForFile } from "./treeSitter";
+import { getParserForFile, getSymbolsForFile } from "./treeSitter";
 
 describe("treeSitter parser", () => {
   it("loads TypeScript grammar repeatedly without reinit invalidation", async () => {
@@ -10,6 +10,14 @@ describe("treeSitter parser", () => {
       expect(tree?.rootNode.type).toBe("program");
       expect(tree?.rootNode.hasError).toBe(false);
     }
+  });
+
+  it("finds JavaScript function declarations as symbols", async () => {
+    const symbols = await getSymbolsForFile(
+      "file:///workspace/src/math.js",
+      "export function add(a, b) { return a + b; }\n",
+    );
+    expect(symbols?.map((s) => s.name)).toContain("add");
   });
 
   it.each([

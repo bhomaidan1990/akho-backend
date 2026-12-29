@@ -268,6 +268,7 @@ async function loadLanguageForFileExt(
 const GET_SYMBOLS_FOR_NODE_TYPES: Node["type"][] = [
   "class_declaration",
   "class_definition",
+  "function_declaration",
   "function_item", // function name = first "identifier" child
   "function_definition",
   "method_declaration", // method name = first "identifier" child
