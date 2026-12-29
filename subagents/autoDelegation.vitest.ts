@@ -95,6 +95,10 @@ describe("maybeAutoDelegate", () => {
     const planner = vi.fn(async () => JSON.stringify(validPlan));
     const dispatch = vi.fn(async (plan: unknown) => {
       expect((plan as typeof validPlan).subtasks).toHaveLength(3);
+      for (const subtask of (plan as typeof validPlan).subtasks) {
+        expect(subtask.budget.contextTokens).toBeGreaterThanOrEqual(16000);
+        expect(subtask.budget.toolCalls).toBeGreaterThanOrEqual(12);
+      }
       return [
         {
           content: JSON.stringify({
