@@ -20,7 +20,7 @@ services:
     extra_hosts:
       - host.docker.internal:host-gateway
   frontend:
-    build: ${FRONTEND_CONTEXT:-https://github.com/bhomaidan1990/akho-frontend.git#7eeeb1821a4c52c084a54afedd7a6a1a8eb16e74}
+    build: ${FRONTEND_CONTEXT:-https://github.com/bhomaidan1990/akho-frontend.git#99ad0fb0fbae4e4c584fb8d65c3b44073409c496}
     image: akho-frontend:local
     restart: unless-stopped
     environment:
@@ -29,7 +29,7 @@ services:
     depends_on:
       - backend
   editor:
-    build: ${EDITOR_CONTEXT:-https://github.com/bhomaidan1990/akho-code-editor.git#461ed03b8db518048aa7c3759dd733b82397d05a}
+    build: ${EDITOR_CONTEXT:-https://github.com/bhomaidan1990/akho-code-editor.git#cb22a5283cd25d0a17e89502c2bc0a855a0dff0b}
     image: akho-code-editor:local
     restart: unless-stopped
     environment:
