@@ -513,6 +513,7 @@ export function allocateWorkerBudgets(
   options: {
     contextLimit?: number;
     limits?: DecompositionBudgetLimits;
+    preserveTaskIdentity?: boolean;
   } = {},
 ): DecompositionPlan {
   const configured = options.limits;
@@ -534,7 +535,11 @@ export function allocateWorkerBudgets(
       ? {}
       : { maxCostUsd: configured.maxCostUsd }),
   };
-  const split = splitOversizedSubtasks(plan);
+  // Plan dispatch maps worker results back by stable task id, so it
+  // allocates budgets without splitting or renaming subtasks.
+  const split = options.preserveTaskIdentity
+    ? plan
+    : splitOversizedSubtasks(plan);
   const liveContextCap =
     options.contextLimit !== undefined &&
     Number.isFinite(options.contextLimit) &&
