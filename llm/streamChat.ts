@@ -113,7 +113,7 @@ async function maybeRunAutoDelegation(args: {
             0,
           ) / 4,
         ),
-        contextLimit: model.contextLength,
+        contextLimit: model.effectiveContextLength ?? model.knownContextLength,
         planner: async (repair) => {
           const plannerController = new AbortController();
           const onParentAbort = () => plannerController.abort();

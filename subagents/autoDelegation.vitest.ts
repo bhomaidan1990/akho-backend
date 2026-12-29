@@ -12,6 +12,7 @@ import {
   deriveComplexitySignals,
   evaluateAutoDelegationGate,
   maybeAutoDelegate,
+  allocateWorkerBudgets,
 } from "./autoDelegation";
 
 const complexRequest = [
@@ -789,5 +790,162 @@ describe("auto delegation context messages", () => {
     expect(
       buildAutoDelegationContextMessages(result, "auto-delegation-test4"),
     ).toEqual([]);
+  });
+});
+
+describe("worker budget allocation", () => {
+  const largeTask = (id: string) => ({
+    id,
+    objective:
+      "Inspect src/large/one.ts and src/large/two.ts for gate conditions, authorization, complexity signals, planner behavior, settled outcome parsing, partial honesty, retry behavior, and every caller that can reach this code path in production",
+    files: ["src/large/one.ts", "src/large/two.ts"],
+    acceptanceCriteria: [
+      "gate evidence with lines",
+      "authorization evidence with lines",
+      "outcome honesty evidence with lines",
+      "caller evidence with lines",
+    ],
+    dependencies: [],
+    requiredReadCapabilities: ["read_file", "read_file_range", "grep_search"],
+    risk: "normal",
+    budget: { contextTokens: 16000, toolCalls: 12, timeSeconds: 300 },
+  });
+
+  it("scales a large-file research subtask beyond the fixed floor", async () => {
+    const plan = {
+      schemaVersion: 1,
+      objective: "Large research",
+      subtasks: [largeTask("large-a"), largeTask("large-b")],
+    };
+    let dispatched: typeof plan | undefined;
+    const result = await maybeAutoDelegate({
+      flags: enabledFlags,
+      requestText: complexRequest,
+      contextLimit: 262144,
+      planner: async () => plan,
+      dispatch: async (dispatchedPlan: unknown) => {
+        dispatched = dispatchedPlan as typeof plan;
+        return [
+          {
+            content: JSON.stringify({
+              workers: [
+                { workerId: "large-a", status: "completed" },
+                { workerId: "large-b", status: "completed" },
+              ],
+              synthesis: { status: "completed" },
+              workersStarted: 2,
+            }),
+          },
+        ];
+      },
+      authorize,
+    });
+    expect(result.mode).toBe("decomposed");
+    for (const subtask of dispatched!.subtasks) {
+      expect(subtask.budget.toolCalls).toBeGreaterThanOrEqual(20);
+      expect(subtask.budget.contextTokens).toBeGreaterThanOrEqual(30000);
+    }
+  });
+
+  it("keeps aggregate budgets within configured limits and live context", () => {
+    const plan = {
+      schemaVersion: 1,
+      objective: "Large research",
+      subtasks: ["a", "b", "c", "d", "e"].map((id) => largeTask(id)),
+    };
+    const allocated = allocateWorkerBudgets(plan as never, {
+      contextLimit: 32768,
+      limits: {
+        maxContextTokens: 100000,
+        maxToolCalls: 60,
+        maxTimeSeconds: 900,
+      },
+    }) as unknown as typeof plan;
+    const totals = allocated.subtasks.reduce(
+      (sum, subtask) => ({
+        contextTokens: sum.contextTokens + subtask.budget.contextTokens,
+        toolCalls: sum.toolCalls + subtask.budget.toolCalls,
+        timeSeconds: sum.timeSeconds + subtask.budget.timeSeconds,
+      }),
+      { contextTokens: 0, toolCalls: 0, timeSeconds: 0 },
+    );
+    expect(totals.contextTokens).toBeLessThanOrEqual(100000);
+    expect(totals.toolCalls).toBeLessThanOrEqual(60);
+    expect(totals.timeSeconds).toBeLessThanOrEqual(900);
+    for (const subtask of allocated.subtasks) {
+      expect(subtask.budget.contextTokens).toBeLessThanOrEqual(
+        Math.floor(32768 * 0.8),
+      );
+    }
+  });
+
+  it("preserves a larger planner budget within configured caps", () => {
+    const plan = {
+      schemaVersion: 1,
+      objective: "Small research",
+      subtasks: [task("auth"), task("billing")].map((subtask) => ({
+        ...subtask,
+        budget: { contextTokens: 50000, toolCalls: 40, timeSeconds: 600 },
+      })),
+    };
+    const allocated = allocateWorkerBudgets(plan as never, {
+      contextLimit: 262144,
+    }) as unknown as typeof plan;
+    for (const subtask of allocated.subtasks) {
+      expect(subtask.budget.contextTokens).toBeGreaterThanOrEqual(50000);
+      expect(subtask.budget.toolCalls).toBeGreaterThanOrEqual(40);
+    }
+  });
+
+  it("does not let long subtask context inflate tool budget without bound", () => {
+    const plan = {
+      schemaVersion: 1,
+      objective: "Context heavy",
+      subtasks: [task("auth"), task("billing")].map((subtask) => ({
+        ...subtask,
+        context: "x".repeat(12000),
+      })),
+    };
+    const allocated = allocateWorkerBudgets(
+      plan as never,
+      {},
+    ) as unknown as typeof plan;
+    for (const subtask of allocated.subtasks) {
+      expect(subtask.budget.toolCalls).toBeLessThanOrEqual(24);
+    }
+  });
+
+  it("splits an oversized subtask and rewires dependents", () => {
+    const wide = {
+      ...largeTask("wide"),
+      files: [
+        "src/a.ts",
+        "src/b.ts",
+        "src/c.ts",
+        "src/d.ts",
+        "src/e.ts",
+        "src/f.ts",
+      ],
+      acceptanceCriteria: ["a", "b", "c", "d", "e", "f"],
+    };
+    const dependent = { ...task("after"), dependencies: ["wide"] };
+    const plan = {
+      schemaVersion: 1,
+      objective: "Wide research",
+      subtasks: [wide, dependent],
+    };
+    const allocated = allocateWorkerBudgets(plan as never, {
+      contextLimit: 262144,
+    }) as unknown as typeof plan & {
+      subtasks: (typeof dependent & { files?: string[] })[];
+    };
+    expect(allocated.subtasks.map((subtask) => subtask.id)).toEqual([
+      "wide-a",
+      "wide-b",
+      "after",
+    ]);
+    expect(allocated.subtasks[2].dependencies).toEqual(["wide-a", "wide-b"]);
+    expect(allocated.subtasks[0].files).toHaveLength(3);
+    expect(allocated.subtasks[1].files).toHaveLength(3);
   });
 });

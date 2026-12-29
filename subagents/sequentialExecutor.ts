@@ -1032,6 +1032,7 @@ export function createPhaseASubtaskRunner(deps: {
       maxWorkers: 1,
       maxStepsPerWorker: Math.max(2, subtask.budget.toolCalls + 3),
       submitAfterToolSteps: Math.max(1, subtask.budget.toolCalls),
+      maxContextTokens: subtask.budget.contextTokens,
       runTimeoutMs: Math.max(1000, subtask.budget.timeSeconds * 1000),
       recordDir: deps.recordDir,
       attempt,

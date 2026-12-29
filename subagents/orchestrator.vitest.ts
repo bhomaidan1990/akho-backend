@@ -111,6 +111,8 @@ function makeOrchestrator(
     providerName?: string;
     runTimeoutMs?: number;
     maxStepsPerWorker?: number;
+    submitAfterToolSteps?: number;
+    maxContextTokens?: number;
     journal?: WorkerJournal;
   } = {},
 ) {
@@ -123,6 +125,8 @@ function makeOrchestrator(
     recordDir: recordDir(),
     runTimeoutMs: options.runTimeoutMs,
     maxStepsPerWorker: options.maxStepsPerWorker,
+    submitAfterToolSteps: options.submitAfterToolSteps,
+    maxContextTokens: options.maxContextTokens,
     journal: options.journal,
     onSnapshot: (snapshot) => snapshots.push(snapshot),
   });
@@ -210,6 +214,73 @@ describe("SubagentOrchestrator", () => {
     expect(
       snapshot.workers[0].toolsCalled.filter((n) => n === "grep_search"),
     ).toHaveLength(6);
+  });
+
+  it("caps a batched tool turn at the remaining tool budget", async () => {
+    let index = 0;
+    let executed = 0;
+    const llm = {
+      title: "Fake Local",
+      model: "fake-local",
+      providerName: "ollama",
+      apiBase: "http://localhost:11434",
+      contextLength: 32768,
+      countTokens: (text: string) => Math.ceil(text.length / 4),
+      async *streamChat(): AsyncGenerator<unknown, unknown> {
+        index++;
+        yield {
+          role: "assistant",
+          content: "",
+          toolCalls:
+            index === 1
+              ? [1, 2, 3, 4].map((n) => ({
+                  id: `call-${n}`,
+                  type: "function",
+                  function: {
+                    name: "grep_search",
+                    arguments: JSON.stringify({ query: `x${n}` }),
+                  },
+                }))
+              : [
+                  {
+                    id: "call-submit",
+                    type: "function",
+                    function: {
+                      name: "submit_result",
+                      arguments: JSON.stringify(
+                        (submitTurn as { args: unknown }).args,
+                      ),
+                    },
+                  },
+                ],
+        };
+        return { role: "assistant", content: "" };
+      },
+    } as never;
+    const orchestrator = new SubagentOrchestrator({
+      llm,
+      tools: [
+        {
+          type: "function",
+          function: { name: "grep_search", parameters: {} },
+        } as never,
+      ],
+      executeTool: async () => {
+        executed++;
+        return "evidence line";
+      },
+      recordDir: recordDir(),
+      maxStepsPerWorker: 6,
+      submitAfterToolSteps: 2,
+    });
+    const snapshot = await orchestrator.startRun([
+      { title: "Batch", prompt: "search" },
+    ]);
+    expect(executed).toBe(2);
+    expect(
+      snapshot.workers[0].toolsCalled.filter((n) => n === "grep_search"),
+    ).toHaveLength(2);
+    expect(snapshot.workers[0].status).toBe("completed");
   });
 
   it("repairs a provider-truncated submit instead of failing", async () => {

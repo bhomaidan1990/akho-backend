@@ -1,5 +1,12 @@
 import type { ChatMessage } from "../internal/index";
-import type { ComplexitySignals } from "../internal/subagents/decompositionPlan";
+import {
+  DECOMPOSITION_CAPS,
+  DEFAULT_DECOMPOSITION_LIMITS,
+  type ComplexitySignals,
+  type DecompositionBudgetLimits,
+  type DecompositionPlan,
+  type DecompositionSubtask,
+} from "../internal/subagents/decompositionPlan";
 import {
   deriveOrchestrationAvailability,
   OrchestrationFeatureFlags,
@@ -213,7 +220,7 @@ export function buildPlannerPrompt(
     "Decompose the user request below into 2 to 4 independent read-only research subtasks that can be investigated separately before the main agent acts.",
     "Reply with only a JSON object, no prose, matching exactly:",
     '{"schemaVersion":1,"objective":"<max 600 chars>","subtasks":[{"id":"<slug>","objective":"<max 600 chars>","acceptanceCriteria":["<evidence expected>"],"dependencies":[],"requiredReadCapabilities":["read_file","grep_search"],"risk":"low","budget":{"contextTokens":16000,"toolCalls":12,"timeSeconds":300}}]}',
-    "Rules: read-only investigation only, no write subtasks, no dependencies unless truly required, each subtask names the files or area to inspect and the evidence to return.",
+    "Rules: read-only investigation only, no write subtasks, no dependencies unless truly required, each subtask names the files or area to inspect and the evidence to return. Split any subtask naming more than 4 files or more than 4 acceptance criteria into separate subtasks. The example budget fits one small file and one criterion only: scale budget up with files, criteria, and objective scope, never copy the example budget for a larger subtask.",
   ];
   if (repair) {
     lines.push(
@@ -365,27 +372,225 @@ export function buildAutoDelegationContextMessages(
   ];
 }
 
-const MIN_WORKER_CONTEXT_TOKENS = 16000;
-const MIN_WORKER_TOOL_CALLS = 12;
+const WORKER_BASE_TOOL_CALLS = 8;
+const WORKER_CONTEXT_BASE_TOKENS = 5000;
+const WORKER_CONTEXT_PER_TOOL_TOKENS = 1400;
+const MAX_FILES_OR_CRITERIA_PER_SUBTASK = 4;
 
-function withWorkerBudgetFloors<
-  T extends {
-    subtasks: {
-      budget: { contextTokens: number; toolCalls: number; timeSeconds: number };
-    }[];
-  },
->(plan: T): T {
+function splitOversizedSubtasks(plan: DecompositionPlan): DecompositionPlan {
+  let subtasks = plan.subtasks;
+  while (subtasks.length < DECOMPOSITION_CAPS.maxTasks) {
+    const index = subtasks.findIndex(
+      (subtask) =>
+        (subtask.files?.length ?? 0) > MAX_FILES_OR_CRITERIA_PER_SUBTASK ||
+        subtask.acceptanceCriteria.length > MAX_FILES_OR_CRITERIA_PER_SUBTASK,
+    );
+    if (index < 0) break;
+    const original = subtasks[index];
+    const dependents = subtasks.filter(
+      (subtask) =>
+        subtask.id !== original.id &&
+        subtask.dependencies.includes(original.id),
+    );
+    if (
+      dependents.some(
+        (subtask) =>
+          subtask.dependencies.length >=
+          DECOMPOSITION_CAPS.maxDependenciesPerTask,
+      )
+    ) {
+      break;
+    }
+    const half = <T>(items: T[]): [T[], T[]] => [
+      items.slice(0, Math.ceil(items.length / 2)),
+      items.slice(Math.ceil(items.length / 2)),
+    ];
+    const [filesA, filesB] = original.files
+      ? half(original.files)
+      : [undefined, undefined];
+    const [criteriaA, criteriaB] =
+      original.acceptanceCriteria.length > 1
+        ? half(original.acceptanceCriteria)
+        : [original.acceptanceCriteria, original.acceptanceCriteria];
+    const ids = new Set(subtasks.map((subtask) => subtask.id));
+    const partId = (suffix: string): string => {
+      let id = `${original.id.slice(0, 60)}-${suffix}`;
+      let n = 2;
+      while (ids.has(id)) id = `${original.id.slice(0, 58)}-${suffix}${n++}`;
+      ids.add(id);
+      return id;
+    };
+    const part = (
+      suffix: string,
+      files: string[] | undefined,
+      criteria: string[],
+    ): DecompositionSubtask => ({
+      ...original,
+      id: partId(suffix),
+      objective:
+        `${original.objective.slice(0, 480)} (part ${suffix.toUpperCase()}${files?.length ? `: ${files.join(", ")}` : ""})`.slice(
+          0,
+          DECOMPOSITION_CAPS.objectiveChars,
+        ),
+      ...(files ? { files } : {}),
+      acceptanceCriteria: criteria,
+      budget: { ...original.budget },
+    });
+    const parts = [part("a", filesA, criteriaA), part("b", filesB, criteriaB)];
+    subtasks = subtasks.flatMap((subtask, i) => {
+      if (i === index) return parts;
+      if (!subtask.dependencies.includes(original.id)) return [subtask];
+      return [
+        {
+          ...subtask,
+          dependencies: [
+            ...new Set(
+              subtask.dependencies.flatMap((dep) =>
+                dep === original.id ? parts.map((p) => p.id) : [dep],
+              ),
+            ),
+          ],
+        },
+      ];
+    });
+  }
+  return { ...plan, subtasks };
+}
+
+function desiredWorkerBudget(subtask: DecompositionSubtask): {
+  contextTokens: number;
+  toolCalls: number;
+  timeSeconds: number;
+} {
+  const text = `${subtask.objective}\n${subtask.context ?? ""}`;
+  const paths = new Set(
+    text.match(/[\w.-]+\/[\w./-]+/g)?.map((p) => p.replace(/[.,;:)]+$/, "")) ??
+      [],
+  );
+  const scopeFiles = Math.min(
+    8,
+    Math.max(subtask.files?.length ?? 0, paths.size, 1),
+  );
+  const criteria = subtask.acceptanceCriteria.length;
+  const toolCalls =
+    WORKER_BASE_TOOL_CALLS +
+    scopeFiles * 2 +
+    criteria * 2 +
+    Math.max(0, subtask.requiredReadCapabilities.length - 2) +
+    subtask.dependencies.length +
+    (subtask.risk === "high" ? 2 : subtask.risk === "normal" ? 1 : 0) +
+    Math.floor(Math.min(text.length, 1800) / 300);
   return {
-    ...plan,
-    subtasks: plan.subtasks.map((subtask) => ({
+    toolCalls,
+    contextTokens:
+      WORKER_CONTEXT_BASE_TOKENS +
+      (toolCalls + 2) * WORKER_CONTEXT_PER_TOOL_TOKENS +
+      criteria * 400 +
+      Math.ceil(text.length / 4),
+    timeSeconds: 240 + toolCalls * 12,
+  };
+}
+
+function fitAggregate(values: number[], limit: number): number[] {
+  const total = values.reduce((sum, value) => sum + value, 0);
+  if (total <= limit) return values;
+  const scaled = values.map((value) =>
+    Math.max(0, Math.floor((value * limit) / total)),
+  );
+  let remainder = limit - scaled.reduce((sum, value) => sum + value, 0);
+  const order = values
+    .map((value, index) => ({ value, index }))
+    .sort((a, b) => b.value - a.value)
+    .map((entry) => entry.index);
+  for (let i = 0; remainder > 0 && order.length > 0; i++, remainder--) {
+    scaled[order[i % order.length]]++;
+  }
+  return scaled;
+}
+
+export function allocateWorkerBudgets(
+  plan: DecompositionPlan,
+  options: {
+    contextLimit?: number;
+    limits?: DecompositionBudgetLimits;
+  } = {},
+): DecompositionPlan {
+  const configured = options.limits;
+  const limits: DecompositionBudgetLimits = {
+    maxContextTokens:
+      configured?.maxContextTokens !== undefined &&
+      configured.maxContextTokens > 0
+        ? Math.floor(configured.maxContextTokens)
+        : DEFAULT_DECOMPOSITION_LIMITS.maxContextTokens,
+    maxToolCalls:
+      configured?.maxToolCalls !== undefined && configured.maxToolCalls > 0
+        ? Math.floor(configured.maxToolCalls)
+        : DEFAULT_DECOMPOSITION_LIMITS.maxToolCalls,
+    maxTimeSeconds:
+      configured?.maxTimeSeconds !== undefined && configured.maxTimeSeconds > 0
+        ? Math.floor(configured.maxTimeSeconds)
+        : DEFAULT_DECOMPOSITION_LIMITS.maxTimeSeconds,
+    ...(configured?.maxCostUsd === undefined
+      ? {}
+      : { maxCostUsd: configured.maxCostUsd }),
+  };
+  const split = splitOversizedSubtasks(plan);
+  const liveContextCap =
+    options.contextLimit !== undefined &&
+    Number.isFinite(options.contextLimit) &&
+    options.contextLimit > 0
+      ? Math.max(2000, Math.floor(options.contextLimit * 0.8))
+      : undefined;
+  const desired = split.subtasks.map((subtask) => {
+    const scope = desiredWorkerBudget(subtask);
+    let contextTokens = Math.max(
+      subtask.budget.contextTokens,
+      scope.contextTokens,
+    );
+    let toolCalls = Math.max(subtask.budget.toolCalls, scope.toolCalls);
+    if (liveContextCap !== undefined) {
+      contextTokens = Math.min(contextTokens, liveContextCap);
+      toolCalls = Math.min(
+        toolCalls,
+        Math.max(
+          4,
+          Math.floor(
+            (liveContextCap - WORKER_CONTEXT_BASE_TOKENS) /
+              WORKER_CONTEXT_PER_TOOL_TOKENS,
+          ),
+        ),
+      );
+    }
+    return {
+      contextTokens: Math.min(contextTokens, limits.maxContextTokens),
+      toolCalls: Math.min(toolCalls, limits.maxToolCalls),
+      timeSeconds: Math.min(
+        Math.max(subtask.budget.timeSeconds, scope.timeSeconds),
+        limits.maxTimeSeconds,
+      ),
+    };
+  });
+  const contexts = fitAggregate(
+    desired.map((budget) => budget.contextTokens),
+    limits.maxContextTokens,
+  );
+  const tools = fitAggregate(
+    desired.map((budget) => budget.toolCalls),
+    limits.maxToolCalls,
+  );
+  const times = fitAggregate(
+    desired.map((budget) => budget.timeSeconds),
+    limits.maxTimeSeconds,
+  );
+  return {
+    ...split,
+    subtasks: split.subtasks.map((subtask, index) => ({
       ...subtask,
       budget: {
         ...subtask.budget,
-        contextTokens: Math.max(
-          subtask.budget.contextTokens,
-          MIN_WORKER_CONTEXT_TOKENS,
-        ),
-        toolCalls: Math.max(subtask.budget.toolCalls, MIN_WORKER_TOOL_CALLS),
+        contextTokens: contexts[index],
+        toolCalls: tools[index],
+        timeSeconds: times[index],
       },
     })),
   };
@@ -396,6 +601,7 @@ export async function maybeAutoDelegate(args: {
   requestText: string;
   contextTokens?: number;
   contextLimit?: number;
+  limits?: DecompositionBudgetLimits;
   planner: PlannerFn;
   dispatch: (
     plan: unknown,
@@ -422,6 +628,7 @@ export async function maybeAutoDelegate(args: {
   const decision = await planDecomposition({
     enabled: true,
     signals,
+    limits: args.limits,
     planner: async (repair) => {
       throwIfAborted(args.signal);
       const raw = await args.planner(repair);
@@ -447,7 +654,10 @@ export async function maybeAutoDelegate(args: {
         : undefined,
     };
   }
-  const plan = withWorkerBudgetFloors(decision.plan);
+  const plan = allocateWorkerBudgets(decision.plan, {
+    contextLimit: args.contextLimit,
+    limits: args.limits,
+  });
   const authorization = args.authorize(plan);
   if (!authorization.allowed) {
     const reason = authorization.reason ?? "authorization-denied";
