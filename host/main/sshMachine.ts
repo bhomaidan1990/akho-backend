@@ -42,6 +42,7 @@ export class SshMachineManager {
   private connection: SshConnection | undefined;
   private name: string | undefined;
   private generation = 0;
+  private wasConnected = false;
 
   private hooks: {
     onConnected: (endpoint: string, name: string) => void;
@@ -128,6 +129,7 @@ export class SshMachineManager {
         if (next.state !== "connected") this.models = [];
         if (next.state === "connected" && next.port && !announced) {
           announced = true;
+          this.wasConnected = true;
           this.hooks.onConnected(sshEndpoint(next.port), this.name!);
         }
         if (next.state === "failed" || next.state === "offline") {
@@ -158,7 +160,8 @@ export class SshMachineManager {
     const watcher = this.watcher;
     this.watcher = undefined;
     if (watcher) await watcher.stop().catch(() => undefined);
-    const wasActive = this.connection !== undefined;
+    const wasActive = this.wasConnected;
+    this.wasConnected = false;
     this.connection = undefined;
     this.models = [];
     this.statusValue = {
