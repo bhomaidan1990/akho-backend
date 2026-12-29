@@ -130,7 +130,8 @@ export function loadOptions(
     pairingCode,
     pairingCodeExpiresAt,
     pairingCodePath,
-    allowedOrigins: (env.AKHO_ALLOWED_ORIGINS ?? "http://127.0.0.1:8090,http://127.0.0.1:8091")
+    allowedOrigins: (env.AKHO_ALLOWED_ORIGINS ??
+      "http://127.0.0.1:8090,http://127.0.0.1:8091")
       .split(",")
       .map((origin) => origin.trim())
       .filter(Boolean),
@@ -224,7 +225,7 @@ function isAllowedOrigin(origin: string, allowedOrigins: string[]): boolean {
 }
 
 function isMutationMethod(method: string | undefined): boolean {
-  return method === "POST" || method === "PUT" || method === "PATCH" || method === "DELETE";
+  return ["POST", "PUT", "PATCH", "DELETE"].includes(method ?? "");
 }
 
 function authorized(req: IncomingMessage, token: string): boolean {
@@ -451,13 +452,21 @@ export function createBackendServer(options: ServerOptions) {
         }
       }
       if (url.pathname === "/api/ollama/health" && req.method === "GET") {
-        const configured = process.env.OLLAMA_URL ?? process.env.OLLAMA_HOST ?? "http://localhost:11434";
+        const configured =
+          process.env.OLLAMA_URL ??
+          process.env.OLLAMA_HOST ??
+          "http://localhost:11434";
         try {
           const base = configured.endsWith("/") ? configured : `${configured}/`;
-          const response = await fetch(new URL("api/tags", base), { signal: AbortSignal.timeout(5000) });
+          const response = await fetch(new URL("api/tags", base), {
+            signal: AbortSignal.timeout(5000),
+          });
           if (!response.ok) return sendJson(res, 503, { ok: false, status: response.status });
-          const payload = await response.json() as { models?: unknown[] };
-          return sendJson(res, 200, { ok: true, modelCount: Array.isArray(payload.models) ? payload.models.length : 0 });
+          const payload = (await response.json()) as { models?: unknown[] };
+          return sendJson(res, 200, {
+            ok: true,
+            modelCount: Array.isArray(payload.models) ? payload.models.length : 0,
+          });
         } catch (error) {
           return sendJson(res, 503, { ok: false, error: String((error as Error)?.message ?? error) });
         }
@@ -626,10 +635,13 @@ export function createBackendServer(options: ServerOptions) {
           await renameAuthorized(policy, relPath, newPath);
           return sendJson(res, 200, { path: relPath, newPath, renamed: true });
         }
-        if (fileMatch[2] !== "file" && ["PUT", "PATCH", "DELETE"].includes(req.method ?? "")) {
-        return sendJson(res, 405, { error: "method not allowed" });
-      }
-      if (fileMatch[2] === "file" && req.method === "DELETE") {
+        if (
+          fileMatch[2] !== "file" &&
+          ["PUT", "PATCH", "DELETE"].includes(req.method ?? "")
+        ) {
+          return sendJson(res, 405, { error: "method not allowed" });
+        }
+        if (fileMatch[2] === "file" && req.method === "DELETE") {
           await deleteAuthorized(policy, relPath);
           return sendJson(res, 200, { path: relPath, deleted: true });
         }
