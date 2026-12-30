@@ -244,8 +244,49 @@ test("backend server health, auth, workspace files, websocket streamChat", async
       await fetch(`${base}/api/ssh/status`, { headers: auth })
     ).json();
     assert.deepEqual(sshStatus.hosts, [
-      { host: "gpu-box", connected: false, models: [] },
+      {
+        host: "gpu-box",
+        sshPort: 22,
+        remotePort: 11434,
+        source: "ssh-config",
+        connected: false,
+        models: [],
+      },
     ]);
+    const badMachine = await fetch(`${base}/api/ssh/connect`, {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({ host: "gpu-box; rm -rf /", save: true }),
+    });
+    assert.equal(badMachine.status, 400);
+    const savedMachine = await fetch(`${base}/api/ssh/connect`, {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({
+        host: "gpu-box",
+        user: "gpu-user",
+        sshPort: 2222,
+        remotePort: 11435,
+        save: true,
+        disconnect: true,
+      }),
+    });
+    assert.equal(savedMachine.status, 200);
+    const sshAfterSave = await (
+      await fetch(`${base}/api/ssh/status`, { headers: auth })
+    ).json();
+    assert.ok(
+      sshAfterSave.hosts.some(
+        (entry) =>
+          entry.host === "gpu-box" &&
+          entry.user === "gpu-user" &&
+          entry.sshPort === 2222 &&
+          entry.remotePort === 11435 &&
+          entry.source === "saved" &&
+          entry.connected === false &&
+          entry.models.length === 0,
+      ),
+    );
     const secret = await fetch(`${base}/api/secrets`, {
       method: "POST",
       headers: auth,

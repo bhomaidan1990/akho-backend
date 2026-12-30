@@ -359,6 +359,39 @@ export class WorkspaceRegistry {
   }
 }
 
+export interface SshMachine {
+  host: string;
+  user?: string;
+  sshPort: number;
+  remotePort: number;
+}
+
+export function validateSshMachine(input: any): SshMachine {
+  const host = String(input?.host ?? "").trim();
+  const user = String(input?.user ?? "").trim() || undefined;
+  const sshPort = Number(input?.sshPort ?? 22);
+  const remotePort = Number(input?.remotePort ?? 11434);
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(host)) {
+    throw new Error("SSH host must be a hostname or IP address");
+  }
+  if (user && !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(user)) {
+    throw new Error("SSH user is invalid");
+  }
+  for (const [label, port] of [
+    ["SSH port", sshPort],
+    ["remote Ollama port", remotePort],
+  ] as const) {
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      throw new Error(`${label} must be between 1 and 65535`);
+    }
+  }
+  return { host, user, sshPort, remotePort };
+}
+
+export function sshMachineKey(machine: SshMachine): string {
+  return `${machine.user ?? ""}@${machine.host}:${machine.sshPort}/${machine.remotePort}`;
+}
+
 export function parseSshHosts(configText: string): string[] {
   const hosts: string[] = [];
   for (const line of configText.split(/\r?\n/)) {
@@ -599,8 +632,53 @@ export function createBackendServer(options: ServerOptions) {
   const secrets = new SecretStoreFile(options.dataDir, options.token);
   const sshTunnels = new Map<
     string,
-    { child: ChildProcess; localPort: number; models: string[] }
+    {
+      child: ChildProcess;
+      localPort: number;
+      models: string[];
+      machine: SshMachine;
+    }
   >();
+  const sshMachinesFile = join(options.dataDir, "ssh-machines.json");
+  const savedSshMachines = (): SshMachine[] => {
+    try {
+      const parsed = JSON.parse(readFileSync(sshMachinesFile, "utf8"));
+      return (Array.isArray(parsed) ? parsed : []).flatMap((entry) => {
+        try {
+          return [validateSshMachine(entry)];
+        } catch {
+          return [];
+        }
+      });
+    } catch {
+      return [];
+    }
+  };
+  const saveSshMachine = (machine: SshMachine) => {
+    const all = savedSshMachines().filter(
+      (entry) => sshMachineKey(entry) !== sshMachineKey(machine),
+    );
+    all.push(machine);
+    writeFileSync(sshMachinesFile, JSON.stringify(all, null, 2) + "\n", {
+      mode: 0o600,
+    });
+    chmodSync(sshMachinesFile, 0o600);
+  };
+  const knownSshMachines = (): (SshMachine & { source: string })[] => {
+    let configHosts: string[] = [];
+    try {
+      configHosts = parseSshHosts(readFileSync(options.sshConfigPath, "utf8"));
+    } catch {}
+    const byKey = new Map<string, SshMachine & { source: string }>();
+    for (const host of configHosts) {
+      const machine = { host, sshPort: 22, remotePort: 11434 };
+      byKey.set(sshMachineKey(machine), { ...machine, source: "ssh-config" });
+    }
+    for (const machine of savedSshMachines()) {
+      byKey.set(sshMachineKey(machine), { ...machine, source: "saved" });
+    }
+    return [...byKey.values()];
+  };
   const pairing = {
     code: normalizePairingCode(options.pairingCode ?? ""),
     expiresAt: options.pairingCodeExpiresAt ?? Date.now() + 10 * 60 * 1000,
@@ -761,19 +839,18 @@ export function createBackendServer(options: ServerOptions) {
         return sendJson(res, 200, capabilities());
       }
       if (url.pathname === "/api/ssh/status" && req.method === "GET") {
-        let hosts: string[] = [];
-        try {
-          hosts = parseSshHosts(readFileSync(options.sshConfigPath, "utf8"));
-        } catch {}
         return sendJson(res, 200, {
           capability: true,
           configPath: options.sshConfigPath,
-          hosts: hosts.map((host) => {
-            const tunnel = sshTunnels.get(host);
+          hosts: knownSshMachines().map((machine) => {
+            const tunnel = sshTunnels.get(sshMachineKey(machine));
             return {
-              host,
+              ...machine,
               connected: Boolean(tunnel),
               models: tunnel?.models ?? [],
+              ...(tunnel
+                ? { ollamaUrl: `http://127.0.0.1:${tunnel.localPort}` }
+                : {}),
             };
           }),
           warning: HOST_WARNING,
@@ -781,38 +858,63 @@ export function createBackendServer(options: ServerOptions) {
       }
       if (url.pathname === "/api/ssh/connect" && req.method === "POST") {
         const body = JSON.parse(await readBody(req));
-        const host = String(body?.host ?? "");
-        let hosts: string[] = [];
+        let machine: SshMachine;
         try {
-          hosts = parseSshHosts(readFileSync(options.sshConfigPath, "utf8"));
-        } catch {}
-        if (!hosts.includes(host)) {
+          const known = knownSshMachines().find(
+            (entry) =>
+              entry.host === String(body?.host ?? "") &&
+              (body?.user === undefined ||
+                (entry.user ?? "") === String(body.user ?? "")),
+          );
+          machine = validateSshMachine({
+            host: body?.host,
+            user: body?.user ?? known?.user,
+            sshPort: body?.sshPort ?? known?.sshPort ?? 22,
+            remotePort: body?.remotePort ?? known?.remotePort ?? 11434,
+          });
+        } catch (error) {
           return sendJson(res, 400, {
             ok: false,
-            error: "host is not a named Host entry in the mounted SSH config",
+            connected: false,
+            models: [],
+            error: String((error as Error)?.message ?? error),
           });
         }
+        const key = sshMachineKey(machine);
+        if (body?.save) saveSshMachine(machine);
         if (body?.disconnect) {
-          sshTunnels.get(host)?.child.kill();
-          sshTunnels.delete(host);
+          sshTunnels.get(key)?.child.kill();
+          sshTunnels.delete(key);
           return sendJson(res, 200, {
             ok: true,
-            host,
+            ...machine,
             connected: false,
             models: [],
           });
         }
-        const existing = sshTunnels.get(host);
+        const existing = sshTunnels.get(key);
         if (existing) {
           return sendJson(res, 200, {
             ok: true,
-            host,
+            ...machine,
             connected: true,
             models: existing.models,
             ollamaUrl: `http://127.0.0.1:${existing.localPort}`,
           });
         }
-        const localPort = 18100 + (hosts.indexOf(host) % 500);
+        let localPort =
+          18100 +
+          (createHash("sha256").update(key).digest().readUInt16BE(0) % 500);
+        while (
+          [...sshTunnels.values()].some(
+            (tunnel) => tunnel.localPort === localPort,
+          )
+        ) {
+          localPort += 1;
+        }
+        const destination = machine.user
+          ? `${machine.user}@${machine.host}`
+          : machine.host;
         const child = spawn(
           "ssh",
           [
@@ -825,23 +927,32 @@ export function createBackendServer(options: ServerOptions) {
             "-o",
             "ExitOnForwardFailure=yes",
             "-o",
+            "ServerAliveInterval=15",
+            "-o",
             "StrictHostKeyChecking=accept-new",
             "-o",
             `UserKnownHostsFile=${join(options.dataDir, "known_hosts")}`,
+            "-p",
+            String(machine.sshPort),
             "-N",
             "-L",
-            `127.0.0.1:${localPort}:127.0.0.1:11434`,
-            host,
+            `127.0.0.1:${localPort}:127.0.0.1:${machine.remotePort}`,
+            destination,
           ],
           { stdio: ["ignore", "ignore", "pipe"] },
         );
         let stderr = "";
         child.stderr?.on("data", (chunk) => {
-          stderr = (stderr + String(chunk)).slice(-500);
+          stderr = (stderr + String(chunk)).slice(-2000);
         });
         let models: string[] | undefined;
-        for (let attempt = 0; attempt < 30 && !models; attempt++) {
+        let approvalUrl: string | undefined;
+        for (let attempt = 0; attempt < 40 && !models; attempt++) {
           if (child.exitCode !== null) break;
+          approvalUrl = stderr.match(
+            /https:\/\/(?:login\.tailscale\.com|[^\s]*tailscale[^\s]*)\/[^\s]+/,
+          )?.[0];
+          if (approvalUrl) break;
           try {
             const response = await fetch(
               `http://127.0.0.1:${localPort}/api/tags`,
@@ -860,21 +971,31 @@ export function createBackendServer(options: ServerOptions) {
         }
         if (!models) {
           child.kill();
-          return sendJson(res, 502, {
+          const detail = stderr
+            .split(/\r?\n/)
+            .filter(
+              (line) =>
+                line.trim() && !line.includes("Warning: Permanently added"),
+            )
+            .join(" ")
+            .trim();
+          return sendJson(res, approvalUrl ? 409 : 502, {
             ok: false,
-            host,
+            ...machine,
             connected: false,
             models: [],
-            error:
-              stderr.trim() ||
-              "SSH tunnel did not reach Ollama on the remote loopback port 11434",
+            ...(approvalUrl ? { approvalUrl } : {}),
+            error: approvalUrl
+              ? `Tailscale check approval needed for ${machine.host}: ${approvalUrl}`
+              : detail ||
+                `SSH tunnel did not reach Ollama on ${machine.host} loopback port ${machine.remotePort}`,
           });
         }
-        sshTunnels.set(host, { child, localPort, models });
-        child.on("exit", () => sshTunnels.delete(host));
+        sshTunnels.set(key, { child, localPort, models, machine });
+        child.on("exit", () => sshTunnels.delete(key));
         return sendJson(res, 200, {
           ok: true,
-          host,
+          ...machine,
           connected: true,
           models,
           ollamaUrl: `http://127.0.0.1:${localPort}`,
