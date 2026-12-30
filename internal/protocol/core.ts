@@ -43,6 +43,7 @@ import type {
 } from "../contracts/customProvider";
 import type { ProviderModelUsage } from "../contracts/providerUsage";
 import type { WebReaderStatus } from "../contracts/webReader";
+import type { WebActivityMetrics } from "../contracts/activityMetrics";
 import type { WebSearchEngineId, WebSearchStatus } from "../webSearch/engines";
 import type { SessionChunk } from "../util/sessionChunks";
 import type { SharedConfigSchema } from "../config/sharedConfig";
@@ -471,6 +472,7 @@ export type ToCoreFromIdeOrWebviewProtocol = {
       errorReason?: ContinueErrorReason;
       mcpUiState?: McpUiState;
       mcpError?: McpErrorRecord;
+      webActivity?: WebActivityMetrics;
     },
   ];
   "tools/approve": [

@@ -7,6 +7,7 @@ import type {
   ContextItem,
   ContinueConfig,
   InternalToolCallOptions,
+  WebActivityMetrics,
 } from "./internal/index";
 import type { CodebaseIndexer } from "./indexing/CodebaseIndexer";
 
@@ -33,6 +34,10 @@ export interface ToolExtras {
   onPartialOutput?: (params: {
     toolCallId: string;
     contextItems: ContextItem[];
+  }) => void;
+  onWebActivity?: (params: {
+    toolCallId: string;
+    webActivity: WebActivityMetrics;
   }) => void;
   config: ContinueConfig;
   codeBaseIndexer?: CodebaseIndexer;

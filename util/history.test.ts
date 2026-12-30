@@ -3,7 +3,7 @@ import { v4 as uuidv4 } from "uuid";
 
 import { Session } from "..";
 import { NEW_SESSION_TITLE } from "../internal/util/constants";
-import historyManager from "./history";
+import historyManager, { sanitizeSessionMarkers } from "./history";
 import { getSessionFilePath } from "./paths";
 
 const sessionId = uuidv4();
@@ -395,5 +395,175 @@ describe("Session workspace ownership", () => {
     expect(historyManager.load("ws-owner-2").workspaceDirectory).toBe(
       "file:///home/user/continue",
     );
+  });
+});
+
+describe("Activity metrics history persistence", () => {
+  beforeAll(() => {
+    historyManager.clearAll();
+  });
+
+  afterAll(() => {
+    historyManager.clearAll();
+  });
+
+  test("final webActivity in tool history survives save and load", () => {
+    const webActivity = { state: "ok", bytesIn: 123, bytesOut: 45 };
+    historyManager.save({
+      history: [
+        {
+          message: { role: "user", content: "search" },
+          contextItems: [],
+        },
+        {
+          message: {
+            role: "assistant",
+            content: "",
+            toolCalls: [
+              {
+                id: "call-web",
+                type: "function",
+                function: { name: "search_web", arguments: "{}" },
+              },
+            ],
+          },
+          contextItems: [],
+          toolCallStates: [
+            {
+              toolCallId: "call-web",
+              toolCall: {
+                id: "call-web",
+                type: "function",
+                function: { name: "search_web", arguments: "{}" },
+              },
+              status: "done",
+              parsedArgs: {},
+              output: [],
+              webActivity,
+            },
+          ],
+        },
+      ] as Session["history"],
+      title: "web activity",
+      workspaceDirectory: "workspaceDir",
+      sessionId: "web-activity-1",
+    });
+    const loaded = historyManager.load("web-activity-1");
+    expect(loaded.history).toHaveLength(2);
+    expect(loaded.history[1].toolCallStates?.[0].webActivity).toEqual(
+      webActivity,
+    );
+  });
+
+  test("usage-only chunk does not persist as an empty assistant message", () => {
+    const usage = { promptTokens: 10, completionTokens: 5 };
+    const metrics = { durationMs: 100, inputTokens: 10, outputTokens: 5 };
+    historyManager.save({
+      history: [
+        { message: { role: "user", content: "hi" }, contextItems: [] },
+        {
+          message: { role: "assistant", content: "hello" },
+          contextItems: [],
+        },
+        {
+          message: { role: "assistant", content: "", usage, metrics },
+          contextItems: [],
+        },
+      ] as Session["history"],
+      title: "usage only",
+      workspaceDirectory: "workspaceDir",
+      sessionId: "usage-only-1",
+    });
+    const loaded = historyManager.load("usage-only-1");
+    expect(loaded.history).toHaveLength(2);
+    expect(loaded.history[1].message).toMatchObject({
+      role: "assistant",
+      content: "hello",
+      usage,
+      metrics,
+    });
+
+    historyManager.save({
+      history: [
+        { message: { role: "user", content: "hi" }, contextItems: [] },
+        {
+          message: { role: "assistant", content: "", usage, metrics },
+          contextItems: [],
+        },
+      ] as Session["history"],
+      title: "usage only alone",
+      workspaceDirectory: "workspaceDir",
+      sessionId: "usage-only-2",
+    });
+    expect(historyManager.load("usage-only-2").history).toHaveLength(1);
+
+    historyManager.save({
+      history: [
+        {
+          message: { role: "assistant", content: "earlier" },
+          contextItems: [],
+        },
+        { message: { role: "user", content: "again" }, contextItems: [] },
+        {
+          message: { role: "assistant", content: "", usage, metrics },
+          contextItems: [],
+        },
+      ] as Session["history"],
+      title: "usage only later turn",
+      workspaceDirectory: "workspaceDir",
+      sessionId: "usage-only-3",
+    });
+    const later = historyManager.load("usage-only-3");
+    expect(later.history).toHaveLength(2);
+    expect(later.history[0].message).not.toHaveProperty("usage");
+  });
+
+  test("merging metrics into history does not mutate the original session", () => {
+    const usage = { promptTokens: 10, completionTokens: 5 };
+    const metrics = { durationMs: 100, inputTokens: 10, outputTokens: 5 };
+    const promptLog = {
+      modelTitle: "m",
+      modelProvider: "p",
+      prompt: "hi",
+      completion: "hello",
+      usage,
+      metrics,
+    };
+    const original = {
+      history: [
+        {
+          message: { role: "assistant", content: "hello" },
+          contextItems: [],
+          promptLogs: [],
+        },
+        {
+          message: { role: "assistant", content: "", usage, metrics },
+          contextItems: [],
+          promptLogs: [promptLog],
+        },
+      ],
+      title: "immutable",
+      workspaceDirectory: "workspaceDir",
+      sessionId: "immutable-1",
+    } as unknown as Session;
+    const snapshot = JSON.parse(JSON.stringify(original));
+    const deepFreeze = (value: any): any => {
+      if (value && typeof value === "object") {
+        Object.values(value).forEach(deepFreeze);
+        Object.freeze(value);
+      }
+      return value;
+    };
+    deepFreeze(original);
+    const merged = sanitizeSessionMarkers(original);
+    expect(original).toEqual(snapshot);
+    expect(merged.history).toHaveLength(1);
+    const message = merged.history[0].message as any;
+    expect(message).toMatchObject({ content: "hello", usage, metrics });
+    expect(message.usage).not.toBe(usage);
+    expect(message.metrics).not.toBe(metrics);
+    expect(merged.history[0].promptLogs).toEqual([promptLog]);
+    expect(merged.history[0].promptLogs?.[0]).not.toBe(promptLog);
+    expect(merged.history[0]).not.toBe(original.history[0]);
   });
 });

@@ -39,6 +39,7 @@ import { isLemonadeInstalled } from "../util/lemonadeHelper.js";
 import { Logger } from "../util/Logger.js";
 import mergeJson from "../util/merge.js";
 import { renderChatMessage } from "../internal/util/messageContent";
+import { buildResponseMetrics } from "../internal/contracts/activityMetrics";
 import { isOllamaInstalled } from "../util/ollamaHelper.js";
 import {
   type APIError,
@@ -1169,6 +1170,7 @@ export abstract class BaseLLM implements ILLM {
   private processChatChunk(
     chunk: ChatMessage,
     interaction: ILLMInteractionLog | undefined,
+    startedAt?: number,
   ): {
     completion: string[];
     thinking: string[];
@@ -1192,6 +1194,12 @@ export abstract class BaseLLM implements ILLM {
 
     if (chunk.role === "assistant" && chunk.usage) {
       usage = chunk.usage;
+      if (startedAt !== undefined) {
+        chunk.metrics = buildResponseMetrics(
+          usage,
+          performance.now() - startedAt,
+        );
+      }
     }
 
     return {
@@ -1348,6 +1356,7 @@ export abstract class BaseLLM implements ILLM {
     messageOptions?: MessageOption,
     ide?: Pick<IDE, "requestContextGrowth">,
   ): AsyncGenerator<ChatMessage, PromptLog> {
+    const startedAt = performance.now();
     this.lastRequestId = undefined;
     const { messages, window, prompt, completionOptions, logEnabled } =
       await this.prepareChatRequest(
@@ -1441,7 +1450,7 @@ export abstract class BaseLLM implements ILLM {
           }
 
           for await (const chunk of iterable) {
-            const result = this.processChatChunk(chunk, interaction);
+            const result = this.processChatChunk(chunk, interaction, startedAt);
             completion.push(...result.completion);
             thinking.push(...result.thinking);
             if (result.usage !== null) {
@@ -1468,7 +1477,7 @@ export abstract class BaseLLM implements ILLM {
             completionOptions,
             window,
           )) {
-            const result = this.processChatChunk(chunk, interaction);
+            const result = this.processChatChunk(chunk, interaction, startedAt);
             completion.push(...result.completion);
             thinking.push(...result.thinking);
             if (result.usage !== null) {
@@ -1519,6 +1528,8 @@ export abstract class BaseLLM implements ILLM {
           modelProvider: this.underlyingProviderName,
           prompt,
           completion: completion.join(""),
+          ...(usage && { usage }),
+          metrics: buildResponseMetrics(usage, performance.now() - startedAt),
         };
       }
       Logger.error(e as Error, {
@@ -1569,6 +1580,7 @@ export abstract class BaseLLM implements ILLM {
       prompt,
       completion: completion.join(""),
       ...(usage && { usage }),
+      metrics: buildResponseMetrics(usage, performance.now() - startedAt),
     };
   }
 
