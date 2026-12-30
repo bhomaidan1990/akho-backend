@@ -206,6 +206,42 @@ describe("addCustomProviderModel (app-config.yaml write)", () => {
     }
   });
 
+  it("registers SSH Ollama models as provider ollama, replacing stale openai entry", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "continue-custom-"));
+    const prev = process.env.CONTINUE_GLOBAL_DIR;
+    process.env.CONTINUE_GLOBAL_DIR = dir;
+    try {
+      fs.writeFileSync(
+        path.join(dir, "app-config.yaml"),
+        "name: test\nmodels:\n  - name: think-model\n    provider: openai\n    model: think-model\n    apiBase: http://127.0.0.1:18336/v1\n    origin: ssh\n    originName: gpu-box\n    roles: [chat]\n",
+      );
+      vi.resetModules();
+      const mod = await import("./customProvider");
+      const result = mod.addCustomProviderModel({
+        name: "think-model",
+        apiBase: "http://127.0.0.1:18336",
+        model: "think-model",
+        provider: "ollama",
+        origin: "ssh",
+        originName: "gpu-box",
+      });
+      expect(result.added).toBe(true);
+      const yaml = fs.readFileSync(path.join(dir, "app-config.yaml"), "utf8");
+      expect(yaml).toContain("provider: ollama");
+      expect(yaml).not.toContain("provider: openai");
+      expect(yaml.match(/think-model/g)?.length).toBe(2);
+      const listed = mod.listCustomProviderModels();
+      expect(listed).toHaveLength(1);
+      expect(listed[0].provider).toBe("ollama");
+      expect(listed[0].origin).toBe("ssh");
+    } finally {
+      if (prev === undefined) delete process.env.CONTINUE_GLOBAL_DIR;
+      else process.env.CONTINUE_GLOBAL_DIR = prev;
+      vi.resetModules();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("denies a plaintext token: no .env fallback, no config write", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "continue-custom-"));
     const prev = process.env.CONTINUE_GLOBAL_DIR;
@@ -296,6 +332,7 @@ describe("list/update/remove custom providers (Phase 3 slice 3A)", () => {
           name: "Local Box",
           model: "llama-test",
           apiBase: "http://localhost:11434/v1",
+          provider: "openai",
           contextLength: 32768,
           hasKey: true,
         },
