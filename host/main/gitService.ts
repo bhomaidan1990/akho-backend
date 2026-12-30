@@ -22,6 +22,8 @@ export interface GitCommitInfo {
   subject: string;
   author: string;
   date: string;
+  parents: string[];
+  refs: string[];
 }
 
 export interface GitStashInfo {
@@ -338,8 +340,17 @@ export function parseLog(output: string): GitCommitInfo[] {
     .split("\n")
     .filter(Boolean)
     .map((line) => {
-      const [hash, shortHash, subject, author, date] = line.split("\x1f");
-      return { hash, shortHash, subject, author, date };
+      const [hash, shortHash, subject, author, date, parents, refs] =
+        line.split("\x1f");
+      return {
+        hash,
+        shortHash,
+        subject,
+        author,
+        date,
+        parents: parents ? parents.split(" ").filter(Boolean) : [],
+        refs: refs ? refs.split(", ").filter(Boolean) : [],
+      };
     });
 }
 
@@ -375,9 +386,11 @@ async function gitState(cwd: string): Promise<GitState> {
       runGit(cwd, ["branch", "--format=%(refname:short)"]),
       runGit(cwd, [
         "log",
-        "-20",
+        "--all",
+        "--topo-order",
+        "-50",
         "--date=short",
-        "--format=%H%x1f%h%x1f%s%x1f%an%x1f%ad",
+        "--format=%H%x1f%h%x1f%s%x1f%an%x1f%ad%x1f%P%x1f%D",
       ]),
       runGit(cwd, ["stash", "list"]),
       runGit(cwd, ["rev-parse", "--short", "HEAD"]),
