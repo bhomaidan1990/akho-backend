@@ -6,6 +6,7 @@ export type DelegationTaskKind =
   | "transformation"
   | "structured-extraction"
   | "lightweight-analysis"
+  | "classification"
   | "code-edit"
   | "code-review"
   | "testing"
@@ -25,6 +26,8 @@ export interface DelegationRequest {
   requiredJsonKeys?: string[];
   maxTokens?: number;
   temperature?: number;
+  backend?: string;
+  risk?: "low" | "normal" | "high";
 }
 
 export interface Eligibility {
@@ -38,6 +41,7 @@ const ELIGIBLE_KINDS = new Set<DelegationTaskKind>([
   "transformation",
   "structured-extraction",
   "lightweight-analysis",
+  "classification",
 ]);
 
 export function classifyDelegationEligibility(
@@ -54,6 +58,12 @@ export function classifyDelegationEligibility(
     return {
       eligible: false,
       reason: "Workspace, code edit and verification work stays native.",
+    };
+  }
+  if (request.risk && request.risk !== "low") {
+    return {
+      eligible: false,
+      reason: "Only low-risk bounded work is eligible for local delegation.",
     };
   }
   if (!ELIGIBLE_KINDS.has(request.kind)) {
@@ -109,6 +119,8 @@ export interface DelegatedResult {
   text: string;
   reason: string;
   provenance: "local-swarm-mcp";
+  externalTaskId?: string;
+  state?: AkhoWorkerState;
 }
 
 export function validateDelegatedResult(
@@ -206,33 +218,58 @@ function fieldFromToolResult(result: unknown, field: string): string {
 
 export class LocalDelegationAdapter {
   private readonly submitted = new Map<string, string>();
+  private readonly inflight = new Map<string, Promise<string>>();
+  private readonly cancelled = new Set<string>();
 
   constructor(
     private readonly callTool: McpToolCaller,
     private readonly hooks: DelegationHooks = {},
   ) {}
 
-  async submit(
-    workerId: string,
-    request: DelegationRequest,
-  ): Promise<string> {
+  externalTaskId(workerId: string): string | undefined {
+    return this.submitted.get(workerId);
+  }
+
+  registerExternal(workerId: string, externalTaskId: string): void {
+    if (externalTaskId) this.submitted.set(workerId, externalTaskId);
+  }
+
+  submit(workerId: string, request: DelegationRequest): Promise<string> {
     const existing = this.submitted.get(workerId);
-    if (existing) return existing;
+    if (existing) return Promise.resolve(existing);
+    const pending = this.inflight.get(workerId);
+    if (pending) return pending;
+    if (this.cancelled.has(workerId)) {
+      return Promise.reject(new Error("Delegated worker was cancelled."));
+    }
     const eligibility = classifyDelegationEligibility(request);
     if (!eligibility.eligible) {
-      throw new Error(eligibility.reason);
+      return Promise.reject(new Error(eligibility.reason));
     }
-    this.hooks.onState?.(workerId, "pending", eligibility.reason);
+    const promise = this.submitOnce(workerId, request, eligibility.reason);
+    this.inflight.set(workerId, promise);
+    return promise.finally(() => {
+      if (this.inflight.get(workerId) === promise) {
+        this.inflight.delete(workerId);
+      }
+    });
+  }
+
+  private async submitOnce(
+    workerId: string,
+    request: DelegationRequest,
+    eligibilityReason: string,
+  ): Promise<string> {
+    this.hooks.onState?.(workerId, "pending", eligibilityReason);
     const result = await this.callTool("spawn_task", {
       prompt: request.prompt,
-      backend: "llamarack-local",
+      ...(request.backend ? { backend: request.backend } : {}),
       max_tokens: request.maxTokens ?? 1024,
       temperature: request.temperature ?? 0.2,
     });
     const externalTaskId =
       fieldFromToolResult(result, "task_id") ||
-      fieldFromToolResult(result, "id") ||
-      textFromToolResult(result).trim();
+      fieldFromToolResult(result, "id");
     if (!externalTaskId) {
       this.hooks.onState?.(
         workerId,
@@ -242,22 +279,54 @@ export class LocalDelegationAdapter {
       throw new Error("Delegated submission returned no external task id.");
     }
     this.submitted.set(workerId, externalTaskId);
-    this.hooks.onExternalId?.(workerId, externalTaskId);
+    try {
+      this.hooks.onExternalId?.(workerId, externalTaskId);
+    } catch (error) {
+      await this.cancelExternal(externalTaskId);
+      this.hooks.onState?.(
+        workerId,
+        "interrupted",
+        "External task id could not be persisted, task cancelled.",
+      );
+      throw error;
+    }
+    if (this.cancelled.has(workerId)) {
+      await this.cancelExternal(externalTaskId);
+      throw new Error("Delegated worker was cancelled during submission.");
+    }
     this.hooks.onState?.(workerId, "running", "Delegated task submitted.");
     return externalTaskId;
   }
 
+  private async cancelExternal(externalTaskId: string): Promise<boolean> {
+    try {
+      await this.callTool("cancel_task", { task_id: externalTaskId });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   async status(workerId: string): Promise<AkhoWorkerState> {
+    if (this.cancelled.has(workerId)) return "cancelled";
     const externalTaskId = this.submitted.get(workerId);
     if (!externalTaskId) return "interrupted";
     try {
       const result = await this.callTool("task_status", {
         task_id: externalTaskId,
       });
-      const state = mapExternalTaskState(
+      const rawState =
         fieldFromToolResult(result, "state") ||
-          fieldFromToolResult(result, "status"),
-      );
+        fieldFromToolResult(result, "status");
+      if (!rawState) {
+        this.hooks.onState?.(
+          workerId,
+          "interrupted",
+          "External task state missing, failing closed.",
+        );
+        return "interrupted";
+      }
+      const state = mapExternalTaskState(rawState);
       this.hooks.onState?.(workerId, state, "External task status read.");
       return state;
     } catch (error) {
@@ -276,77 +345,170 @@ export class LocalDelegationAdapter {
     timeoutMs = 120_000,
   ): Promise<DelegatedResult> {
     const externalTaskId = this.submitted.get(workerId);
+    if (this.cancelled.has(workerId)) {
+      return {
+        ok: false,
+        text: "",
+        reason: "Delegated worker was cancelled.",
+        provenance: "local-swarm-mcp",
+        externalTaskId,
+        state: "cancelled",
+      };
+    }
     if (!externalTaskId) {
       return {
         ok: false,
         text: "",
         reason: "No external task id recorded for this worker.",
         provenance: "local-swarm-mcp",
+        state: "interrupted",
       };
     }
     let result: unknown;
     try {
       result = await this.callTool("wait_task", {
         task_id: externalTaskId,
-        timeout_ms: timeoutMs,
+        timeout_seconds: Math.max(1, Math.ceil(timeoutMs / 1000)),
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       const state = /not found|unknown task|missing/i.test(message)
         ? "interrupted"
-        : /timeout/i.test(message)
+        : /timeout|timed out/i.test(message)
           ? "timed-out"
           : "failed";
+      if (state === "timed-out") await this.cancelExternal(externalTaskId);
       this.hooks.onState?.(workerId, state, message);
       return {
         ok: false,
         text: "",
         reason: message,
         provenance: "local-swarm-mcp",
+        externalTaskId,
+        state,
       };
     }
-    const state = mapExternalTaskState(
-      fieldFromToolResult(result, "state") ||
-        fieldFromToolResult(result, "status") ||
-        "completed",
-    );
-    if (state !== "completed") {
-      this.hooks.onState?.(workerId, state, "Delegated task did not complete.");
+    if (this.cancelled.has(workerId)) {
       return {
         ok: false,
         text: "",
-        reason: `Delegated task ended as ${state}.`,
+        reason: "Delegated worker was cancelled.",
         provenance: "local-swarm-mcp",
+        externalTaskId,
+        state: "cancelled",
+      };
+    }
+    const rawState =
+      fieldFromToolResult(result, "state") ||
+      fieldFromToolResult(result, "status");
+    if (!rawState) {
+      await this.cancelExternal(externalTaskId);
+      this.hooks.onState?.(
+        workerId,
+        "interrupted",
+        "External task state missing, failing closed.",
+      );
+      return {
+        ok: false,
+        text: "",
+        reason: "External task state missing, failing closed.",
+        provenance: "local-swarm-mcp",
+        externalTaskId,
+        state: "interrupted",
+      };
+    }
+    const state = mapExternalTaskState(rawState);
+    if (state !== "completed") {
+      const effectiveState =
+        state === "pending" || state === "running" ? "timed-out" : state;
+      if (effectiveState === "timed-out") {
+        await this.cancelExternal(externalTaskId);
+      }
+      this.hooks.onState?.(
+        workerId,
+        effectiveState,
+        "Delegated task did not complete.",
+      );
+      return {
+        ok: false,
+        text: "",
+        reason: `Delegated task ended as ${effectiveState}.`,
+        provenance: "local-swarm-mcp",
+        externalTaskId,
+        state: effectiveState,
       };
     }
     const validated = validateDelegatedResult(
       fieldFromToolResult(result, "result") || textFromToolResult(result),
       request,
     );
-    this.hooks.onState?.(
-      workerId,
-      validated.ok ? "completed" : "failed",
-      validated.reason,
-    );
-    return validated;
+    const accepted = {
+      ...validated,
+      externalTaskId,
+      state: validated.ok ? ("completed" as const) : ("failed" as const),
+    };
+    this.hooks.onState?.(workerId, accepted.state, validated.reason);
+    return accepted;
+  }
+
+  async execute(
+    workerId: string,
+    request: DelegationRequest,
+    options: { timeoutMs?: number; signal?: AbortSignal } = {},
+  ): Promise<DelegatedResult> {
+    const onAbort = () => {
+      void this.cancel(workerId);
+    };
+    if (options.signal?.aborted) {
+      await this.cancel(workerId);
+      return {
+        ok: false,
+        text: "",
+        reason: "Delegated worker was cancelled.",
+        provenance: "local-swarm-mcp",
+        state: "cancelled",
+      };
+    }
+    options.signal?.addEventListener("abort", onAbort, { once: true });
+    try {
+      await this.submit(workerId, request);
+      return await this.wait(workerId, request, options.timeoutMs);
+    } catch (error) {
+      const cancelled = this.cancelled.has(workerId);
+      return {
+        ok: false,
+        text: "",
+        reason: error instanceof Error ? error.message : String(error),
+        provenance: "local-swarm-mcp",
+        externalTaskId: this.submitted.get(workerId),
+        state: cancelled ? "cancelled" : "failed",
+      };
+    } finally {
+      options.signal?.removeEventListener("abort", onAbort);
+    }
   }
 
   async cancel(workerId: string): Promise<boolean> {
+    this.cancelled.add(workerId);
     this.hooks.onState?.(workerId, "cancelled", "Akho cancelled the worker.");
-    const externalTaskId = this.submitted.get(workerId);
+    let externalTaskId = this.submitted.get(workerId);
+    if (!externalTaskId && this.inflight.has(workerId)) {
+      try {
+        externalTaskId = await this.inflight.get(workerId);
+      } catch {
+        externalTaskId = this.submitted.get(workerId);
+      }
+    }
     if (!externalTaskId) return false;
-    try {
-      await this.callTool("cancel_task", { task_id: externalTaskId });
-      return true;
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
+    const cancelled = await this.cancelExternal(externalTaskId);
+    if (!cancelled) {
       this.hooks.onState?.(
         workerId,
         "cancelled",
-        `External cancellation failed: ${message}`,
+        "External cancellation failed, Akho state remains cancelled.",
       );
-      return false;
     }
+    return cancelled;
   }
 }
 

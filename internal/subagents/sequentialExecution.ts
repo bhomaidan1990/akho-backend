@@ -130,6 +130,19 @@ export function checkTypedWorkerResult(
   if (!result.summary.trim()) {
     errors.push(`subtask ${subtask.id}: completed result has empty summary`);
   }
+  if (result.provenance?.source === "local-swarm-mcp") {
+    if (result.blockers.length > 0) {
+      errors.push(
+        `subtask ${subtask.id}: completed delegated result also reports blockers`,
+      );
+    }
+    if (result.filesRead.length > 0) {
+      errors.push(
+        `subtask ${subtask.id}: delegated result must not claim workspace files`,
+      );
+    }
+    return { ok: errors.length === 0, errors };
+  }
   if (result.findings.length === 0) {
     errors.push(
       `subtask ${subtask.id}: completed result has no findings, success is unsupported`,
