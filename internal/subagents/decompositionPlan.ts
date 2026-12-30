@@ -78,7 +78,6 @@ export const decompositionSubtaskSchema = z
       .default([]),
     requiredReadCapabilities: z
       .array(z.enum(READ_CAPABILITIES))
-      .min(1)
       .max(READ_CAPABILITIES.length),
     requiresVision: z.boolean().default(false),
     // Explicit task kind (issue #25). Default read: a planner that
@@ -95,6 +94,29 @@ export const decompositionSubtaskSchema = z
     // checked in validateDecompositionPlan.
     status: z.literal("pending").default("pending"),
     mode: z.enum(["read-only", "write"]).default("read-only"),
+    localDelegation: z
+      .object({
+        kind: z.enum([
+          "summarization",
+          "formatting",
+          "transformation",
+          "structured-extraction",
+          "lightweight-analysis",
+          "classification",
+          "code-edit",
+          "code-review",
+          "testing",
+          "verification",
+          "workspace",
+          "architecture",
+          "security",
+          "other",
+        ]),
+        expectedFormat: z.enum(["text", "json"]).optional(),
+        requiredJsonKeys: z.array(z.string().min(1).max(80)).max(20).optional(),
+      })
+      .strict()
+      .optional(),
   })
   .strict();
 export type DecompositionSubtask = z.infer<typeof decompositionSubtaskSchema>;
@@ -195,6 +217,44 @@ export function validateDecompositionPlan(
   for (const task of plan.subtasks) {
     if (ids.has(task.id)) errors.push(`duplicate subtask id: ${task.id}`);
     ids.add(task.id);
+    if (!task.localDelegation && task.requiredReadCapabilities.length === 0) {
+      errors.push(
+        `subtask ${task.id} needs at least one read capability unless it declares localDelegation`,
+      );
+    }
+    if (task.localDelegation) {
+      const eligibleKinds = new Set([
+        "summarization",
+        "formatting",
+        "transformation",
+        "structured-extraction",
+        "lightweight-analysis",
+        "classification",
+      ]);
+      if (
+        task.requiredReadCapabilities.length === 0 &&
+        (!eligibleKinds.has(task.localDelegation.kind) ||
+          task.risk !== "low" ||
+          task.kind !== "read" ||
+          task.mode !== "read-only" ||
+          (task.files?.length ?? 0) > 0 ||
+          task.writeCapabilities.length > 0)
+      ) {
+        errors.push(
+          `subtask ${task.id} localDelegation without read capabilities must be explicitly low-risk bounded read-only work`,
+        );
+      }
+      const requiredKeys = task.localDelegation.requiredJsonKeys ?? [];
+      if (
+        new Set(requiredKeys).size !== requiredKeys.length ||
+        (requiredKeys.length > 0 &&
+          task.localDelegation.expectedFormat !== "json")
+      ) {
+        errors.push(
+          `subtask ${task.id} localDelegation requiredJsonKeys must be unique JSON keys`,
+        );
+      }
+    }
     const caps = new Set(task.requiredReadCapabilities);
     if (caps.size !== task.requiredReadCapabilities.length) {
       errors.push(`duplicate read capability in subtask ${task.id}`);

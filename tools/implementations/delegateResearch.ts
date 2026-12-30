@@ -45,6 +45,17 @@ import {
   PhaseASubtaskModelAssignment,
 } from "../../subagents/sequentialExecutor";
 import { WorkerJournal } from "../../subagents/journal";
+import {
+  createLocalDelegationSubtaskRunner,
+  isLocalDelegationEligible,
+} from "../../subagents/localDelegationRunner";
+import { MCPManagerSingleton } from "../../context/mcp/MCPManagerSingleton";
+import { readDisabledMcpServers } from "../../context/mcp/mcpDisabledStore";
+import { getMcpTrustState } from "../../context/mcp/workspaceTrust";
+import {
+  LOCAL_SWARM_ALLOWED_TOOLS,
+  mcpPresetToolPolicy,
+} from "../../internal/context/mcp/mcpPresets";
 import { allocateWorkerBudgets } from "../../subagents/autoDelegation";
 import {
   ReservationManager,
@@ -264,6 +275,60 @@ export const delegateResearchImpl: ToolImpl = async (args, extras) => {
  * chat is never blocked. Inline rows show plan, worker, and
  * waiting or blocked dependency state through partial snapshots.
  */
+export function localSwarmToolCaller(workspaceDirs: string[] = []) {
+  const findConnection = () => {
+    const disabled = new Set(readDisabledMcpServers());
+    for (const connection of MCPManagerSingleton.getInstance()
+      .getAdapters()
+      .values()) {
+      const policy = mcpPresetToolPolicy(connection.options ?? {});
+      const tools = new Set(connection.tools.map((tool) => tool.name));
+      if (
+        policy?.id !== "local-swarm-mcp" ||
+        connection.status !== "connected" ||
+        disabled.has(connection.options.id) ||
+        getMcpTrustState(connection.options, workspaceDirs) === "untrusted" ||
+        !tools.has("spawn_task") ||
+        !tools.has("wait_task") ||
+        !tools.has("cancel_task") ||
+        tools.has("spawn_agent_task") ||
+        tools.has("list_available_agent_tools")
+      ) {
+        continue;
+      }
+      return { connection, tools };
+    }
+    return undefined;
+  };
+  if (!findConnection()) return undefined;
+  return async (tool: string, args: Record<string, unknown>) => {
+    const current = findConnection();
+    if (!current) {
+      throw new Error(
+        "Local delegation MCP server is no longer trusted, enabled and connected with the required allowlisted tools.",
+      );
+    }
+    if (
+      !(LOCAL_SWARM_ALLOWED_TOOLS as readonly string[]).includes(tool) ||
+      !current.tools.has(tool)
+    ) {
+      throw new Error(`Local delegation tool ${tool} is not allowlisted.`);
+    }
+    const result = await current.connection.callTool(tool, args);
+    if (result.isError) {
+      const text = Array.isArray(result.content)
+        ? result.content
+            .map((part: any) =>
+              part?.type === "text" ? String(part.text ?? "") : "",
+            )
+            .join("\n")
+        : "";
+      throw new Error(text || `Local delegation tool ${tool} failed.`);
+    }
+    return result.structuredContent ?? result;
+  };
+}
+
 interface DelegatePlanOptions {
   planVersion?: number;
   parentPlanVersion?: number;
@@ -582,7 +647,9 @@ async function delegatePlanImpl(
         elapsedMs: live?.elapsedMs ?? record?.usage.wallMs ?? 0,
         tokensUsed: live?.tokensUsed ?? record?.usage.tokens ?? 0,
         contextTokens: live?.contextTokens ?? record?.usage.contextTokens ?? 0,
-        toolsAllowed: [...task.requiredReadCapabilities, "submit_result"],
+        toolsAllowed: isLocalDelegationEligible(task, task.context ?? "")
+          ? []
+          : [...task.requiredReadCapabilities, "submit_result"],
         toolsCalled: live?.toolsCalled ?? [],
         validationFailures: live?.validationFailures ?? 0,
         waitingReason: record?.waitingReason,
@@ -681,7 +748,10 @@ async function delegatePlanImpl(
   };
   emit();
 
-  const runner = createPhaseASubtaskRunner({
+  const localWorkspaceDirs = await extras.ide.getWorkspaceDirs().catch(() => []);
+  const resolveLocalSwarmCallTool = () =>
+    localSwarmToolCaller(localWorkspaceDirs);
+  const nativeRunner = createPhaseASubtaskRunner({
     llm: extras.llm,
     modelForSubtask: (task) => taskAssignments.get(task.id),
     executeTool: createWorkerToolExecutor(extras),
@@ -716,6 +786,12 @@ async function delegatePlanImpl(
     },
   });
 
+  const runner = createLocalDelegationSubtaskRunner({
+    nativeRunner,
+    resolveCallTool: resolveLocalSwarmCallTool,
+    journal,
+    runId,
+  });
   const result = await executeSequentialPlan({
     enabled: true,
     planInput: validation.plan,
@@ -727,6 +803,12 @@ async function delegatePlanImpl(
         extras.config.experimental?.workerCapacity?.globalConcurrencyLimit,
       globalManager: globalAdmissionManager,
       prepareRequirementsFor: async (task, records) => {
+        if (
+          resolveLocalSwarmCallTool() &&
+          isLocalDelegationEligible(task, task.context ?? "")
+        ) {
+          return [{ poolKey: "local-delegation:local-swarm-mcp", capacity: 1 }];
+        }
         const assignment = await resolveTaskAssignment(task, records);
         if (!assignment.capacitySnapshot) {
           throw new Error(

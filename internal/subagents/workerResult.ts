@@ -145,6 +145,14 @@ export const workerResultSchema = z.object({
     .array(cappedString(RESULT_CAPS.blockerChars))
     .max(RESULT_CAPS.maxBlockers),
   truncated: z.boolean().optional(),
+  provenance: z
+    .object({
+      source: z.literal("local-swarm-mcp"),
+      externalTaskId: z.string().min(1).max(200).optional(),
+      kind: z.string().min(1).max(80),
+    })
+    .strict()
+    .optional(),
 });
 export type WorkerResult = z.infer<typeof workerResultSchema>;
 
@@ -152,6 +160,7 @@ export function emptyWorkerResult(
   status: WorkerResultStatus,
   summary: string,
   blockers: string[] = [],
+  provenance?: WorkerResult["provenance"],
 ): WorkerResult {
   return {
     schemaVersion: WORKER_RESULT_SCHEMA_VERSION,
@@ -162,6 +171,7 @@ export function emptyWorkerResult(
     blockers: blockers
       .slice(0, RESULT_CAPS.maxBlockers)
       .map((blocker) => blocker.slice(0, RESULT_CAPS.blockerChars)),
+    ...(provenance ? { provenance } : {}),
   };
 }
 
@@ -221,6 +231,7 @@ export function capWorkerResult(input: WorkerResult): WorkerResult {
     blockers: input.blockers
       .slice(0, RESULT_CAPS.maxBlockers)
       .map((blocker) => cap(blocker, RESULT_CAPS.blockerChars)),
+    ...(input.provenance ? { provenance: input.provenance } : {}),
   };
 
   while (

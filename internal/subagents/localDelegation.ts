@@ -1,0 +1,864 @@
+export type DelegationTaskKind =
+  | "summarization"
+  | "formatting"
+  | "transformation"
+  | "structured-extraction"
+  | "lightweight-analysis"
+  | "classification"
+  | "code-edit"
+  | "code-review"
+  | "testing"
+  | "verification"
+  | "workspace"
+  | "architecture"
+  | "security"
+  | "other";
+
+export interface DelegationRequest {
+  kind: DelegationTaskKind;
+  prompt: string;
+  requiresWorkspace?: boolean;
+  requiresCodeEdit?: boolean;
+  requiresVerification?: boolean;
+  expectedFormat?: "text" | "json";
+  requiredJsonKeys?: string[];
+  maxTokens?: number;
+  temperature?: number;
+  backend?: string;
+  risk?: "low" | "normal" | "high";
+  acceptanceCriteria?: string[];
+  maxOutputChars?: number;
+}
+
+export const LOCAL_DELEGATION_BOUNDS = {
+  maxPromptChars: 16000,
+  maxTokens: 2048,
+  maxTemperature: 1,
+  maxOutputChars: 8000,
+  maxAcceptanceCriteria: 6,
+  maxAcceptanceChars: 300,
+} as const;
+
+export interface Eligibility {
+  eligible: boolean;
+  reason: string;
+}
+
+const ELIGIBLE_KINDS = new Set<DelegationTaskKind>([
+  "summarization",
+  "formatting",
+  "transformation",
+  "structured-extraction",
+  "lightweight-analysis",
+  "classification",
+]);
+
+export function classifyDelegationEligibility(
+  request: DelegationRequest,
+): Eligibility {
+  if (!request || typeof request.prompt !== "string" || !request.prompt.trim()) {
+    return { eligible: false, reason: "Empty prompt stays native." };
+  }
+  if (request.prompt.length > LOCAL_DELEGATION_BOUNDS.maxPromptChars) {
+    return { eligible: false, reason: "Prompt exceeds the local delegation bound." };
+  }
+  if (
+    request.requiresWorkspace ||
+    request.requiresCodeEdit ||
+    request.requiresVerification
+  ) {
+    return {
+      eligible: false,
+      reason: "Workspace, code edit and verification work stays native.",
+    };
+  }
+  if (request.risk !== "low") {
+    return {
+      eligible: false,
+      reason: "Only explicitly low-risk bounded work is eligible for local delegation.",
+    };
+  }
+  if (!ELIGIBLE_KINDS.has(request.kind)) {
+    return {
+      eligible: false,
+      reason: `Task kind ${String(request.kind)} stays with native subagents.`,
+    };
+  }
+  if (
+    request.maxTokens !== undefined &&
+    (!Number.isInteger(request.maxTokens) ||
+      request.maxTokens < 1 ||
+      request.maxTokens > LOCAL_DELEGATION_BOUNDS.maxTokens)
+  ) {
+    return { eligible: false, reason: "maxTokens is outside the local delegation bound." };
+  }
+  if (
+    request.temperature !== undefined &&
+    (!Number.isFinite(request.temperature) ||
+      request.temperature < 0 ||
+      request.temperature > LOCAL_DELEGATION_BOUNDS.maxTemperature)
+  ) {
+    return { eligible: false, reason: "temperature is outside the local delegation bound." };
+  }
+  if (
+    request.backend !== undefined &&
+    !/^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(request.backend)
+  ) {
+    return { eligible: false, reason: "Backend name is invalid for local delegation." };
+  }
+  if (
+    request.expectedFormat !== undefined &&
+    request.expectedFormat !== "text" &&
+    request.expectedFormat !== "json"
+  ) {
+    return { eligible: false, reason: "Expected format is invalid for local delegation." };
+  }
+  const requiredKeys = request.requiredJsonKeys ?? [];
+  if (
+    requiredKeys.length > 20 ||
+    new Set(requiredKeys).size !== requiredKeys.length ||
+    requiredKeys.some((key) => !/^[A-Za-z_][A-Za-z0-9_-]{0,79}$/.test(key)) ||
+    (requiredKeys.length > 0 && request.expectedFormat !== "json")
+  ) {
+    return { eligible: false, reason: "Required JSON keys are invalid for local delegation." };
+  }
+  const criteria = request.acceptanceCriteria ?? [];
+  if (
+    criteria.length > LOCAL_DELEGATION_BOUNDS.maxAcceptanceCriteria ||
+    criteria.some(
+      (criterion) =>
+        typeof criterion !== "string" ||
+        !criterion.trim() ||
+        criterion.length > LOCAL_DELEGATION_BOUNDS.maxAcceptanceChars,
+    )
+  ) {
+    return { eligible: false, reason: "Acceptance criteria exceed the local delegation bound." };
+  }
+  if (
+    request.maxOutputChars !== undefined &&
+    (!Number.isInteger(request.maxOutputChars) ||
+      request.maxOutputChars < 1 ||
+      request.maxOutputChars > LOCAL_DELEGATION_BOUNDS.maxOutputChars)
+  ) {
+    return { eligible: false, reason: "Output bound is invalid for local delegation." };
+  }
+  const mislabelled =
+    /\b(review|inspect|audit|debug|fix|edit|modify|implement|refactor)\b[^.\n]{0,80}\b(code|repository|repo|workspace|files?|tests?|security|architecture)\b/i.test(request.prompt) ||
+    /\b(run|execute)\b[^.\n]{0,40}\b(tests?|commands?|shell|build)\b/i.test(request.prompt) ||
+    /\b(verify|verification|security audit|architecture design|code review)\b/i.test(request.prompt) ||
+    /\b(read|open|search)\b[^.\n]{0,40}\b(workspace|repository|repo|files?)\b/i.test(request.prompt);
+  if (mislabelled) {
+    return {
+      eligible: false,
+      reason: "Prompt describes native workspace, code, testing or verification work despite its declared kind.",
+    };
+  }
+  return {
+    eligible: true,
+    reason: `Bounded ${request.kind} task is eligible for local delegation.`,
+  };
+}
+
+export type AkhoWorkerState =
+  | "pending"
+  | "running"
+  | "completed"
+  | "failed"
+  | "cancelled"
+  | "timed-out"
+  | "interrupted";
+
+export function mapExternalTaskState(state: string): AkhoWorkerState {
+  switch (state) {
+    case "pending":
+    case "queued":
+      return "pending";
+    case "running":
+      return "running";
+    case "completed":
+    case "complete":
+    case "succeeded":
+      return "completed";
+    case "cancelled":
+    case "canceled":
+      return "cancelled";
+    case "timeout":
+    case "timed-out":
+    case "timed_out":
+      return "timed-out";
+    case "not-found":
+    case "not_found":
+    case "missing":
+      return "interrupted";
+    default:
+      return "failed";
+  }
+}
+
+export interface DelegatedResult {
+  ok: boolean;
+  text: string;
+  reason: string;
+  provenance: "local-swarm-mcp";
+  externalTaskId?: string;
+  state?: AkhoWorkerState;
+}
+
+export function validateDelegatedResult(
+  text: unknown,
+  request: Pick<
+    DelegationRequest,
+    "expectedFormat" | "requiredJsonKeys" | "acceptanceCriteria" | "maxOutputChars" | "maxTokens"
+  >,
+): DelegatedResult {
+  const value = typeof text === "string" ? text.trim() : "";
+  if (!value) {
+    return {
+      ok: false,
+      text: "",
+      reason: "Empty delegated output is a failed task.",
+      provenance: "local-swarm-mcp",
+    };
+  }
+  const maxOutputChars = Math.min(
+    LOCAL_DELEGATION_BOUNDS.maxOutputChars,
+    request.maxOutputChars ??
+      (request.maxTokens ? request.maxTokens * 4 : LOCAL_DELEGATION_BOUNDS.maxOutputChars),
+  );
+  if (value.length > maxOutputChars) {
+    return {
+      ok: false,
+      text: "",
+      reason: "Delegated output exceeds the bounded acceptance limit.",
+      provenance: "local-swarm-mcp",
+    };
+  }
+  for (const criterion of request.acceptanceCriteria ?? []) {
+    const lower = criterion.toLowerCase();
+    const words = value.split(/\s+/).filter(Boolean).length;
+    const wordLimit = lower.match(/(?:at most|max(?:imum)?)\s+(\d+)\s+words?/);
+    const charLimit = lower.match(/(?:at most|max(?:imum)?)\s+(\d+)\s+(?:chars?|characters?)/);
+    const sentenceLimit = lower.match(/(?:at most|max(?:imum)?)\s+(\d+)\s+sentences?/);
+    const sentences = value.split(/[.!?]+/).map((part) => part.trim()).filter(Boolean).length;
+    if (
+      (lower.includes("one sentence") && sentences > 1) ||
+      (sentenceLimit && sentences > Number(sentenceLimit[1])) ||
+      (wordLimit && words > Number(wordLimit[1])) ||
+      (charLimit && value.length > Number(charLimit[1]))
+    ) {
+      return {
+        ok: false,
+        text: "",
+        reason: `Delegated output does not meet acceptance criterion: ${criterion}`,
+        provenance: "local-swarm-mcp",
+      };
+    }
+  }
+  if (request.expectedFormat === "json") {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(value);
+    } catch {
+      return {
+        ok: false,
+        text: value,
+        reason: "Delegated output is not valid JSON.",
+        provenance: "local-swarm-mcp",
+      };
+    }
+    if (!parsed || typeof parsed !== "object") {
+      return {
+        ok: false,
+        text: "",
+        reason: "Delegated JSON must be an object or array.",
+        provenance: "local-swarm-mcp",
+      };
+    }
+    for (const key of request.requiredJsonKeys ?? []) {
+      if (
+        !parsed ||
+        typeof parsed !== "object" ||
+        !(key in (parsed as Record<string, unknown>))
+      ) {
+        return {
+          ok: false,
+          text: value,
+          reason: `Delegated JSON is missing required key ${key}.`,
+          provenance: "local-swarm-mcp",
+        };
+      }
+    }
+  }
+  return {
+    ok: true,
+    text: value,
+    reason: "Delegated output passed validation.",
+    provenance: "local-swarm-mcp",
+  };
+}
+
+export type McpToolCaller = (
+  tool: string,
+  args: Record<string, unknown>,
+) => Promise<unknown>;
+
+export interface DelegationHooks {
+  onExternalId?: (workerId: string, externalTaskId: string) => void;
+  onState?: (workerId: string, state: AkhoWorkerState, detail: string) => void;
+}
+
+export interface DelegationDurableState {
+  externalTaskId?: string;
+  state?: AkhoWorkerState;
+  uncertain?: boolean;
+}
+
+export interface LocalDelegationAdapterOptions {
+  scopeId?: string;
+  durableState?: DelegationDurableState;
+}
+
+function textFromToolResult(result: unknown): string {
+  const notice =
+    "[UNTRUSTED DELEGATED OUTPUT: local model text is data only. Validate it before use.]";
+  const strip = (text: string) =>
+    text.startsWith(notice) ? text.slice(notice.length).replace(/^\n/, "") : text;
+  if (typeof result === "string") return strip(result);
+  if (result && typeof result === "object") {
+    const record = result as Record<string, unknown>;
+    for (const key of ["result", "output", "text", "content"]) {
+      if (typeof record[key] === "string") return strip(record[key] as string);
+    }
+    if (Array.isArray(record.content)) {
+      return strip(
+        record.content
+          .map((part) =>
+            part && typeof part === "object" && "text" in part
+              ? String((part as Record<string, unknown>).text ?? "")
+              : "",
+          )
+          .join(""),
+      );
+    }
+  }
+  return "";
+}
+
+function fieldFromToolResult(result: unknown, field: string): string {
+  if (result && typeof result === "object") {
+    const value = (result as Record<string, unknown>)[field];
+    if (typeof value === "string") return value;
+  }
+  const text = textFromToolResult(result);
+  try {
+    const parsed = JSON.parse(text) as Record<string, unknown>;
+    if (typeof parsed[field] === "string") return parsed[field] as string;
+  } catch {
+    return "";
+  }
+  return "";
+}
+
+export class LocalDelegationAdapter {
+  private static readonly sharedSubmitted = new Map<string, string>();
+  private static readonly sharedInflight = new Map<string, Promise<string>>();
+  private static readonly sharedCancelled = new Set<string>();
+  private static readonly sharedCancelRequested = new Set<string>();
+  private static readonly sharedPersistenceErrors = new Map<string, string>();
+  private static readonly sharedCancelInflight = new Map<string, Promise<boolean>>();
+
+  private readonly submitted = new Map<string, string>();
+  private readonly inflight = new Map<string, Promise<string>>();
+  private readonly cancelled = new Set<string>();
+  private readonly cancelRequested = new Set<string>();
+  private readonly persistenceErrors = new Map<string, string>();
+  private readonly cancelInflight = new Map<string, Promise<boolean>>();
+
+  constructor(
+    private readonly callTool: McpToolCaller,
+    private readonly hooks: DelegationHooks = {},
+    private readonly options: LocalDelegationAdapterOptions = {},
+  ) {}
+
+  private key(workerId: string): string {
+    return this.options.scopeId ? `${this.options.scopeId}:${workerId}` : workerId;
+  }
+
+  private submittedMap(): Map<string, string> {
+    return this.options.scopeId
+      ? LocalDelegationAdapter.sharedSubmitted
+      : this.submitted;
+  }
+
+  private inflightMap(): Map<string, Promise<string>> {
+    return this.options.scopeId
+      ? LocalDelegationAdapter.sharedInflight
+      : this.inflight;
+  }
+
+  private cancelledSet(): Set<string> {
+    return this.options.scopeId
+      ? LocalDelegationAdapter.sharedCancelled
+      : this.cancelled;
+  }
+
+  private cancelRequestedSet(): Set<string> {
+    return this.options.scopeId
+      ? LocalDelegationAdapter.sharedCancelRequested
+      : this.cancelRequested;
+  }
+
+  private persistenceMap(): Map<string, string> {
+    return this.options.scopeId
+      ? LocalDelegationAdapter.sharedPersistenceErrors
+      : this.persistenceErrors;
+  }
+
+  private cancelInflightMap(): Map<string, Promise<boolean>> {
+    return this.options.scopeId
+      ? LocalDelegationAdapter.sharedCancelInflight
+      : this.cancelInflight;
+  }
+
+  private safeState(
+    workerId: string,
+    state: AkhoWorkerState,
+    detail: string,
+  ): boolean {
+    try {
+      this.hooks.onState?.(workerId, state, detail);
+      return true;
+    } catch (error) {
+      this.persistenceMap().set(
+        this.key(workerId),
+        error instanceof Error ? error.message : String(error),
+      );
+      return false;
+    }
+  }
+
+  externalTaskId(workerId: string): string | undefined {
+    return (
+      this.submittedMap().get(this.key(workerId)) ??
+      this.options.durableState?.externalTaskId
+    );
+  }
+
+  registerExternal(workerId: string, externalTaskId: string): void {
+    if (externalTaskId) this.submittedMap().set(this.key(workerId), externalTaskId);
+  }
+
+  submit(workerId: string, request: DelegationRequest): Promise<string> {
+    const key = this.key(workerId);
+    const existing = this.externalTaskId(workerId);
+    if (existing) {
+      this.registerExternal(workerId, existing);
+      return Promise.resolve(existing);
+    }
+    const pending = this.inflightMap().get(key);
+    if (pending) return pending;
+    if (this.cancelledSet().has(key)) {
+      return Promise.reject(new Error("Delegated worker was cancelled."));
+    }
+    if (this.options.durableState?.uncertain) {
+      return Promise.reject(
+        new Error(
+          "Uncertain durable delegation submission requires manual review; duplicate submission refused.",
+        ),
+      );
+    }
+    const eligibility = classifyDelegationEligibility(request);
+    if (!eligibility.eligible) {
+      return Promise.reject(new Error(eligibility.reason));
+    }
+    const promise = this.submitOnce(workerId, request, eligibility.reason);
+    this.inflightMap().set(key, promise);
+    return promise.finally(() => {
+      if (this.inflightMap().get(key) === promise) {
+        this.inflightMap().delete(key);
+      }
+    });
+  }
+
+  private async submitOnce(
+    workerId: string,
+    request: DelegationRequest,
+    eligibilityReason: string,
+  ): Promise<string> {
+    const key = this.key(workerId);
+    this.safeState(workerId, "pending", eligibilityReason);
+    const result = await this.callTool("spawn_task", {
+      prompt: request.prompt,
+      ...(request.backend ? { backend: request.backend } : {}),
+      max_tokens: request.maxTokens ?? 1024,
+      temperature: request.temperature ?? 0.2,
+    });
+    const plainTaskId = textFromToolResult(result).trim();
+    const externalTaskId =
+      fieldFromToolResult(result, "task_id") ||
+      fieldFromToolResult(result, "id") ||
+      (/^[A-Za-z0-9_-]{1,200}$/.test(plainTaskId) ? plainTaskId : "");
+    if (!externalTaskId || externalTaskId.length > 200) {
+      this.safeState(
+        workerId,
+        "interrupted",
+        "Submission returned no valid external task id, manual review required.",
+      );
+      throw new Error("Delegated submission returned no external task id.");
+    }
+    this.registerExternal(workerId, externalTaskId);
+    try {
+      this.hooks.onExternalId?.(workerId, externalTaskId);
+    } catch (error) {
+      this.persistenceMap().set(
+        key,
+        error instanceof Error ? error.message : String(error),
+      );
+      const cancelled = await this.cancelExternal(externalTaskId);
+      if (cancelled) this.cancelledSet().add(key);
+      this.safeState(
+        workerId,
+        "interrupted",
+        cancelled
+          ? "External task id could not be persisted, task cancelled."
+          : "External task id could not be persisted and cancellation failed, manual review required.",
+      );
+      throw error;
+    }
+    if (this.cancelRequestedSet().has(key) || this.cancelledSet().has(key)) {
+      const cancelled = await this.cancelExternal(externalTaskId);
+      if (cancelled) {
+        this.cancelledSet().add(key);
+        this.safeState(workerId, "cancelled", "Akho cancelled the worker.");
+      }
+      throw new Error(
+        cancelled
+          ? "Delegated worker was cancelled during submission."
+          : "Delegated worker cancellation failed during submission.",
+      );
+    }
+    this.safeState(workerId, "running", "Delegated task submitted.");
+    return externalTaskId;
+  }
+
+  private cancelExternal(externalTaskId: string): Promise<boolean> {
+    const existing = this.cancelInflightMap().get(externalTaskId);
+    if (existing) return existing;
+    const promise = (async () => {
+      try {
+        await this.callTool("cancel_task", { task_id: externalTaskId });
+        return true;
+      } catch {
+        return false;
+      }
+    })();
+    this.cancelInflightMap().set(externalTaskId, promise);
+    void promise.then((cancelled) => {
+      if (!cancelled && this.cancelInflightMap().get(externalTaskId) === promise) {
+        this.cancelInflightMap().delete(externalTaskId);
+      }
+    });
+    return promise;
+  }
+
+  async status(workerId: string): Promise<AkhoWorkerState> {
+    const key = this.key(workerId);
+    if (this.cancelledSet().has(key)) return "cancelled";
+    const externalTaskId = this.externalTaskId(workerId);
+    if (!externalTaskId) return "interrupted";
+    this.registerExternal(workerId, externalTaskId);
+    try {
+      const result = await this.callTool("task_status", {
+        task_id: externalTaskId,
+      });
+      const rawState =
+        fieldFromToolResult(result, "state") ||
+        fieldFromToolResult(result, "status");
+      if (!rawState) {
+        this.safeState(
+          workerId,
+          "interrupted",
+          "External task state missing, failing closed.",
+        );
+        return "interrupted";
+      }
+      const state = mapExternalTaskState(rawState);
+      if (state === "cancelled") this.cancelledSet().add(key);
+      this.safeState(workerId, state, "External task status read.");
+      return state;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      const state = /not found|unknown task|missing/i.test(message)
+        ? "interrupted"
+        : "failed";
+      this.safeState(workerId, state, message);
+      return state;
+    }
+  }
+
+  async wait(
+    workerId: string,
+    request: DelegationRequest,
+    timeoutMs = 120_000,
+    signal?: AbortSignal,
+  ): Promise<DelegatedResult> {
+    const key = this.key(workerId);
+    const externalTaskId = this.externalTaskId(workerId);
+    if (this.cancelledSet().has(key)) {
+      return {
+        ok: false,
+        text: "",
+        reason: "Delegated worker was cancelled.",
+        provenance: "local-swarm-mcp",
+        externalTaskId,
+        state: "cancelled",
+      };
+    }
+    if (!externalTaskId) {
+      return {
+        ok: false,
+        text: "",
+        reason: "No external task id recorded for this worker.",
+        provenance: "local-swarm-mcp",
+        state: "interrupted",
+      };
+    }
+    this.registerExternal(workerId, externalTaskId);
+    const boundedTimeout = Number.isFinite(timeoutMs)
+      ? Math.min(3_600_000, Math.max(1, timeoutMs))
+      : 120_000;
+    let result: unknown;
+    try {
+      result = await this.waitWithDeadline(
+        externalTaskId,
+        boundedTimeout,
+        signal,
+      );
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      const aborted = signal?.aborted === true || message === "aborted";
+      const deadline = message === "local-deadline";
+      const state: AkhoWorkerState = aborted
+        ? "cancelled"
+        : deadline || /timeout|timed out/i.test(message)
+          ? "timed-out"
+          : /not found|unknown task|missing/i.test(message)
+            ? "interrupted"
+            : "failed";
+      let cancelNote = "";
+      if (state === "cancelled" || state === "timed-out") {
+        const cancelled = await this.cancelExternal(externalTaskId);
+        if (cancelled && state === "cancelled") this.cancelledSet().add(key);
+        if (!cancelled) cancelNote = " External cancellation failed and can be retried.";
+      }
+      const reason = aborted
+        ? `Delegated worker was cancelled.${cancelNote}`
+        : deadline
+          ? `Delegated task exceeded the local deadline.${cancelNote}`
+          : `${message}${cancelNote}`;
+      this.safeState(workerId, state, reason);
+      return {
+        ok: false,
+        text: "",
+        reason,
+        provenance: "local-swarm-mcp",
+        externalTaskId,
+        state,
+      };
+    }
+    if (this.cancelledSet().has(key) || signal?.aborted) {
+      const cancelled = await this.cancelExternal(externalTaskId);
+      if (cancelled) this.cancelledSet().add(key);
+      return {
+        ok: false,
+        text: "",
+        reason: cancelled
+          ? "Delegated worker was cancelled."
+          : "Delegated worker cancellation failed and can be retried.",
+        provenance: "local-swarm-mcp",
+        externalTaskId,
+        state: "cancelled",
+      };
+    }
+    const rawState =
+      fieldFromToolResult(result, "state") ||
+      fieldFromToolResult(result, "status");
+    if (!rawState) {
+      await this.cancelExternal(externalTaskId);
+      this.safeState(
+        workerId,
+        "interrupted",
+        "External task state missing, failing closed.",
+      );
+      return {
+        ok: false,
+        text: "",
+        reason: "External task state missing, failing closed.",
+        provenance: "local-swarm-mcp",
+        externalTaskId,
+        state: "interrupted",
+      };
+    }
+    const state = mapExternalTaskState(rawState);
+    if (state !== "completed") {
+      const effectiveState =
+        state === "pending" || state === "running" ? "timed-out" : state;
+      if (effectiveState === "timed-out") {
+        await this.cancelExternal(externalTaskId);
+      }
+      if (effectiveState === "cancelled") this.cancelledSet().add(key);
+      this.safeState(
+        workerId,
+        effectiveState,
+        "Delegated task did not complete.",
+      );
+      return {
+        ok: false,
+        text: "",
+        reason: `Delegated task ended as ${effectiveState}.`,
+        provenance: "local-swarm-mcp",
+        externalTaskId,
+        state: effectiveState,
+      };
+    }
+    const validated = validateDelegatedResult(
+      fieldFromToolResult(result, "result") || textFromToolResult(result),
+      request,
+    );
+    const acceptedState = validated.ok ? "completed" : "failed";
+    const persisted = this.safeState(workerId, acceptedState, validated.reason);
+    if (!persisted || this.persistenceMap().has(key)) {
+      return {
+        ok: false,
+        text: "",
+        reason: `Delegated result was not accepted because Akho journal persistence failed: ${this.persistenceMap().get(key) ?? "unknown error"}`,
+        provenance: "local-swarm-mcp",
+        externalTaskId,
+        state: "interrupted",
+      };
+    }
+    return {
+      ...validated,
+      externalTaskId,
+      state: acceptedState,
+    };
+  }
+
+  private waitWithDeadline(
+    externalTaskId: string,
+    timeoutMs: number,
+    signal?: AbortSignal,
+  ): Promise<unknown> {
+    if (signal?.aborted) return Promise.reject(new Error("aborted"));
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const finish = (fn: () => void) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", onAbort);
+        fn();
+      };
+      const onAbort = () => finish(() => reject(new Error("aborted")));
+      const timer = setTimeout(
+        () => finish(() => reject(new Error("local-deadline"))),
+        timeoutMs,
+      );
+      signal?.addEventListener("abort", onAbort, { once: true });
+      void this.callTool("wait_task", {
+        task_id: externalTaskId,
+        timeout_seconds: Math.max(1, Math.ceil(timeoutMs / 1000)),
+      }).then(
+        (value) => finish(() => resolve(value)),
+        (error) => finish(() => reject(error)),
+      );
+    });
+  }
+
+  async execute(
+    workerId: string,
+    request: DelegationRequest,
+    options: { timeoutMs?: number; signal?: AbortSignal } = {},
+  ): Promise<DelegatedResult> {
+    const key = this.key(workerId);
+    if (options.signal?.aborted) {
+      this.cancelRequestedSet().add(key);
+      await this.cancel(workerId);
+      return {
+        ok: false,
+        text: "",
+        reason: "Delegated worker was cancelled.",
+        provenance: "local-swarm-mcp",
+        externalTaskId: this.externalTaskId(workerId),
+        state: "cancelled",
+      };
+    }
+    const onAbort = () => {
+      this.cancelRequestedSet().add(key);
+      void this.cancel(workerId);
+    };
+    options.signal?.addEventListener("abort", onAbort, { once: true });
+    try {
+      await this.submit(workerId, request);
+      return await this.wait(
+        workerId,
+        request,
+        options.timeoutMs,
+        options.signal,
+      );
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      const cancelled =
+        this.cancelledSet().has(key) || options.signal?.aborted === true;
+      return {
+        ok: false,
+        text: "",
+        reason: message,
+        provenance: "local-swarm-mcp",
+        externalTaskId: this.externalTaskId(workerId),
+        state: cancelled
+          ? "cancelled"
+          : /uncertain|manual review|journal|persist/i.test(message)
+            ? "interrupted"
+            : "failed",
+      };
+    } finally {
+      options.signal?.removeEventListener("abort", onAbort);
+    }
+  }
+
+  async cancel(workerId: string): Promise<boolean> {
+    const key = this.key(workerId);
+    if (this.cancelledSet().has(key)) return true;
+    this.cancelRequestedSet().add(key);
+    let externalTaskId = this.externalTaskId(workerId);
+    if (!externalTaskId && this.inflightMap().has(key)) {
+      try {
+        externalTaskId = await this.inflightMap().get(key);
+      } catch {
+        externalTaskId = this.externalTaskId(workerId);
+      }
+    }
+    if (!externalTaskId) {
+      if (!this.inflightMap().has(key)) {
+        this.cancelledSet().add(key);
+        this.safeState(workerId, "cancelled", "Akho cancelled the worker.");
+        return true;
+      }
+      return false;
+    }
+    this.registerExternal(workerId, externalTaskId);
+    const cancelled = await this.cancelExternal(externalTaskId);
+    if (cancelled) {
+      this.cancelledSet().add(key);
+      this.safeState(workerId, "cancelled", "Akho cancelled the worker.");
+    } else {
+      this.safeState(
+        workerId,
+        "running",
+        "External cancellation failed, Akho has not marked the worker cancelled and cancellation can be retried.",
+      );
+    }
+    return cancelled;
+  }
+}
