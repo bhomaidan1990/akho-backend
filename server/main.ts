@@ -713,7 +713,13 @@ export function createBackendServer(options: ServerOptions) {
   const secrets = new SecretStoreFile(options.dataDir, options.token);
   const toolLogs: string[] = [];
   const toolLog = (line: string) => {
-    const stamped = `${new Date().toISOString()} ${line}`;
+    const source = line.startsWith("code-review-graph")
+      ? "CodeReview"
+      : line.startsWith("github MCP")
+        ? "GitHubMCP"
+        : "Backend";
+    const severity = /error|failed|missing/i.test(line) ? "ERROR" : "INFO";
+    const stamped = `${new Date().toISOString()} ${severity} [${source}] ${line}`;
     toolLogs.push(stamped);
     if (toolLogs.length > 500) toolLogs.splice(0, toolLogs.length - 500);
     console.error(`akho-backend: ${line}`);
@@ -1433,7 +1439,23 @@ export function createBackendServer(options: ServerOptions) {
               "  esac",
               "}",
               "pwd() { akho_host_pwd; }",
-              "PS1='\\[\\e[32m\\]akho\\[\\e[0m\\]:\\[\\e[34m\\]$(akho_host_pwd)\\[\\e[0m\\]$ '",
+              "akho_host_label() { echo \"${AKHO_HOST_LABEL:-akho}\"; }",
+              "akho_git_prompt() {",
+              "  local branch status header dirty ahead behind",
+              "  branch=$(git symbolic-ref --quiet --short HEAD 2>/dev/null || git rev-parse --short HEAD 2>/dev/null) || return",
+              "  status=$(git status --porcelain=v1 -b 2>/dev/null) || return",
+              "  header=${status%%$'\\n'*}",
+              "  dirty=; [ \"$status\" != \"$header\" ] && dirty=1",
+              "  ahead=0; behind=0",
+              "  [[ $header =~ ahead\\ ([0-9]+) ]] && ahead=${BASH_REMATCH[1]}",
+              "  [[ $header =~ behind\\ ([0-9]+) ]] && behind=${BASH_REMATCH[1]}",
+              "  printf ' \\e[35m(%s' \"$branch\"",
+              "  [ -n \"$dirty\" ] && printf '\\e[33m*'",
+              "  [ \"$ahead\" -gt 0 ] && printf '\\e[32m ↑%s' \"$ahead\"",
+              "  [ \"$behind\" -gt 0 ] && printf '\\e[31m ↓%s' \"$behind\"",
+              "  printf '\\e[35m)\\e[0m'",
+              "}",
+              "PS1='\\[\\e[32m\\]\\u@$(akho_host_label)\\[\\e[0m\\]:\\[\\e[34m\\]$(akho_host_pwd)\\[\\e[0m\\]$(akho_git_prompt)$ '",
               "",
             ].join("\n"),
           );
