@@ -14,6 +14,10 @@ describe("local delegation eligibility", () => {
         .eligible,
     ).toBe(true);
     expect(
+      classifyDelegationEligibility({ kind: "classification", prompt: "x" })
+        .eligible,
+    ).toBe(true);
+    expect(
       classifyDelegationEligibility({ kind: "code-review", prompt: "x" })
         .eligible,
     ).toBe(false);
@@ -63,8 +67,7 @@ describe("LocalDelegationAdapter", () => {
     const states: string[] = [];
     const callTool = vi.fn(async (tool: string) => {
       if (tool === "spawn_task") return { task_id: "ext-1" };
-      if (tool === "wait_task")
-        return { state: "completed", result: "done" };
+      if (tool === "wait_task") return { state: "completed", result: "done" };
       throw new Error(tool);
     });
     const adapter = new LocalDelegationAdapter(callTool, {
@@ -107,5 +110,61 @@ describe("LocalDelegationAdapter", () => {
     await expect(
       adapter.wait("w3", { kind: "transformation", prompt: "t" }),
     ).resolves.toMatchObject({ ok: false });
+  });
+
+  it("concurrent duplicate submissions share one external task", async () => {
+    let release: (value: unknown) => void = () => undefined;
+    const callTool = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          release = resolve;
+        }),
+    );
+    const adapter = new LocalDelegationAdapter(callTool);
+    const request = { kind: "summarization" as const, prompt: "sum" };
+    const first = adapter.submit("w-concurrent", request);
+    const second = adapter.submit("w-concurrent", request);
+    expect(callTool).toHaveBeenCalledTimes(1);
+    release({ task_id: "ext-concurrent" });
+    await expect(Promise.all([first, second])).resolves.toEqual([
+      "ext-concurrent",
+      "ext-concurrent",
+    ]);
+  });
+
+  it("wait uses timeout_seconds and cancels external task on timeout", async () => {
+    const callTool = vi.fn(async (tool: string) => {
+      if (tool === "spawn_task") return { task_id: "ext-timeout" };
+      if (tool === "wait_task") return { state: "timed_out" };
+      return {};
+    });
+    const adapter = new LocalDelegationAdapter(callTool);
+    const request = { kind: "formatting" as const, prompt: "fmt" };
+    await adapter.submit("w-timeout", request);
+    await expect(
+      adapter.wait("w-timeout", request, 1500),
+    ).resolves.toMatchObject({ ok: false });
+    expect(callTool).toHaveBeenCalledWith("wait_task", {
+      task_id: "ext-timeout",
+      timeout_seconds: 2,
+    });
+    expect(callTool).toHaveBeenCalledWith("cancel_task", {
+      task_id: "ext-timeout",
+    });
+  });
+
+  it("missing external state fails closed, never completed", async () => {
+    const callTool = vi.fn(async (tool: string) => {
+      if (tool === "spawn_task") return { task_id: "ext-missing" };
+      return { result: "looks done" };
+    });
+    const adapter = new LocalDelegationAdapter(callTool);
+    const request = { kind: "summarization" as const, prompt: "sum" };
+    await adapter.submit("w-missing", request);
+    await expect(adapter.status("w-missing")).resolves.toBe("interrupted");
+    await expect(adapter.wait("w-missing", request)).resolves.toMatchObject({
+      ok: false,
+      text: "",
+    });
   });
 });
