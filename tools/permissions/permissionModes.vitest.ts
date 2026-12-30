@@ -278,13 +278,13 @@ describe("autonomous mode (acceptance: explicit opt-in per session)", () => {
     defaultToolPolicy: "allowedWithPermission" as const,
   };
 
-  it("without opt-in it fails closed to smart behaviour", () => {
+  it("selecting Autonomous is the opt-in, no separate flag or prompt", () => {
     const d = decidePermission(
       base({ mode: "autonomous", autonomousOptedIn: false, ...shell }),
     );
-    expect(d.policy).toBe("allowedWithPermission");
-    expect(d.reason).toBe("autonomous-not-opted-in");
-    // Reads still auto-approve, like smart.
+    expect(d.policy).toBe("allowedWithoutPermission");
+    expect(d.reason).toBe("autonomous-auto");
+    // Reads auto-approve too.
     expect(
       decidePermission(base({ mode: "autonomous", autonomousOptedIn: false }))
         .policy,

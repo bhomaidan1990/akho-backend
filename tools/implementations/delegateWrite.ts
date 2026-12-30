@@ -134,10 +134,6 @@ export const delegateWriteImpl: ToolImpl = async (args, extras) => {
         '. No worker started and no files changed. Retry with corrected arguments in this shape: {"tasks":[{"title":"...","prompt":"..."}]}.',
     );
   }
-  const scopeError = validateExclusiveWriteScopes(tasks);
-  if (scopeError) {
-    throw new Error(scopeError);
-  }
   const effectiveConcurrency = phaseCWriteConcurrency(
     extras.llm,
     extras.config,
@@ -147,6 +143,10 @@ export const delegateWriteImpl: ToolImpl = async (args, extras) => {
     throw new Error(
       `Parallel write scheduling received ${tasks.length} tasks, but the selected model host currently supports trusted capacity for only ${effectiveConcurrency} concurrent writer(s) (configured writer cap: ${cap}). No workers started and no files changed. Split the batch or review the selected model's trusted capacity in Settings > Experimental.`,
     );
+  }
+  const scopeError = validateExclusiveWriteScopes(tasks);
+  if (scopeError) {
+    throw new Error(scopeError);
   }
   setMaxWriteSlots(effectiveConcurrency, extras.sessionId ?? "__phase_c__");
   const results = await Promise.all(
@@ -200,16 +200,16 @@ const runOneWriteWorker = async (
     );
   }
   const tasks = normalizeDelegateWriteTasks(args);
-  const scopeError = validateExclusiveWriteScopes(tasks);
-  if (scopeError) {
-    throw new Error(scopeError);
-  }
   if (tasks.length !== 1) {
     throw new Error(
       "Invalid arguments: delegate_write validation failed, expected exactly one task but got " +
         tasks.length +
         '. No worker started and no files changed. Retry with corrected arguments in this shape: {"tasks":[{"title":"...","prompt":"..."}]}. Split extra work into a later separate delegate_write call after this worker finishes.',
     );
+  }
+  const scopeError = validateExclusiveWriteScopes(tasks);
+  if (scopeError) {
+    throw new Error(scopeError);
   }
   const dirs = await extras.ide.getWorkspaceDirs();
   if (dirs.length === 0) {
