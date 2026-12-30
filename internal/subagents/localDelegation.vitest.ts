@@ -1,8 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 
+import { ReservationManager } from "./admission";
 import {
   classifyDelegationEligibility,
+  classifyDelegationRecovery,
+  delegationObservation,
   LocalDelegationAdapter,
+  LocalDelegationGate,
   mapExternalTaskState,
   validateDelegatedResult,
 } from "./localDelegation";
@@ -343,4 +347,140 @@ it("cancel during submit cancels the external task once", async () => {
   await expect(submitted).rejects.toThrow(/cancel/i);
   await expect(cancelled).resolves.toBe(true);
   expect(calls.filter((tool) => tool === "cancel_task")).toHaveLength(1);
+});
+
+describe("local delegation gate and recovery", () => {
+  it("uses shared global admission and pumps on external release", async () => {
+    const reservations = new ReservationManager();
+    const gate = new LocalDelegationGate(reservations, 1);
+    const external = reservations.tryAcquire("external", [
+      { poolKey: "local-delegation:local-swarm-mcp", capacity: 1 },
+    ]);
+    expect(external.ok).toBe(true);
+    let granted = false;
+    const queued = gate.acquire("background").then((release) => {
+      granted = true;
+      return release;
+    });
+    await Promise.resolve();
+    expect(granted).toBe(false);
+    if (external.ok) external.reservation.release();
+    const release = await queued;
+    expect(granted).toBe(true);
+    expect(reservations.activeCount("local-delegation:local-swarm-mcp")).toBe(1);
+    release();
+  });
+
+  it("maxConcurrent is consistent for active work and pool capacity", async () => {
+    const reservations = new ReservationManager();
+    const gate = new LocalDelegationGate(reservations, 2);
+    const first = gate.tryAdmit("background");
+    const second = gate.tryAdmit("interactive");
+    expect(first.admitted).toBe(true);
+    expect(second.admitted).toBe(true);
+    expect(gate.snapshot().active).toBe(2);
+    expect(gate.tryAdmit("interactive").admitted).toBe(false);
+    expect(
+      reservations.tryAcquire("external", [
+        { poolKey: "local-delegation:local-swarm-mcp", capacity: 2 },
+      ]).ok,
+    ).toBe(false);
+    first.release();
+    second.release();
+  });
+
+  it("tryAdmit cannot jump a queued waiter", async () => {
+    const gate = new LocalDelegationGate(new ReservationManager(), 1);
+    const active = await gate.acquire("background");
+    const queued = gate.acquire("background");
+    expect(gate.tryAdmit("interactive").admitted).toBe(false);
+    expect(gate.tryAdmit("background").admitted).toBe(false);
+    active();
+    const release = await queued;
+    release();
+  });
+
+  it("interactive jumps queued background, active background is bounded not preempted", async () => {
+    const gate = new LocalDelegationGate(new ReservationManager(), 1);
+    const active = await gate.acquire("background");
+    const order: string[] = [];
+    const background = gate.acquire("background").then((release) => {
+      order.push("background");
+      return release;
+    });
+    const interactive = gate.acquire("interactive").then((release) => {
+      order.push("interactive");
+      return release;
+    });
+    await Promise.resolve();
+    expect(order).toEqual([]);
+    expect(gate.snapshot()).toMatchObject({
+      active: 1,
+      activePriority: "background",
+      queuedBackground: 1,
+      queuedInteractive: 1,
+    });
+    active();
+    const interactiveRelease = await interactive;
+    expect(order).toEqual(["interactive"]);
+    interactiveRelease();
+    const backgroundRelease = await background;
+    backgroundRelease();
+  });
+
+  it("queued abort removes waiter and wakeup continues", async () => {
+    const gate = new LocalDelegationGate(new ReservationManager(), 1);
+    const active = await gate.acquire("interactive");
+    const controller = new AbortController();
+    const queued = gate.acquire("background", controller.signal);
+    controller.abort();
+    await expect(queued).rejects.toThrow(/cancel/i);
+    active();
+    const next = await gate.acquire("background");
+    next();
+  });
+
+  it("cancel failure is not marked cancelled and can be retried", async () => {
+    let cancelCalls = 0;
+    const adapter = new LocalDelegationAdapter(async (tool: string) => {
+      if (tool === "spawn_task") return { task_id: "ext-cancel-retry" };
+      if (tool === "cancel_task") {
+        cancelCalls++;
+        if (cancelCalls === 1) throw new Error("cancel unavailable");
+        return {};
+      }
+      throw new Error(tool);
+    });
+    await adapter.submit("w-cancel-retry", {
+      kind: "summarization",
+      prompt: "sum",
+      risk: "low",
+    });
+    await expect(adapter.cancel("w-cancel-retry")).resolves.toBe(false);
+    await expect(adapter.cancel("w-cancel-retry")).resolves.toBe(true);
+    expect(cancelCalls).toBe(2);
+  });
+
+  it("recovery classification and observation remain bounded", () => {
+    expect(
+      classifyDelegationRecovery({
+        externalState: "running",
+        idempotent: true,
+      }),
+    ).toMatchObject({ state: "running", retryAllowed: false });
+    expect(
+      classifyDelegationRecovery({
+        submissionUncertain: true,
+        idempotent: true,
+      }).retryAllowed,
+    ).toBe(false);
+    expect(
+      delegationObservation({
+        workerId: "w1",
+        externalTaskId: "ext-1",
+        state: "completed",
+        detail: "x".repeat(900),
+      }).detail.length,
+    ).toBe(500);
+  });
 });

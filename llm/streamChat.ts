@@ -470,5 +470,5 @@ export async function* llmStreamChat(
   } catch (error) {
     // Moved error handling that was here to GUI, keeping try/catch for clean diff
     throw error;
-  }
 }
+  }
