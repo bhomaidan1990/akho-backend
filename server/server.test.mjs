@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -108,6 +108,21 @@ test("backend server health, auth, workspace files, websocket streamChat", async
       "",
     ].join("\n"),
   );
+  const fakeBin = join(root, "bin");
+  mkdirSync(fakeBin, { recursive: true });
+  writeFileSync(
+    join(fakeBin, "ssh"),
+    [
+      "#!/bin/sh",
+      'case "$*" in',
+      '  *approval-box*) echo "Tailscale check: https://login.tailscale.com/a/test-approval" >&2 ;;',
+      '  *) echo "ssh: connect to host gpu-box port 2222: Connection timed out" >&2 ;;',
+      "esac",
+      "exit 255",
+      "",
+    ].join("\n"),
+  );
+  chmodSync(join(fakeBin, "ssh"), 0o755);
   const port = 18082;
   const child = spawn(process.execPath, [join(repoDir, "out", "server.cjs")], {
     env: {
@@ -122,6 +137,7 @@ test("backend server health, auth, workspace files, websocket streamChat", async
       AKHO_SSH_CONFIG: join(root, "ssh-config"),
       AKHO_DATA_DIR: dataDir,
       OLLAMA_URL: `http://127.0.0.1:${ollama.port}`,
+      PATH: `${fakeBin}:${process.env.PATH}`,
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -286,6 +302,57 @@ test("backend server health, auth, workspace files, websocket streamChat", async
           entry.connected === false &&
           entry.models.length === 0,
       ),
+    );
+    const offline = await fetch(`${base}/api/ssh/connect`, {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({
+        host: "gpu-box",
+        user: "gpu-user",
+        sshPort: 2222,
+        remotePort: 11435,
+      }),
+    });
+    assert.equal(offline.status, 200);
+    const offlineBody = await offline.json();
+    assert.equal(offlineBody.ok, false);
+    assert.equal(offlineBody.connected, false);
+    assert.equal(offlineBody.state, "offline");
+    assert.equal(
+      offlineBody.error,
+      "gpu-box appears offline: SSH could not reach it. Check the machine is powered on and Tailscale is connected, then click Connect again.",
+    );
+    const sshAfterOffline = await (
+      await fetch(`${base}/api/ssh/status`, { headers: auth })
+    ).json();
+    assert.ok(
+      sshAfterOffline.hosts.some(
+        (entry) =>
+          entry.host === "gpu-box" &&
+          entry.state === "offline" &&
+          entry.error === offlineBody.error,
+      ),
+    );
+    const approval = await fetch(`${base}/api/ssh/connect`, {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({ host: "approval-box", save: true }),
+    });
+    assert.equal(approval.status, 200);
+    const approvalBody = await approval.json();
+    assert.equal(approvalBody.state, "approval-needed");
+    assert.equal(
+      approvalBody.approvalUrl,
+      "https://login.tailscale.com/a/test-approval",
+    );
+    assert.ok(approvalBody.error.includes(approvalBody.approvalUrl));
+    const missingFolder = await fetch(
+      `${base}/api/folders?path=${encodeURIComponent(join(root, "no-such-folder"))}`,
+      { headers: auth },
+    );
+    assert.equal(missingFolder.status, 400);
+    assert.ok(
+      (await missingFolder.json()).error.includes("Folder does not exist:"),
     );
     const secret = await fetch(`${base}/api/secrets`, {
       method: "POST",
@@ -551,6 +618,15 @@ test("backend server health, auth, workspace files, websocket streamChat", async
     );
 
     const messages = [];
+    const otherMessages = [];
+    const otherWs = new WebSocket(`ws://127.0.0.1:${port}/ws?workspace=${id}`, {
+      headers: auth,
+    });
+    otherWs.on("message", (raw) => otherMessages.push(JSON.parse(String(raw))));
+    await new Promise((resolve, reject) => {
+      otherWs.on("open", resolve);
+      otherWs.on("error", reject);
+    });
     const ws = new WebSocket(`ws://127.0.0.1:${port}/ws?workspace=${id}`, {
       headers: { authorization: "Bearer test-token" },
     });
@@ -601,7 +677,13 @@ test("backend server health, auth, workspace files, websocket streamChat", async
       .map((m) => m.data?.content?.content ?? "")
       .join("");
     assert.match(text, /mock reply/);
+    assert.equal(
+      otherMessages.filter((m) => m.messageId === "req-1").length,
+      0,
+      "stream chunks must go only to the requesting client",
+    );
     ws.close();
+    otherWs.close();
   } finally {
     child.kill("SIGTERM");
     ollama.server.close();
