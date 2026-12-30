@@ -10,14 +10,18 @@ services:
       - "${AKHO_BIND:-127.0.0.1}:${AKHO_PORT:-8080}:8080"
     environment:
       AKHO_TOKEN: ${AKHO_TOKEN:?set AKHO_TOKEN in .env}
-      AKHO_WORKSPACE_ROOT: /workspaces
+      AKHO_HOST_ROOT: /host
+      AKHO_HOST_PATH: ${AKHO_HOST_MOUNT:-/}
+      AKHO_SSH_CONFIG: /akho-home/.ssh/config
+      HOME: /akho-home
       OLLAMA_URL: ${OLLAMA_URL:-http://host.docker.internal:11434}
     env_file:
       - path: .env
         required: false
     volumes:
       - ${WORKSPACE_DIR:-.}:/workspace
-      - ${WORKSPACES_ROOT:-${HOME}/workspace}:/workspaces
+      - ${AKHO_HOST_MOUNT:-/}:/host
+      - ${HOME}/.ssh:/akho-home/.ssh:ro
       - akho-data:/data
     extra_hosts:
       - host.docker.internal:host-gateway

@@ -14,19 +14,17 @@ curl -H "Authorization: Bearer change-me" http://127.0.0.1:8080/api/workspaces
 
 The backend binds localhost by default in compose. Workspace access is
 equivalent to shell access: never expose it publicly without auth and TLS.
-Provider keys come from environment variables or a local `.env` file
-(see compose `env_file`). `OLLAMA_URL` is the backend's model endpoint and
-is honored by the Ollama provider. On Linux, Compose maps
-`host.docker.internal` to the host gateway. Keep Ollama bound only to that
-gateway address (not `0.0.0.0`) and restrict TCP/11434 to the Compose
-network subnet. To inspect the values, run `docker network inspect
-<compose-network>` and `docker compose exec backend getent hosts
-host.docker.internal`. Configure the Ollama service's `OLLAMA_HOST` as
-`<host-gateway-ip>:11434`, then add a host firewall allow rule for
-`<compose-subnet>` to `<host-gateway-ip>:11434` and deny other inbound
-sources. These are operator-run host changes; Akho never changes the host
-Ollama or firewall configuration. Set `OLLAMA_URL=http://host.docker.internal:11434`
-in `.env`.
+Provider keys entered in Settings go to the backend secret store
+(encrypted at rest, injected into engine processes, never returned by the
+API). `OLLAMA_URL` defaults to `http://host.docker.internal:11434` in
+Compose; the meta repo `make up` forwards a loopback-only host Ollama to
+the Compose bridge automatically, so no manual Ollama, origin, or port
+configuration is needed. Compose mounts the host filesystem at `/host`
+(`AKHO_HOST_MOUNT`, default `/`) and the SSH config read-only. Warning:
+opening a folder makes it writable by the agent wherever your OS user
+permissions allow, including system folders and SSH keys under your home.
+Only open folders you trust the agent to modify. Set
+`AKHO_HOST_MOUNT=/some/folder` to narrow the mount.
 
 ## Run locally
 
@@ -42,7 +40,11 @@ Without `AKHO_TOKEN`, a token is generated at `$AKHO_DATA_DIR/token`.
 
 - `GET /healthz` health, no auth
 - `GET /api/workspaces` list registered workspaces, auth required
-- `POST /api/workspaces` register `{"path": "..."}` under `AKHO_WORKSPACE_ROOT`
+- `GET /api/folders?path=/absolute/host/path` browse all host files and folders under the mounted host root, auth and allowed origin required
+- `POST /api/workspaces` register `{"path": "/absolute/host/path"}`; the registry maps the host path to its container mount path and stores `hostPath`
+- `GET /api/ollama/health` live local Ollama URL and model names, no hardcoded models
+- `GET /api/ssh/status` named hosts from the mounted SSH config, disconnected hosts publish no models; `POST /api/ssh/connect` with `{"host": "name"}` tunnels remote Ollama loopback only on explicit request
+- `GET|POST|DELETE /api/secrets` provider secret names only on read; values are AES-256-GCM encrypted at rest in the data volume and injected into engine processes, never returned
 - `GET /api/workspaces/:id/files?path=.` list workspace files
 - `GET|PUT /api/workspaces/:id/file?path=rel/path` read or write a text file
 - `PATCH /api/workspaces/:id/file?path=old` rename to `{"newPath": "new"}`

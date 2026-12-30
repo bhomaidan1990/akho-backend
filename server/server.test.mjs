@@ -77,6 +77,10 @@ test("backend server health, auth, workspace files, websocket streamChat", async
   const workspace = join(root, "ws");
   const dataDir = join(root, "data");
   mkdirSync(workspace, { recursive: true });
+  mkdirSync(join(root, "other"), { recursive: true });
+  writeFileSync(join(root, "other", "note.txt"), "outside\n");
+  writeFileSync(join(root, ".hidden-file"), "hidden\n");
+  writeFileSync(join(root, "ssh-config"), "Host gpu-box\n  HostName gpu.example\nHost *\n  User x\n");
   mkdirSync(join(dataDir, "global"), { recursive: true });
   writeFileSync(join(workspace, "a.txt"), "hello\n");
   writeFileSync(
@@ -113,6 +117,9 @@ test("backend server health, auth, workspace files, websocket streamChat", async
       AKHO_PAIRING_CODE: "test-pairing-code",
       AKHO_WORKSPACES: workspace,
       AKHO_WORKSPACE_ROOT: root,
+      AKHO_HOST_ROOT: root,
+      AKHO_HOST_PATH: root,
+      AKHO_SSH_CONFIG: join(root, "ssh-config"),
       AKHO_DATA_DIR: dataDir,
       OLLAMA_URL: `http://127.0.0.1:${ollama.port}`,
     },
@@ -185,7 +192,10 @@ test("backend server health, auth, workspace files, websocket streamChat", async
     );
     const ollamaStatus = await fetch(`${base}/api/ollama/health`, { headers: auth });
     assert.equal(ollamaStatus.status, 200);
-    assert.deepEqual(await ollamaStatus.json(), { ok: true, modelCount: 1 });
+    const ollamaBody = await ollamaStatus.json();
+    assert.equal(ollamaBody.ok, true);
+    assert.deepEqual(ollamaBody.models, ["mock-model"]);
+    assert.ok(ollamaBody.url.startsWith("http://127.0.0.1:"));
     const workspaces = await (
       await fetch(`${base}/api/workspaces`, { headers: auth })
     ).json();
@@ -194,18 +204,61 @@ test("backend server health, auth, workspace files, websocket streamChat", async
     const folders = await (
       await fetch(`${base}/api/folders`, { headers: auth })
     ).json();
-    assert.ok(folders.entries.some((entry) => entry.path === "ws"));
+    assert.equal(folders.path, root);
+    assert.ok(folders.warning.includes("writable by the agent"));
+    assert.ok(
+      folders.entries.some(
+        (entry) => entry.path === join(root, "ws") && entry.isDir,
+      ),
+    );
+    assert.ok(
+      folders.entries.some(
+        (entry) => entry.name === ".hidden-file" && !entry.isDir,
+      ),
+    );
     assert.equal(
-      (await fetch(`${base}/api/folders?path=..`, { headers: auth })).status,
+      (
+        await fetch(`${base}/api/folders?path=${encodeURIComponent(join(root, ".."))}`, {
+          headers: auth,
+        })
+      ).status,
       400,
+    );
+    assert.equal(
+      (
+        await fetch(`${base}/api/folders`, {
+          headers: { ...auth, origin: "https://evil.example" },
+        })
+      ).status,
+      403,
     );
     const opened = await fetch(`${base}/api/workspaces`, {
       method: "POST",
       headers: auth,
-      body: JSON.stringify({ path: "ws" }),
+      body: JSON.stringify({ path: join(root, "other") }),
     });
     assert.equal(opened.status, 201);
-    assert.equal((await opened.json()).workspace.id, id);
+    const openedBody = await opened.json();
+    assert.equal(openedBody.workspace.hostPath, join(root, "other"));
+    const sshStatus = await (
+      await fetch(`${base}/api/ssh/status`, { headers: auth })
+    ).json();
+    assert.deepEqual(sshStatus.hosts, [
+      { host: "gpu-box", connected: false, models: [] },
+    ]);
+    const secret = await fetch(`${base}/api/secrets`, {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({ name: "CUSTOM_TEST_API_KEY", value: "s3cr3t-value" }),
+    });
+    assert.equal(secret.status, 201);
+    assert.ok(
+      !readFileSync(join(dataDir, "secrets.json"), "utf8").includes("s3cr3t-value"),
+    );
+    assert.deepEqual(
+      await (await fetch(`${base}/api/secrets`, { headers: auth })).json(),
+      { names: ["CUSTOM_TEST_API_KEY"] },
+    );
     const exchange = (code) =>
       fetch(`${base}/api/pairing/exchange`, {
         method: "POST",
@@ -312,12 +365,12 @@ test("backend server health, auth, workspace files, websocket streamChat", async
     ).json();
     assert.equal(caps.fileRename, true);
     assert.equal(caps.shell.rawShell, false);
-    assert.equal(caps.ssh.connect, false);
+    assert.equal(caps.ssh.connect, true);
     assert.ok(caps.git.deferred.includes("push"));
     const ssh = await (
       await fetch(`${base}/api/ssh/status`, { headers: auth })
     ).json();
-    assert.equal(ssh.capability, false);
+    assert.equal(ssh.capability, true);
     assert.equal(
       (
         await fetch(`${base}/api/ssh/connect`, {
@@ -326,7 +379,7 @@ test("backend server health, auth, workspace files, websocket streamChat", async
           body: "{}",
         })
       ).status,
-      501,
+      400,
     );
     const binary = await (
       await fetch(`${base}/api/workspaces/${id}/binary?path=img.png`, {

@@ -19,7 +19,7 @@ FROM node:24.24.0-bookworm-slim
 ARG AKHO_PLUGINS_VERSION=0.1.1
 ARG AKHO_PLUGINS_SHA=455e63da2443849fd49534bededbeaf64a18641a
 RUN apt-get update \
- && apt-get install -y --no-install-recommends git ca-certificates ffmpeg ripgrep \
+ && apt-get install -y --no-install-recommends git ca-certificates ffmpeg ripgrep openssh-client \
  && rm -rf /var/lib/apt/lists/*
 ENV NODE_ENV=production \
     HOME=/tmp \
@@ -27,7 +27,8 @@ ENV NODE_ENV=production \
     AKHO_PORT=8080 \
     AKHO_DATA_DIR=/data \
     AKHO_WORKSPACES=/workspace \
-    AKHO_WORKSPACE_ROOT=/workspace \
+    AKHO_HOST_ROOT=/host \
+    AKHO_HOST_PATH=/ \
     CONTINUE_GLOBAL_DIR=/data/global \
     CONTINUE_USER_DATA_DIR=/data/global \
     AKHO_PLUGINS_DIR=/app/plugins/akho \
