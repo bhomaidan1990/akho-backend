@@ -108,6 +108,30 @@ describe("Ollama XML tool-call parse error", () => {
     expect(last.content).not.toContain("<");
   });
 
+  it("retries truncated tool JSON compactly with a larger budget", async () => {
+    const truncated =
+      JSON.stringify({
+        error:
+          'llama-server returned invalid tool call arguments for "create_plan": unexpected end of JSON input',
+      }) + "\n";
+    const ollama = makeOllama([[truncated], [okChunk]]);
+    const msgs = await collect(
+      ollama._streamChat(
+        history,
+        new AbortController().signal,
+        { stream: true, maxTokens: 1024 },
+        { contextLength: 65536, maxTokens: 1024 } as any,
+      ),
+    );
+    expect(ollama.fetch).toHaveBeenCalledTimes(2);
+    expect(msgs[0].toolCalls).toHaveLength(1);
+    const retryBody = JSON.parse(ollama.fetch.mock.calls[1][1].body);
+    const last = retryBody.messages[retryBody.messages.length - 1];
+    expect(last.content).toContain("truncated");
+    expect(last.content).toContain("compact");
+    expect(retryBody.think).toBe(false);
+  });
+
   it("retries in non-streaming mode too", async () => {
     const ollama = makeOllama([[errorChunk], [okChunk]]);
     const msgs = await collect(

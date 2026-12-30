@@ -1068,7 +1068,7 @@ class Ollama extends BaseLLM implements ModelInstaller {
         const kind =
           (current as { code?: string }).code === "ollama_empty_length"
             ? "empty"
-            : /XML syntax error/i.test(message)
+            : /XML syntax error|invalid tool call arguments.*unexpected end of JSON/i.test(message)
               ? "xml"
               : isOllamaToolNotFoundError(message)
                 ? "tool"
@@ -1186,18 +1186,36 @@ class Ollama extends BaseLLM implements ModelInstaller {
     console.warn(
       `Ollama could not parse the model reply (${message}); retrying once with a repair note.`,
     );
+    const truncated = /unexpected end of JSON/i.test(message);
+    const wanted = Math.min(
+      Math.max((options.maxTokens ?? window?.maxTokens ?? 4096) * 2, 8192),
+      16384,
+    );
+    const halfWindow = window?.contextLength
+      ? Math.floor(window.contextLength / 2)
+      : undefined;
+    const retryMaxTokens = truncated
+      ? halfWindow !== undefined
+        ? Math.min(wanted, halfWindow)
+        : wanted
+      : options.maxTokens;
     yield* this._streamChatOnce(
       [
         ...messages,
         {
           role: "user",
-          content:
-            "Your previous reply could not be parsed because its tool call markup was incomplete or malformed, so nothing was executed. Reply again with one complete, well-formed tool call, or plain text if no tool is needed. Keep argument values free of unescaped angle brackets and placeholder text.",
+          content: truncated
+            ? "Your previous tool call was truncated before its JSON arguments completed, so nothing was executed. Reply again with one complete tool call. Keep it compact: fewer tasks if needed, short descriptions, no repetition, and finish the JSON."
+            : "Your previous reply could not be parsed because its tool call markup was incomplete or malformed, so nothing was executed. Reply again with one complete, well-formed tool call, or plain text if no tool is needed. Keep argument values free of unescaped angle brackets and placeholder text.",
         },
       ],
       signal,
-      options,
-      window,
+      truncated
+        ? { ...options, maxTokens: retryMaxTokens, reasoning: false }
+        : options,
+      truncated && window
+        ? { ...window, maxTokens: retryMaxTokens }
+        : window,
     );
   }
 
