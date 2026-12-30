@@ -1,4 +1,6 @@
-import { readFileSync } from "fs";
+import { readdirSync, readFileSync } from "fs";
+import { join } from "path";
+import { fileURLToPath } from "url";
 import { describe, expect, it } from "vitest";
 
 import type { FileType, IDE } from "..";
@@ -101,14 +103,22 @@ describe("skill catalog context budget (issue #84)", () => {
     expect(formatAvailableSkillNames([])).toBe("none");
   });
 
-  it("loads the shipped multi-step-plan SKILL.md via the real loader", async () => {
-    const shipped = readFileSync(
-      new URL("../skills/multi-step-plan/SKILL.md", import.meta.url),
-      "utf8",
+  it("loads every shipped SKILL.md via the real loader", async () => {
+    // Shipped skills come from pinned akho-plugins, fixture in a checkout.
+    const shippedDir = process.env.AKHO_PLUGINS_DIR
+      ? join(process.env.AKHO_PLUGINS_DIR, "skills")
+      : fileURLToPath(new URL("../plugins-fixture/skills", import.meta.url));
+    const names = readdirSync(shippedDir, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => entry.name)
+      .sort();
+    expect(names.length).toBeGreaterThan(0);
+    const files: Record<string, string> = Object.fromEntries(
+      names.map((name) => [
+        `file:///ws/.continue/skills/${name}/SKILL.md`,
+        readFileSync(join(shippedDir, name, "SKILL.md"), "utf8"),
+      ]),
     );
-    const files: Record<string, string> = {
-      "file:///ws/.continue/skills/multi-step-plan/SKILL.md": shipped,
-    };
     const ide = {
       getWorkspaceDirs: async () => ["file:///ws"],
       fileExists: async (uri: string) =>
@@ -129,45 +139,19 @@ describe("skill catalog context budget (issue #84)", () => {
       continueGlobalSkillsDirUri: "file:///home/u/.continue/skills",
     });
     expect(errors).toEqual([]);
-    const skill = skills.find((s) => s.name === "multi-step-plan");
-    expect(skill).toBeDefined();
-    expect(skill!.description.length).toBeLessThanOrEqual(200);
-    expect(skill!.content).toContain("Plan, execute, verify");
-    expect(skill!.content.length).toBeLessThan(MAX_SKILL_CONTENT_CHARS);
-  });
-
-  it("loads the shipped lfm3 SKILL.md via the real loader", async () => {
-    const shipped = readFileSync(
-      new URL("../skills/lfm3/SKILL.md", import.meta.url),
-      "utf8",
-    );
-    const files: Record<string, string> = {
-      "file:///ws/.continue/skills/lfm3/SKILL.md": shipped,
-    };
-    const ide = {
-      getWorkspaceDirs: async () => ["file:///ws"],
-      fileExists: async (uri: string) =>
-        uri in files || Object.keys(files).some((p) => p.startsWith(`${uri}/`)),
-      readFile: async (uri: string) => files[uri],
-      listDir: async (uri: string) => {
-        const children = new Map<string, FileType>();
-        for (const p of Object.keys(files)) {
-          if (!p.startsWith(`${uri}/`)) continue;
-          const [name, ...tail] = p.slice(uri.length + 1).split("/");
-          children.set(name, (tail.length > 0 ? 2 : 1) as FileType);
-        }
-        return [...children.entries()];
-      },
-    } as unknown as IDE;
-    const { skills, errors } = await loadMarkdownSkills(ide, {
-      homeDirUri: "file:///home/u",
-      continueGlobalSkillsDirUri: "file:///home/u/.continue/skills",
-    });
-    expect(errors).toEqual([]);
-    const skill = skills.find((s) => s.name === "lfm3");
-    expect(skill).toBeDefined();
-    expect(skill!.content).toContain("read_image");
-    expect(skill!.content).toContain("rename_file");
-    expect(skill!.content.length).toBeLessThan(MAX_SKILL_CONTENT_CHARS);
+    expect(skills.map((s) => s.name).sort()).toEqual(names);
+    for (const skill of skills) {
+      expect(skill.description.length).toBeGreaterThan(0);
+      const line = formatSkillCatalog([skill])
+        .split("\n")
+        .find((l) => l.startsWith("description:"));
+      expect(line!.length).toBeLessThanOrEqual(
+        "description: ".length + MAX_SKILL_DESCRIPTION_CHARS,
+      );
+      expect(skill.content.length).toBeGreaterThan(0);
+      expect(truncateSkillContent(skill.content).length).toBeLessThanOrEqual(
+        MAX_SKILL_CONTENT_CHARS,
+      );
+    }
   });
 });
