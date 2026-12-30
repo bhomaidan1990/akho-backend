@@ -39,6 +39,10 @@ export interface ToolExtras {
     toolCallId: string;
     webActivity: WebActivityMetrics;
   }) => void;
+  recordWebBytes?: (bytes: {
+    bytesIn?: number;
+    bytesOut?: number;
+  }) => void;
   config: ContinueConfig;
   codeBaseIndexer?: CodebaseIndexer;
 }

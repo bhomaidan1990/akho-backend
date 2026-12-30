@@ -130,6 +130,7 @@ function isRateLimitSignal(error: unknown, depth = 0): boolean {
 
 export interface WebActivityTracker {
   fetch: (url: string | URL, init?: any) => Promise<any>;
+  record: (bytes: { bytesIn?: number; bytesOut?: number }) => void;
   snapshot: () => WebActivityMetrics;
   settled: () => Promise<void>;
   finish: (error?: unknown) => WebActivityMetrics;
@@ -142,7 +143,8 @@ export function createWebActivityTracker(
   let state: WebActivityState = "active";
   let bytesIn = 0;
   let bytesOut = 0;
-  let bytesInKnown = true;
+  let unknownBytesIn = 0;
+  let pendingExternalBytesIn = 0;
   let bytesOutKnown = true;
   let sawFetch = false;
   let sawRateLimit = false;
@@ -158,7 +160,8 @@ export function createWebActivityTracker(
   const snapshot = (final = false): WebActivityMetrics => ({
     state,
     ...(sawFetch &&
-    bytesInKnown &&
+    unknownBytesIn === 0 &&
+    pendingExternalBytesIn === 0 &&
     (!final || (activeFetches === 0 && countingBodies === 0))
       ? { bytesIn }
       : {}),
@@ -191,11 +194,11 @@ export function createWebActivityTracker(
         if (Number.isFinite(declared) && declared >= 0) {
           bytesIn += declared;
         } else {
-          bytesInKnown = false;
+          unknownBytesIn += 1;
         }
       }
     } catch {
-      bytesInKnown = false;
+      unknownBytesIn += 1;
     } finally {
       if (signal && onAbort) {
         signal.removeEventListener("abort", onAbort);
@@ -213,7 +216,13 @@ export function createWebActivityTracker(
     if (requestBytes === undefined) {
       bytesOutKnown = false;
     } else {
-      bytesOut += requestBytes;
+      let target = String(url);
+      try {
+        const parsed = new URL(target);
+        target = `${parsed.pathname}${parsed.search}`;
+      } catch {}
+      bytesOut +=
+        requestBytes + new TextEncoder().encode(target).byteLength;
     }
     emit();
     let response: any;
@@ -223,7 +232,7 @@ export function createWebActivityTracker(
       if (isRateLimitSignal(error)) {
         sawRateLimit = true;
       }
-      bytesInKnown = false;
+      unknownBytesIn += 1;
       activeFetches -= 1;
       emit();
       notify();
@@ -239,8 +248,24 @@ export function createWebActivityTracker(
     return response;
   };
 
+  const record = (bytes: { bytesIn?: number; bytesOut?: number }) => {
+    sawFetch = true;
+    if (bytes.bytesOut !== undefined && Number.isFinite(bytes.bytesOut)) {
+      bytesOut += Math.max(0, bytes.bytesOut);
+      if (bytes.bytesIn === undefined) pendingExternalBytesIn += 1;
+    }
+    if (bytes.bytesIn !== undefined && Number.isFinite(bytes.bytesIn)) {
+      bytesIn += Math.max(0, bytes.bytesIn);
+      if (bytes.bytesOut === undefined && pendingExternalBytesIn > 0) {
+        pendingExternalBytesIn -= 1;
+      }
+    }
+    emit();
+  };
+
   return {
     fetch,
+    record,
     snapshot: () => snapshot(),
     settled: async () => {
       while (activeFetches > 0 || countingBodies > 0) {

@@ -3,7 +3,14 @@ import {
   type IncomingMessage,
   type ServerResponse,
 } from "node:http";
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import {
+  createCipheriv,
+  createDecipheriv,
+  createHash,
+  randomBytes,
+  timingSafeEqual,
+} from "node:crypto";
+import { spawn, type ChildProcess } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -19,6 +26,7 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { WebSocketServer, type WebSocket } from "ws";
+import * as pty from "node-pty";
 
 import { validateEnvelope, IPC_SCHEMA_VERSION } from "../host/ipc/envelope";
 import { workspaceIdForPath } from "../host/ipc/workspaceId";
@@ -26,6 +34,7 @@ import { EngineManager, type EngineMessage } from "../host/main/engineManager";
 import { installBundledSkills } from "../host/main/bundledSkills";
 import { handleGitRequest, type GitRequest } from "../host/main/gitService";
 import { ShellRunManager, ShellServiceError } from "../host/main/shellService";
+import { purgeSshProviderModels } from "../config/customProvider";
 import { createWorkspaceFsPolicy } from "../host/security/workspaceFsPolicy";
 import {
   deleteAuthorized,
@@ -39,8 +48,13 @@ import {
 export interface WorkspaceEntry {
   id: string;
   path: string;
+  hostPath?: string;
+  displayPath: string;
   name: string;
 }
+
+export const HOST_WARNING =
+  "This stack can read and write the whole mounted host filesystem. Opening a folder makes it writable by the agent wherever your OS user permissions allow, including system folders and SSH keys under your home. Only open folders you trust the agent to modify.";
 
 export interface ServerOptions {
   host: string;
@@ -48,6 +62,11 @@ export interface ServerOptions {
   token: string;
   dataDir: string;
   workspaceRoot: string;
+  hostRoot: string;
+  hostPathPrefix: string;
+  hostWorkspacePath?: string;
+  ollamaUrl: string;
+  sshConfigPath: string;
   workspaces: string[];
   enginePath: string;
   pairingCode?: string;
@@ -95,6 +114,24 @@ export function loadOptions(
         ? "/workspaces"
         : dirname(resolve(workspaces[0]))),
   );
+  const hostRoot = resolve(
+    env.AKHO_HOST_ROOT ?? (existsSync("/host") ? "/host" : workspaceRoot),
+  );
+  const hostPathPrefix = resolve(
+    env.AKHO_HOST_PATH ?? (hostRoot === "/host" ? "/" : hostRoot),
+  );
+  const ollamaRaw = env.OLLAMA_URL ?? env.OLLAMA_HOST ?? "";
+  const ollamaUrl = ollamaRaw
+    ? (/^https?:\/\//.test(ollamaRaw)
+        ? ollamaRaw
+        : `http://${ollamaRaw}`
+      ).replace(/\/+$/, "")
+    : hostRoot === "/host"
+      ? "http://host.docker.internal:11434"
+      : "http://127.0.0.1:11434";
+  const sshConfigPath = resolve(
+    env.AKHO_SSH_CONFIG ?? join(env.HOME ?? "/tmp", ".ssh", "config"),
+  );
   const here = dirname(fileURLToPath(import.meta.url));
   const enginePath = env.AKHO_ENGINE_PATH ?? join(here, "engine.cjs");
   const pairingCodeExpiresAt = Date.now() + 10 * 60 * 1000;
@@ -129,13 +166,20 @@ export function loadOptions(
     token,
     dataDir,
     workspaceRoot,
+    hostRoot,
+    hostPathPrefix,
+    hostWorkspacePath: env.AKHO_HOST_WORKSPACE || undefined,
+    ollamaUrl,
+    sshConfigPath,
     workspaces,
     enginePath,
     pairingCode,
     pairingCodeExpiresAt,
     pairingCodePath,
-    allowedOrigins: (env.AKHO_ALLOWED_ORIGINS ??
-      "http://127.0.0.1:8090,http://localhost:8090,http://127.0.0.1:8091,http://localhost:8091")
+    allowedOrigins: (
+      env.AKHO_ALLOWED_ORIGINS ??
+      "http://127.0.0.1:8090,http://localhost:8090,http://127.0.0.1:8091,http://localhost:8091"
+    )
       .split(",")
       .map((origin) => origin.trim())
       .filter(Boolean),
@@ -150,16 +194,20 @@ export class WorkspaceRegistry {
     private root: string,
     dataDir: string,
     initial: string[],
+    private hostPrefix: string = root,
+    private hostWorkspacePath?: string,
   ) {
     this.file = join(dataDir, "workspaces.json");
     if (existsSync(this.file)) {
       try {
         for (const entry of JSON.parse(readFileSync(this.file, "utf8"))) {
-          if (!entry?.path) continue;
           try {
-            this.add(entry.path, false);
+            if (entry?.hostPath) this.add(entry.hostPath, false);
+            else if (entry?.path) this.addContainer(entry.path, false);
           } catch {
-            console.error(`akho-backend: skipping workspace ${entry.path}`);
+            console.error(
+              `akho-backend: skipping workspace ${entry?.hostPath ?? entry?.path}`,
+            );
           }
         }
       } catch {
@@ -168,71 +216,140 @@ export class WorkspaceRegistry {
     }
     for (const path of initial) {
       try {
-        this.add(path, false);
+        this.addContainer(path, false);
       } catch {
         console.error(`akho-backend: skipping workspace ${path}`);
       }
     }
     if (!this.entries.size) {
       try {
-        this.add(this.root, false);
+        this.addContainer(this.root, false);
       } catch {
-        console.error("akho-backend: workspaces root is not a directory");
+        console.error("akho-backend: host root is not a directory");
       }
     }
     this.persist();
   }
 
   rootPath(): string {
-    return realpathSync(this.root);
+    return this.hostPrefix;
+  }
+
+  private hostToContainer(hostPath: string): string {
+    const target = resolve(hostPath);
+    if (!isUnder(this.hostPrefix, target)) {
+      throw new Error(
+        `folder ${target} is outside the mounted host root ${this.hostPrefix}. Set AKHO_HOST_MOUNT in compose .env to a parent folder (default is the host root /) and restart the stack.`,
+      );
+    }
+    return join(this.root, relative(this.hostPrefix, target));
+  }
+
+  private containerToHost(containerPath: string): string | undefined {
+    const root = realpathSync(this.root);
+    if (!isUnder(root, containerPath)) return undefined;
+    const rel = relative(root, containerPath);
+    return this.hostPrefix === "/"
+      ? rel
+        ? join("/", rel)
+        : "/"
+      : rel
+        ? join(this.hostPrefix, rel)
+        : this.hostPrefix;
   }
 
   browse(path = ""): {
     root: string;
     path: string;
     parent: string | null;
-    entries: { name: string; path: string }[];
+    warning: string;
+    entries: { name: string; path: string; isDir: boolean }[];
   } {
-    const root = this.rootPath();
-    const target = realpathSync(
-      path.startsWith("/") ? resolve(path) : resolve(root, path),
-    );
-    if (!isUnder(root, target) || !statSync(target).isDirectory()) {
+    const hostPath = !path
+      ? this.hostPrefix
+      : path.startsWith("/")
+        ? resolve(path)
+        : resolve(this.hostPrefix, path);
+    const canonical = realpathSync(this.hostToContainer(hostPath));
+    if (!isUnder(realpathSync(this.root), canonical)) {
       throw new Error(
-        "folder is outside the mounted workspaces root. Set WORKSPACES_ROOT in compose .env to its parent folder and restart the stack.",
+        "folder resolves outside the mounted host root (absolute symlink targets are not followed across the mount).",
       );
     }
-    const rel = relative(root, target);
+    if (!statSync(canonical).isDirectory()) {
+      throw new Error("folder path is not a directory");
+    }
+    const shown = this.containerToHost(canonical) ?? hostPath;
     return {
-      root,
-      path: rel,
-      parent: rel ? relative(root, dirname(target)) : null,
-      entries: readdirSync(target, { withFileTypes: true })
-        .filter((entry) => entry.isDirectory() && !entry.name.startsWith("."))
-        .map((entry) => ({
-          name: entry.name,
-          path: rel ? join(rel, entry.name) : entry.name,
-        }))
-        .sort((a, b) => a.name.localeCompare(b.name)),
+      root: this.hostPrefix,
+      path: shown,
+      parent: shown === this.hostPrefix ? null : dirname(shown),
+      warning: HOST_WARNING,
+      entries: readdirSync(canonical, { withFileTypes: true })
+        .map((entry) => {
+          let isDir = entry.isDirectory();
+          if (!isDir && entry.isSymbolicLink()) {
+            try {
+              isDir = statSync(join(canonical, entry.name)).isDirectory();
+            } catch {
+              isDir = false;
+            }
+          }
+          return {
+            name: entry.name,
+            path:
+              shown === "/" ? join("/", entry.name) : join(shown, entry.name),
+            isDir,
+          };
+        })
+        .sort(
+          (a, b) =>
+            Number(b.isDir) - Number(a.isDir) || a.name.localeCompare(b.name),
+        ),
     };
   }
 
   add(path: string, persist = true): WorkspaceEntry {
-    const canonical = realpathSync(
-      path.startsWith("/") ? resolve(path) : resolve(this.rootPath(), path),
-    );
+    if (path === "/workspace" && existsSync("/workspace")) {
+      try {
+        realpathSync(this.hostToContainer(path));
+      } catch {
+        return this.addContainer("/workspace", persist);
+      }
+    }
+    const hostPath = path.startsWith("/")
+      ? resolve(path)
+      : resolve(this.hostPrefix, path);
+    return this.addContainer(this.hostToContainer(hostPath), persist, true);
+  }
+
+  private addContainer(
+    path: string,
+    persist = true,
+    mustBeUnderHostRoot = false,
+  ): WorkspaceEntry {
+    const canonical = realpathSync(resolve(path));
     if (!statSync(canonical).isDirectory()) {
       throw new Error("workspace path is not a directory");
     }
-    if (!isUnder(realpathSync(this.root), canonical)) {
+    if (mustBeUnderHostRoot && !isUnder(realpathSync(this.root), canonical)) {
       throw new Error(
-        "workspace path is outside the mounted workspaces root. Set WORKSPACES_ROOT in compose .env to its parent folder and restart the stack.",
+        "folder resolves outside the mounted host root (absolute symlink targets are not followed across the mount).",
       );
     }
+    const hostPath = this.containerToHost(canonical);
+    const displayPath =
+      hostPath ??
+      (canonical === "/workspace" && this.hostWorkspacePath
+        ? this.hostWorkspacePath
+        : canonical);
     const entry: WorkspaceEntry = {
       id: workspaceIdForPath(canonical),
       path: canonical,
-      name: canonical.split(sep).filter(Boolean).pop() ?? canonical,
+      ...(hostPath ? { hostPath } : {}),
+      displayPath,
+      name:
+        displayPath.split(sep).filter(Boolean).pop() ?? displayPath,
     };
     this.entries.set(entry.id, entry);
     if (persist) this.persist();
@@ -249,6 +366,125 @@ export class WorkspaceRegistry {
 
   private persist() {
     writeFileSync(this.file, JSON.stringify(this.list(), null, 2) + "\n");
+  }
+}
+
+export interface SshMachine {
+  host: string;
+  user?: string;
+  sshPort: number;
+  remotePort: number;
+}
+
+export function validateSshMachine(input: any): SshMachine {
+  const host = String(input?.host ?? "").trim();
+  const user = String(input?.user ?? "").trim() || undefined;
+  const sshPort = Number(input?.sshPort ?? 22);
+  const remotePort = Number(input?.remotePort ?? 11434);
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(host)) {
+    throw new Error("SSH host must be a hostname or IP address");
+  }
+  if (user && !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(user)) {
+    throw new Error("SSH user is invalid");
+  }
+  for (const [label, port] of [
+    ["SSH port", sshPort],
+    ["remote Ollama port", remotePort],
+  ] as const) {
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      throw new Error(`${label} must be between 1 and 65535`);
+    }
+  }
+  return { host, user, sshPort, remotePort };
+}
+
+export function sshMachineKey(machine: SshMachine): string {
+  return `${machine.user ?? ""}@${machine.host}:${machine.sshPort}/${machine.remotePort}`;
+}
+
+export function parseSshHosts(configText: string): string[] {
+  const hosts: string[] = [];
+  for (const line of configText.split(/\r?\n/)) {
+    const match = line.trim().match(/^Host\s+(.+)$/i);
+    if (!match) continue;
+    for (const host of match[1].trim().split(/\s+/)) {
+      if (
+        host &&
+        !host.includes("*") &&
+        !host.includes("?") &&
+        !hosts.includes(host)
+      ) {
+        hosts.push(host);
+      }
+    }
+  }
+  return hosts;
+}
+
+export class SecretStoreFile {
+  private file: string;
+  constructor(
+    dataDir: string,
+    private token: string,
+  ) {
+    this.file = join(dataDir, "secrets.json");
+  }
+  private key(): Buffer {
+    return createHash("sha256").update(this.token).digest();
+  }
+  private read(): Record<string, string> {
+    try {
+      return JSON.parse(readFileSync(this.file, "utf8"));
+    } catch {
+      return {};
+    }
+  }
+  names(): string[] {
+    return Object.keys(this.read()).sort();
+  }
+  set(name: string, value: string) {
+    if (!/^[A-Z][A-Z0-9_]{0,127}$/.test(name)) {
+      throw new Error("invalid secret name");
+    }
+    const iv = randomBytes(12);
+    const cipher = createCipheriv("aes-256-gcm", this.key(), iv);
+    const body = Buffer.concat([cipher.update(value, "utf8"), cipher.final()]);
+    const all = this.read();
+    all[name] = [
+      iv.toString("base64"),
+      cipher.getAuthTag().toString("base64"),
+      body.toString("base64"),
+    ].join(".");
+    writeFileSync(this.file, JSON.stringify(all, null, 2) + "\n", {
+      mode: 0o600,
+    });
+    chmodSync(this.file, 0o600);
+  }
+  delete(name: string) {
+    const all = this.read();
+    delete all[name];
+    writeFileSync(this.file, JSON.stringify(all, null, 2) + "\n", {
+      mode: 0o600,
+    });
+  }
+  env(): Record<string, string> {
+    const out: Record<string, string> = {};
+    for (const [name, packed] of Object.entries(this.read())) {
+      try {
+        const [iv, tag, body] = packed
+          .split(".")
+          .map((part) => Buffer.from(part, "base64"));
+        const decipher = createDecipheriv("aes-256-gcm", this.key(), iv);
+        decipher.setAuthTag(tag);
+        out[name] = Buffer.concat([
+          decipher.update(body),
+          decipher.final(),
+        ]).toString("utf8");
+      } catch {
+        console.error(`akho-backend: cannot decrypt secret ${name}`);
+      }
+    }
+    return out;
   }
 }
 
@@ -380,26 +616,90 @@ export function capabilities() {
     },
     shell: {
       argv: true,
-      rawShell: false,
+      rawShell: true,
+      terminal: true,
       cancel: true,
       reason:
-        "Raw shell and destructive argv need per-run native confirmation; the HTTP API has no such channel.",
+        "Terminal is a user-opened raw PTY shell in the workspace, VSCode behavior.",
     },
     ssh: {
-      status: false,
-      connect: false,
+      status: true,
+      connect: true,
       reason:
-        "SSH tunnels stay host-side; the backend container holds no user SSH keys or agent. Use an SSH or Tailscale tunnel that ends on loopback.",
+        "SSH hosts are listed from the mounted host SSH config and connect only on explicit request. The host filesystem mount already exposes SSH keys to the agent, see the Open Folder warning.",
     },
+    hostFilesystem: { browse: true, warning: HOST_WARNING },
+    secretStore: { encryptedAtRest: true },
   };
 }
 
 export function createBackendServer(options: ServerOptions) {
+  process.env.CONTINUE_GLOBAL_DIR = join(options.dataDir, "global");
+  process.env.CONTINUE_APP_CONFIG_PATH = join(
+    options.dataDir,
+    "global",
+    "app-config.yaml",
+  );
+  try {
+    purgeSshProviderModels();
+  } catch {}
   const registry = new WorkspaceRegistry(
-    options.workspaceRoot,
+    options.hostRoot,
     options.dataDir,
     options.workspaces,
+    options.hostPathPrefix,
+    options.hostWorkspacePath,
   );
+  const secrets = new SecretStoreFile(options.dataDir, options.token);
+  const sshTunnels = new Map<
+    string,
+    {
+      child: ChildProcess;
+      localPort: number;
+      models: string[];
+      machine: SshMachine;
+    }
+  >();
+  const sshMachinesFile = join(options.dataDir, "ssh-machines.json");
+  const savedSshMachines = (): SshMachine[] => {
+    try {
+      const parsed = JSON.parse(readFileSync(sshMachinesFile, "utf8"));
+      return (Array.isArray(parsed) ? parsed : []).flatMap((entry) => {
+        try {
+          return [validateSshMachine(entry)];
+        } catch {
+          return [];
+        }
+      });
+    } catch {
+      return [];
+    }
+  };
+  const saveSshMachine = (machine: SshMachine) => {
+    const all = savedSshMachines().filter(
+      (entry) => sshMachineKey(entry) !== sshMachineKey(machine),
+    );
+    all.push(machine);
+    writeFileSync(sshMachinesFile, JSON.stringify(all, null, 2) + "\n", {
+      mode: 0o600,
+    });
+    chmodSync(sshMachinesFile, 0o600);
+  };
+  const knownSshMachines = (): (SshMachine & { source: string })[] => {
+    let configHosts: string[] = [];
+    try {
+      configHosts = parseSshHosts(readFileSync(options.sshConfigPath, "utf8"));
+    } catch {}
+    const byKey = new Map<string, SshMachine & { source: string }>();
+    for (const host of configHosts) {
+      const machine = { host, sshPort: 22, remotePort: 11434 };
+      byKey.set(sshMachineKey(machine), { ...machine, source: "ssh-config" });
+    }
+    for (const machine of savedSshMachines()) {
+      byKey.set(sshMachineKey(machine), { ...machine, source: "saved" });
+    }
+    return [...byKey.values()];
+  };
   const pairing = {
     code: normalizePairingCode(options.pairingCode ?? ""),
     expiresAt: options.pairingCodeExpiresAt ?? Date.now() + 10 * 60 * 1000,
@@ -410,6 +710,10 @@ export function createBackendServer(options: ServerOptions) {
   const shellRuns = new Map<
     string,
     { workspaceId: string; outcome?: unknown; error?: string }
+  >();
+  const terminals = new Map<
+    string,
+    { workspaceId: string; proc: pty.IPty; output: string; exited?: number }
   >();
   const managers = new Map<string, EngineManager>();
   const clients = new Map<string, Set<WebSocket>>();
@@ -425,6 +729,8 @@ export function createBackendServer(options: ServerOptions) {
         args: [options.enginePath, entry.path],
         env: {
           ...process.env,
+          ...secrets.env(),
+          OLLAMA_URL: options.ollamaUrl,
           AKHO_TOKEN: undefined,
           CONTINUE_GLOBAL_DIR: join(options.dataDir, "global"),
           CONTINUE_USER_DATA_DIR: join(options.dataDir, "global"),
@@ -466,7 +772,9 @@ export function createBackendServer(options: ServerOptions) {
       }
       if (url.pathname === "/api/pairing/exchange") {
         if (req.headers.origin) {
-          return sendJson(res, 403, { error: "pairing is restricted to origin-less native clients" });
+          return sendJson(res, 403, {
+            error: "pairing is restricted to origin-less native clients",
+          });
         }
         if (req.method !== "POST") {
           return sendJson(res, 405, { error: "method not allowed" });
@@ -504,30 +812,52 @@ export function createBackendServer(options: ServerOptions) {
       if (!authorized(req, options.token)) {
         return sendJson(res, 401, { error: "unauthorized" });
       }
-      if (isMutationMethod(req.method)) {
-        const origin = req.headers.origin;
-        if (origin ? !isAllowedOrigin(origin, options.allowedOrigins) : !authorizedWs(req, options.token)) {
-          return sendJson(res, 403, { error: "untrusted or missing request origin" });
-        }
+      if (
+        req.headers.origin &&
+        !isAllowedOrigin(req.headers.origin, options.allowedOrigins)
+      ) {
+        return sendJson(res, 403, { error: "untrusted request origin" });
+      }
+      if (
+        isMutationMethod(req.method) &&
+        !req.headers.origin &&
+        !authorizedWs(req, options.token)
+      ) {
+        return sendJson(res, 403, { error: "missing request origin" });
       }
       if (url.pathname === "/api/ollama/health" && req.method === "GET") {
-        const configured =
-          process.env.OLLAMA_URL ??
-          process.env.OLLAMA_HOST ??
-          "http://localhost:11434";
         try {
-          const base = configured.endsWith("/") ? configured : `${configured}/`;
-          const response = await fetch(new URL("api/tags", base), {
-            signal: AbortSignal.timeout(5000),
-          });
-          if (!response.ok) return sendJson(res, 503, { ok: false, status: response.status });
-          const payload = (await response.json()) as { models?: unknown[] };
+          const response = await fetch(
+            new URL("api/tags", `${options.ollamaUrl}/`),
+            { signal: AbortSignal.timeout(5000) },
+          );
+          if (!response.ok) {
+            return sendJson(res, 503, {
+              ok: false,
+              url: options.ollamaUrl,
+              models: [],
+              status: response.status,
+            });
+          }
+          const payload = (await response.json()) as {
+            models?: { name?: string }[];
+          };
+          const models = (payload.models ?? [])
+            .map((model) => model.name)
+            .filter((name): name is string => Boolean(name));
           return sendJson(res, 200, {
             ok: true,
-            modelCount: Array.isArray(payload.models) ? payload.models.length : 0,
+            url: options.ollamaUrl,
+            models,
+            modelCount: models.length,
           });
         } catch (error) {
-          return sendJson(res, 503, { ok: false, error: String((error as Error)?.message ?? error) });
+          return sendJson(res, 503, {
+            ok: false,
+            url: options.ollamaUrl,
+            models: [],
+            error: String((error as Error)?.message ?? error),
+          });
         }
       }
       if (url.pathname === "/api/capabilities" && req.method === "GET") {
@@ -535,22 +865,209 @@ export function createBackendServer(options: ServerOptions) {
       }
       if (url.pathname === "/api/ssh/status" && req.method === "GET") {
         return sendJson(res, 200, {
-          capability: false,
-          state: "disconnected",
-          detail: capabilities().ssh.reason,
+          capability: true,
+          configPath: options.sshConfigPath,
+          hosts: knownSshMachines().map((machine) => {
+            const tunnel = sshTunnels.get(sshMachineKey(machine));
+            return {
+              ...machine,
+              connected: Boolean(tunnel),
+              models: tunnel?.models ?? [],
+              ...(tunnel
+                ? { ollamaUrl: `http://127.0.0.1:${tunnel.localPort}` }
+                : {}),
+            };
+          }),
+          warning: HOST_WARNING,
         });
       }
       if (url.pathname === "/api/ssh/connect" && req.method === "POST") {
-        return sendJson(res, 501, {
-          ok: false,
-          error: capabilities().ssh.reason,
-          capability: "ssh.connect",
+        const body = JSON.parse(await readBody(req));
+        let machine: SshMachine;
+        try {
+          const known = knownSshMachines().find(
+            (entry) =>
+              entry.host === String(body?.host ?? "") &&
+              (body?.user === undefined ||
+                (entry.user ?? "") === String(body.user ?? "")),
+          );
+          machine = validateSshMachine({
+            host: body?.host,
+            user: body?.user ?? known?.user,
+            sshPort: body?.sshPort ?? known?.sshPort ?? 22,
+            remotePort: body?.remotePort ?? known?.remotePort ?? 11434,
+          });
+        } catch (error) {
+          return sendJson(res, 400, {
+            ok: false,
+            connected: false,
+            models: [],
+            error: String((error as Error)?.message ?? error),
+          });
+        }
+        const key = sshMachineKey(machine);
+        if (body?.save) saveSshMachine(machine);
+        if (body?.disconnect) {
+          sshTunnels.get(key)?.child.kill();
+          sshTunnels.delete(key);
+          try {
+            purgeSshProviderModels(machine.host);
+          } catch {}
+          for (const manager of managers.values()) {
+            void manager.restart().catch(() => undefined);
+          }
+          return sendJson(res, 200, {
+            ok: true,
+            ...machine,
+            connected: false,
+            models: [],
+          });
+        }
+        const existing = sshTunnels.get(key);
+        if (existing) {
+          return sendJson(res, 200, {
+            ok: true,
+            ...machine,
+            connected: true,
+            models: existing.models,
+            ollamaUrl: `http://127.0.0.1:${existing.localPort}`,
+          });
+        }
+        let localPort =
+          18100 +
+          (createHash("sha256").update(key).digest().readUInt16BE(0) % 500);
+        while (
+          [...sshTunnels.values()].some(
+            (tunnel) => tunnel.localPort === localPort,
+          )
+        ) {
+          localPort += 1;
+        }
+        const destination = machine.user
+          ? `${machine.user}@${machine.host}`
+          : machine.host;
+        const child = spawn(
+          "ssh",
+          [
+            "-F",
+            options.sshConfigPath,
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "ConnectTimeout=10",
+            "-o",
+            "ExitOnForwardFailure=yes",
+            "-o",
+            "ServerAliveInterval=15",
+            "-o",
+            "StrictHostKeyChecking=accept-new",
+            "-o",
+            `UserKnownHostsFile=${join(options.dataDir, "known_hosts")}`,
+            "-p",
+            String(machine.sshPort),
+            "-N",
+            "-L",
+            `127.0.0.1:${localPort}:127.0.0.1:${machine.remotePort}`,
+            destination,
+          ],
+          { stdio: ["ignore", "ignore", "pipe"] },
+        );
+        let stderr = "";
+        child.stderr?.on("data", (chunk) => {
+          stderr = (stderr + String(chunk)).slice(-2000);
         });
+        let models: string[] | undefined;
+        let approvalUrl: string | undefined;
+        for (let attempt = 0; attempt < 40 && !models; attempt++) {
+          if (child.exitCode !== null) break;
+          approvalUrl = stderr.match(
+            /https:\/\/(?:login\.tailscale\.com|[^\s]*tailscale[^\s]*)\/[^\s]+/,
+          )?.[0];
+          if (approvalUrl) break;
+          try {
+            const response = await fetch(
+              `http://127.0.0.1:${localPort}/api/tags`,
+              { signal: AbortSignal.timeout(2000) },
+            );
+            if (response.ok) {
+              const payload = (await response.json()) as {
+                models?: { name?: string }[];
+              };
+              models = (payload.models ?? [])
+                .map((model) => model.name)
+                .filter((name): name is string => Boolean(name));
+            }
+          } catch {}
+          if (!models) await new Promise((r) => setTimeout(r, 500));
+        }
+        if (!models) {
+          child.kill();
+          const detail = stderr
+            .split(/\r?\n/)
+            .filter(
+              (line) =>
+                line.trim() && !line.includes("Warning: Permanently added"),
+            )
+            .join(" ")
+            .trim();
+          return sendJson(res, approvalUrl ? 409 : 502, {
+            ok: false,
+            ...machine,
+            connected: false,
+            models: [],
+            ...(approvalUrl ? { approvalUrl } : {}),
+            error: approvalUrl
+              ? `Tailscale check approval needed for ${machine.host}: ${approvalUrl}`
+              : detail ||
+                `SSH tunnel did not reach Ollama on ${machine.host} loopback port ${machine.remotePort}`,
+          });
+        }
+        sshTunnels.set(key, { child, localPort, models, machine });
+        child.on("exit", () => {
+          if (sshTunnels.get(key)?.child !== child) return;
+          sshTunnels.delete(key);
+          try {
+            purgeSshProviderModels(machine.host);
+          } catch {}
+          for (const manager of managers.values()) {
+            void manager.restart().catch(() => undefined);
+          }
+        });
+        return sendJson(res, 200, {
+          ok: true,
+          ...machine,
+          connected: true,
+          models,
+          ollamaUrl: `http://127.0.0.1:${localPort}`,
+        });
+      }
+      if (url.pathname === "/api/secrets" && req.method === "GET") {
+        return sendJson(res, 200, { names: secrets.names() });
+      }
+      if (url.pathname === "/api/secrets" && req.method === "POST") {
+        const body = JSON.parse(await readBody(req));
+        try {
+          secrets.set(String(body?.name ?? ""), String(body?.value ?? ""));
+        } catch (error) {
+          return sendJson(res, 400, {
+            error: String((error as Error)?.message ?? error),
+          });
+        }
+        for (const manager of managers.values()) {
+          void manager.restart().catch(() => undefined);
+        }
+        return sendJson(res, 201, { ok: true, names: secrets.names() });
+      }
+      if (url.pathname === "/api/secrets" && req.method === "DELETE") {
+        const body = JSON.parse(await readBody(req));
+        secrets.delete(String(body?.name ?? ""));
+        return sendJson(res, 200, { ok: true, names: secrets.names() });
       }
       if (url.pathname === "/api/workspaces" && req.method === "GET") {
         return sendJson(res, 200, {
           workspaces: registry.list(),
           root: registry.rootPath(),
+          warning: HOST_WARNING,
         });
       }
       if (url.pathname === "/api/folders" && req.method === "GET") {
@@ -578,7 +1095,7 @@ export function createBackendServer(options: ServerOptions) {
         }
       }
       const actionMatch = url.pathname.match(
-        /^\/api\/workspaces\/([^/]+)\/(git|shell\/argv|shell\/raw|shell\/cancel|shell\/([^/]+))$/,
+        /^\/api\/workspaces\/([^/]+)\/(git|shell\/argv|shell\/raw|shell\/cancel|shell\/([^/]+)|terminal|terminal\/([^/]+)\/(input|output|resize|kill))$/,
       );
       if (actionMatch) {
         const entry = registry.get(decodeURIComponent(actionMatch[1]));
@@ -595,6 +1112,84 @@ export function createBackendServer(options: ServerOptions) {
             });
           }
           return sendJson(res, 200, await handleGitRequest(entry.path, body));
+        }
+        if (action === "terminal" && req.method === "POST") {
+          const body = JSON.parse((await readBody(req)) || "{}");
+          const cols = Math.min(400, Math.max(20, Number(body.cols) || 80));
+          const rows = Math.min(200, Math.max(5, Number(body.rows) || 24));
+          const rcPath = join(options.dataDir, "terminal-rc.sh");
+          writeFileSync(
+            rcPath,
+            [
+              "akho_host_pwd() {",
+              "  case \"$PWD\" in",
+              "    /workspace) echo \"$AKHO_DISPLAY_PATH\" ;;",
+              "    /workspace/*) echo \"$AKHO_DISPLAY_PATH${PWD#/workspace}\" ;;",
+              "    /host) echo \"${AKHO_HOST_PREFIX:-/}\" ;;",
+              "    /host/*) if [ \"$AKHO_HOST_PREFIX\" = \"/\" ]; then echo \"${PWD#/host}\"; else echo \"$AKHO_HOST_PREFIX${PWD#/host}\"; fi ;;",
+              "    *) echo \"$PWD\" ;;",
+              "  esac",
+              "}",
+              "pwd() { akho_host_pwd; }",
+              "PS1='\\[\\e[32m\\]akho\\[\\e[0m\\]:\\[\\e[34m\\]$(akho_host_pwd)\\[\\e[0m\\]$ '",
+              "",
+            ].join("\n"),
+          );
+          const proc = pty.spawn(
+            process.env.SHELL || "bash",
+            ["--rcfile", rcPath, "-i"],
+            {
+              name: "xterm-256color",
+              cols,
+              rows,
+              cwd: entry.path,
+              env: {
+                ...process.env,
+                TERM: "xterm-256color",
+                AKHO_DISPLAY_PATH: entry.displayPath,
+                AKHO_HOST_PREFIX: options.hostPathPrefix,
+              },
+            },
+          );
+          const id = randomBytes(8).toString("hex");
+          const session = { workspaceId: entry.id, proc, output: "", exited: undefined as number | undefined };
+          terminals.set(id, session);
+          proc.onData((data) => {
+            session.output = (session.output + data).slice(-200000);
+          });
+          proc.onExit(({ exitCode }) => { session.exited = exitCode; });
+          return sendJson(res, 201, { id, cols, rows });
+        }
+        if (action.startsWith("terminal/")) {
+          const session = terminals.get(decodeURIComponent(actionMatch[4] ?? ""));
+          if (!session || session.workspaceId !== entry.id)
+            return sendJson(res, 404, { error: "unknown terminal" });
+          const op = actionMatch[5];
+          if (op === "output" && req.method === "GET") {
+            const offset = Math.max(0, Number(url.searchParams.get("offset")) || 0);
+            return sendJson(res, 200, {
+              data: session.output.slice(offset),
+              offset: session.output.length,
+              exited: session.exited ?? null,
+            });
+          }
+          const body = JSON.parse((await readBody(req)) || "{}");
+          if (op === "input" && req.method === "POST") {
+            session.proc.write(String(body.data ?? ""));
+            return sendJson(res, 200, { ok: true });
+          }
+          if (op === "resize" && req.method === "POST") {
+            const cols = Math.min(400, Math.max(20, Number(body.cols) || 80));
+            const rows = Math.min(200, Math.max(5, Number(body.rows) || 24));
+            try { session.proc.resize(cols, rows); } catch {}
+            return sendJson(res, 200, { ok: true, cols, rows });
+          }
+          if (op === "kill" && req.method === "POST") {
+            try { session.proc.kill(); } catch {}
+            terminals.delete(decodeURIComponent(actionMatch[4] ?? ""));
+            return sendJson(res, 200, { ok: true });
+          }
+          return sendJson(res, 405, { error: "method not allowed" });
         }
         if (action === "shell/raw" && req.method === "POST") {
           return sendJson(res, 501, {
@@ -861,7 +1456,9 @@ export function installPluginSkills(env: NodeJS.ProcessEnv = process.env) {
   if (!pluginsDir) return 0;
   const source = join(pluginsDir, "skills");
   if (!existsSync(source)) return 0;
-  const globalDir = env.CONTINUE_GLOBAL_DIR ?? join(env.AKHO_DATA_DIR ?? ".akho-data", "global");
+  const globalDir =
+    env.CONTINUE_GLOBAL_DIR ??
+    join(env.AKHO_DATA_DIR ?? ".akho-data", "global");
   const target = join(globalDir, "skills");
   mkdirSync(target, { recursive: true });
   installBundledSkills(source, target);

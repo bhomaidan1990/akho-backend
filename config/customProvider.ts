@@ -303,12 +303,15 @@ export function addCustomProviderModel(
 
   const modelEntry: Record<string, unknown> = {
     name: requestedName,
-    provider: "openai",
+    provider: input.provider === "ollama" ? "ollama" : "openai",
     model: input.model.trim(),
     apiBase,
     ...(secretRef ? { apiKey: secretRef } : {}),
     ...(input.contextLength && input.contextLength > 0
       ? { contextLength: Math.floor(input.contextLength) }
+      : {}),
+    ...(input.origin === "ssh"
+      ? { origin: "ssh", originName: input.originName?.trim() || requestedName }
       : {}),
     roles: ["chat", "edit", "apply"],
   };
@@ -320,7 +323,7 @@ export function addCustomProviderModel(
   const existing: any[] = doc.toJSON()?.models ?? [];
   const duplicate = existing.find(
     (m) =>
-      m?.provider === "openai" &&
+      m?.provider === modelEntry.provider &&
       m?.model === modelEntry.model &&
       m?.apiBase === apiBase,
   );
@@ -336,9 +339,22 @@ export function addCustomProviderModel(
         (secretName ? "; the stored token was updated in the keychain." : "."),
     };
   }
+  // Re-registering an SSH model replaces its stale entry from an
+  // older registration shape (for example provider openai with a
+  // /v1 base, which never read Ollama model metadata).
+  const isStale = (m: any) =>
+    input.origin === "ssh" &&
+    m?.origin === "ssh" &&
+    m?.model === modelEntry.model &&
+    String(m?.originName ?? "") === String(modelEntry.originName ?? "") &&
+    (m?.provider !== modelEntry.provider || m?.apiBase !== apiBase);
+  const kept = existing.filter((m) => !isStale(m));
+  for (let i = existing.length - 1; i >= 0; i--) {
+    if (isStale(existing[i])) doc.deleteIn(["models", i]);
+  }
   modelEntry.name = uniqueName(
     requestedName,
-    new Set(existing.map((m) => m?.name).filter(Boolean)),
+    new Set(kept.map((m) => m?.name).filter(Boolean)),
   );
   if (!doc.has("models")) {
     doc.set("models", []);
@@ -369,7 +385,8 @@ export function parseSecretRefName(value: unknown): string | undefined {
 
 function isCustomEntry(entry: any): boolean {
   return (
-    entry?.provider === "openai" &&
+    (entry?.provider === "openai" ||
+      (entry?.provider === "ollama" && entry?.origin === "ssh")) &&
     typeof entry?.apiBase === "string" &&
     entry.apiBase.trim() !== "" &&
     typeof entry?.model === "string"
@@ -404,8 +421,12 @@ function toInfo(entry: any): CustomProviderModelInfo {
     name: entryName(entry),
     model: entry.model,
     apiBase: entry.apiBase,
+    provider: entry.provider,
     ...(typeof entry.contextLength === "number" && entry.contextLength > 0
       ? { contextLength: entry.contextLength }
+      : {}),
+    ...(entry.origin === "ssh"
+      ? { origin: "ssh" as const, originName: String(entry.originName ?? "") }
       : {}),
     hasKey: apiKey !== "",
     ...(apiKey !== "" && !parseSecretRefName(apiKey)
@@ -553,7 +574,10 @@ export function updateCustomProviderModel(
     next.title = name;
     delete next.name;
   }
-  next.provider = "openai";
+  next.provider =
+    current.provider === "ollama" && current.origin === "ssh"
+      ? "ollama"
+      : "openai";
   next.model = model;
   next.apiBase = apiBase;
   if (input.contextLength !== undefined) {
@@ -625,4 +649,22 @@ export function removeCustomProviderModel(
     hasKey: false,
     ...(removedSecretNames.length ? { removedSecretNames } : {}),
   };
+}
+
+/** SSH model names are live discovery only: purge stored entries. */
+export function purgeSshProviderModels(originName?: string): number {
+  const loaded = loadPrimaryConfig();
+  const stale = loaded.models
+    .map((model, index) => ({ model, index }))
+    .filter(
+      ({ model }) =>
+        model?.origin === "ssh" &&
+        (!originName || String(model.originName ?? "") === originName),
+    );
+  for (const { index } of stale.reverse()) {
+    if (loaded.kind === "yaml") loaded.doc!.deleteIn(["models", index]);
+    else loaded.json.models.splice(index, 1);
+  }
+  if (stale.length) writeLoadedConfig(loaded);
+  return stale.length;
 }
