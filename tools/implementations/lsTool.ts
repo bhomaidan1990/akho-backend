@@ -64,6 +64,9 @@ export function lsPatternMatches(pattern: string, entry: string) {
 }
 
 export const lsToolImpl: ToolImpl = async (args, extras) => {
+  if (extras.abortSignal?.aborted) {
+    throw new DOMException("Aborted", "AbortError");
+  }
   let dirPath = resolveLsToolDirPath(args?.dirPath);
   let resolvedPath = await resolveInputPath(extras.ide, dirPath);
   let correctionNote = "";
@@ -157,6 +160,7 @@ export const lsToolImpl: ToolImpl = async (args, extras) => {
     returnRelativeUrisPaths: true,
     include: directoriesOnly ? "dirs" : "both",
     recursive,
+    signal: extras.abortSignal,
     overrideDefaultIgnores: ignore(), // Show all directories including dist/, build/, etc.
   });
 

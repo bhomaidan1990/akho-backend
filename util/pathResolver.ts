@@ -6,6 +6,29 @@ import { IDE } from "..";
 import { resolveRelativePathInDir } from "../internal/util/ideUtils";
 import { findUriInDirs } from "../internal/util/uri";
 
+// The UI and the model see host paths (for example
+// /home/user/project), while the backend container sees the host
+// filesystem mounted at AKHO_HOST_ROOT (for example /host) with
+// AKHO_HOST_PATH as the host prefix it represents (for example /).
+// Translate host absolute paths into the mount so tools do not
+// wait on an outside-workspace read approval for a path that is
+// the workspace itself. Display keeps the host path.
+export function hostPathToContainerPath(inputPath: string): string | null {
+  const hostRoot = process.env.AKHO_HOST_ROOT;
+  if (!hostRoot || !path.isAbsolute(inputPath)) return null;
+  const hostPrefix = process.env.AKHO_HOST_PATH || "/";
+  const rel = path.relative(hostPrefix, inputPath);
+  if (rel.startsWith("..") || path.isAbsolute(rel)) return null;
+  if (inputPath === hostRoot || inputPath.startsWith(hostRoot + "/")) {
+    return null;
+  }
+  // The default empty workspace lives in the container, not on the host.
+  if (inputPath === "/workspace" || inputPath.startsWith("/workspace/")) {
+    return null;
+  }
+  return rel ? path.join(hostRoot, rel) : hostRoot;
+}
+
 export interface ResolvedPath {
   uri: string;
   displayPath: string;
@@ -58,9 +81,13 @@ export async function resolveInputPath(
   // Handle file:// URIs
   if (trimmedPath.startsWith("file://")) {
     const displayPath = fileURLToPath(trimmedPath);
-    const isWithinWorkspace = await isUriWithinWorkspace(ide, trimmedPath);
+    const containerPath = hostPathToContainerPath(displayPath);
+    const uri = containerPath
+      ? pathToFileURL(containerPath).href
+      : trimmedPath;
+    const isWithinWorkspace = await isUriWithinWorkspace(ide, uri);
     return {
-      uri: trimmedPath,
+      uri,
       displayPath,
       isAbsolute: true,
       isWithinWorkspace,
@@ -79,6 +106,16 @@ export async function resolveInputPath(
     /^[a-zA-Z]:/.test(expandedPath);
 
   if (isAbsolute) {
+    const containerPath = hostPathToContainerPath(expandedPath);
+    if (containerPath) {
+      const uri = pathToFileURL(containerPath).href;
+      return {
+        uri,
+        displayPath: expandedPath,
+        isAbsolute: true,
+        isWithinWorkspace: await isUriWithinWorkspace(ide, uri),
+      };
+    }
     // Convert to file:// URI format
     const uri = pathToFileURL(expandedPath).href;
     const isWithinWorkspace = await isUriWithinWorkspace(ide, uri);
