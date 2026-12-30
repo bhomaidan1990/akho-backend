@@ -12,6 +12,7 @@ export interface WalkerOptions {
   source?: string;
   overrideDefaultIgnores?: Ignore;
   recursive?: boolean;
+  signal?: AbortSignal;
 }
 
 type Entry = [string, FileType];
@@ -110,6 +111,9 @@ class DFSWalker {
     const stack = [rootContext];
 
     for (let cur = stack.pop(); cur; cur = stack.pop()) {
+      if (this.options.signal?.aborted) {
+        throw new DOMException("Aborted", "AbortError");
+      }
       // Previous no caching approach:
       // const entries = await this.ide.listDir(cur.walkableEntry.uri);
       // const newIgnore = await getIgnoreContext(

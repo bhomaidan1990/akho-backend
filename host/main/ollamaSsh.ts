@@ -129,9 +129,9 @@ function sshFailureDetail(
     /timed out|timeout|banner exchange|operation timed/.test(text)
   ) {
     return (
-      `SSH connection to ${label} timed out after ${seconds}s. ` +
-      `Check Tailscale authentication and host reachability, then ` +
-      `click Connect again.`
+      `${label} appears offline: SSH timed out after ${seconds}s. ` +
+      `Check the machine is powered on and Tailscale is connected, ` +
+      `then click Connect again.`
     );
   }
   if (
@@ -140,9 +140,9 @@ function sshFailureDetail(
     )
   ) {
     return (
-      `SSH connection to ${label} failed: host unreachable. ` +
-      `Check the machine is online and Tailscale is connected, then ` +
-      `click Connect again.`
+      `${label} appears offline: host unreachable. ` +
+      `Check the machine is powered on and Tailscale is connected, ` +
+      `then click Connect again.`
     );
   }
   void elapsedMs;

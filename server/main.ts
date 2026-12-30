@@ -1018,8 +1018,13 @@ export function createBackendServer(options: ServerOptions) {
             ...(approvalUrl ? { approvalUrl } : {}),
             error: approvalUrl
               ? `Tailscale check approval needed for ${machine.host}: ${approvalUrl}`
-              : detail ||
-                `SSH tunnel did not reach Ollama on ${machine.host} loopback port ${machine.remotePort}`,
+              : /timed out|Connection timed out|No route to host|Network is unreachable|Could not resolve hostname/i.test(
+                    detail,
+                  )
+                ? `${machine.host} appears offline: SSH could not reach it. Check the machine is powered on and Tailscale is connected, then click Connect again.`
+                : /Permission denied|publickey/i.test(detail)
+                  ? `SSH authentication failed for ${machine.host}. Check the SSH key for this machine, then click Connect again.`
+                  : `SSH tunnel did not reach Ollama on ${machine.host} loopback port ${machine.remotePort}. Check Ollama is running there, then click Connect again.`,
           });
         }
         sshTunnels.set(key, { child, localPort, models, machine });

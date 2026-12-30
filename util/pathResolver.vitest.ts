@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import type { IDE } from "..";
 import { resolveInputPath } from "./pathResolver";
 
@@ -28,4 +28,29 @@ it.each([
     isAbsolute: true,
     isWithinWorkspace: false,
   });
+});
+
+it("translates a host absolute path into the host mount", async () => {
+  vi.stubEnv("AKHO_HOST_ROOT", "/host");
+  vi.stubEnv("AKHO_HOST_PATH", "/");
+  try {
+    const hostIde = {
+      getWorkspaceDirs: async () => ["file:///host/home/user/project"],
+      fileExists: async (uri: string) =>
+        uri === "file:///host/home/user/project",
+    } as unknown as IDE;
+    expect(
+      await resolveInputPath(hostIde, "/home/user/project"),
+    ).toEqual({
+      uri: "file:///host/home/user/project",
+      displayPath: "/home/user/project",
+      isAbsolute: true,
+      isWithinWorkspace: true,
+    });
+    expect(await resolveInputPath(hostIde, "/workspace")).toMatchObject({
+      uri: "file:///workspace",
+    });
+  } finally {
+    vi.unstubAllEnvs();
+  }
 });
