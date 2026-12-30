@@ -15,6 +15,8 @@ import {
   findMcpPreset,
   GITHUB_MCP_TOOLSETS,
   GITHUB_MCP_URL,
+  LOCAL_SWARM_ALLOWED_TOOLS,
+  LOCAL_SWARM_MCP_URL,
   isMcpPresetAdded,
   MCP_PRESETS,
   mcpPresetToolModalities,
@@ -753,6 +755,25 @@ describe("preset tool modality declarations (issue 446)", () => {
     expect(
       mcpPresetToolModalities(drawio, "create_new_diagram"),
     ).toBeUndefined();
+  });
+});
+
+describe("local-swarm-mcp preset", () => {
+  it("is streamable-http, disabled, secret-referenced, agent tools withheld", () => {
+    const preset = findMcpPreset("local-swarm-mcp");
+    expect(preset?.startDisabled).toBe(true);
+    expect(preset?.server).toMatchObject({
+      name: "local-swarm-mcp",
+      type: "streamable-http",
+      url: LOCAL_SWARM_MCP_URL,
+    });
+    expect(JSON.stringify(preset?.server)).toContain(
+      "secrets.LOCAL_SWARM_API_KEY",
+    );
+    expect(LOCAL_SWARM_ALLOWED_TOOLS).toContain("spawn_task");
+    expect(LOCAL_SWARM_ALLOWED_TOOLS).not.toContain("spawn_agent_task");
+    const policy = mcpPresetToolPolicy({ url: LOCAL_SWARM_MCP_URL });
+    expect(policy?.allowedTools).toEqual(LOCAL_SWARM_ALLOWED_TOOLS);
   });
 });
 

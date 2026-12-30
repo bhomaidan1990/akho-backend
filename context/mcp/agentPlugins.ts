@@ -188,7 +188,24 @@ export function validateManifest(value: unknown): {
 
 function isLoopback(hostname: string): boolean {
   const host = hostname.toLowerCase().replace(/^\[|\]$/g, "");
-  return host === "localhost" || host === "::1" || /^127\./.test(host);
+  if (host === "localhost" || host === "::1" || /^127\./.test(host)) {
+    return true;
+  }
+  // Private Docker network service names are single-label hostnames that
+  // only resolve inside the container network, never on the public internet.
+  if (/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(host)) return true;
+  const octets = host.split(".").map(Number);
+  if (
+    octets.length !== 4 ||
+    octets.some((o) => !Number.isInteger(o) || o < 0 || o > 255)
+  ) {
+    return false;
+  }
+  return (
+    octets[0] === 10 ||
+    (octets[0] === 172 && octets[1] >= 16 && octets[1] <= 31) ||
+    (octets[0] === 192 && octets[1] === 168)
+  );
 }
 
 export function validateServer(
