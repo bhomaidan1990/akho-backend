@@ -2,10 +2,15 @@ import { ContextItem } from "../..";
 import { deriveOrchestrationAvailability } from "../../internal/subagents/orchestrationAvailability";
 import { reconcileJournal, WorkerJournal } from "../../subagents/journal";
 import { asyncRunRegistry } from "../../subagents/registry";
+import {
+  findLocalSwarmToolCaller,
+  recoverLocalDelegations,
+} from "../../subagents/localDelegationRunner";
 
 import { ToolImpl } from ".";
 
 let restoredFromJournal = false;
+let localRecoveryStarted = false;
 
 /**
  * Startup reconciliation, run once per process on first async
@@ -41,6 +46,22 @@ export const delegateStatusImpl: ToolImpl = async (args, extras) => {
     );
   }
   ensureRestoredFromJournal();
+  if (!localRecoveryStarted) {
+    localRecoveryStarted = true;
+    const callTool = findLocalSwarmToolCaller();
+    if (callTool) {
+      try {
+        await recoverLocalDelegations({
+          journal: new WorkerJournal(),
+          callTool,
+        });
+        restoredFromJournal = false;
+        ensureRestoredFromJournal();
+      } catch {
+        // Recovery failure leaves journal history inspectable, no resubmit.
+      }
+    }
+  }
   const record = (args ?? {}) as Record<string, unknown>;
   const action = typeof record.action === "string" ? record.action : undefined;
   const runRef = typeof record.runRef === "string" ? record.runRef : "";

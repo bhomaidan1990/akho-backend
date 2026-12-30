@@ -47,13 +47,9 @@ import {
 import { WorkerJournal } from "../../subagents/journal";
 import {
   createLocalDelegationSubtaskRunner,
+  findLocalSwarmToolCaller,
   isLocalDelegationEligible,
 } from "../../subagents/localDelegationRunner";
-import { MCPManagerSingleton } from "../../context/mcp/MCPManagerSingleton";
-import {
-  LOCAL_SWARM_ALLOWED_TOOLS,
-  mcpPresetToolPolicy,
-} from "../../internal/context/mcp/mcpPresets";
 import { allocateWorkerBudgets } from "../../subagents/autoDelegation";
 import {
   ReservationManager,
@@ -273,46 +269,6 @@ export const delegateResearchImpl: ToolImpl = async (args, extras) => {
  * chat is never blocked. Inline rows show plan, worker, and
  * waiting or blocked dependency state through partial snapshots.
  */
-function localSwarmToolCaller() {
-  for (const connection of MCPManagerSingleton.getInstance()
-    .getAdapters()
-    .values()) {
-    const policy = mcpPresetToolPolicy(connection.options ?? {});
-    const tools = new Set(connection.tools.map((tool) => tool.name));
-    if (
-      policy?.id !== "local-swarm-mcp" ||
-      connection.status !== "connected" ||
-      !tools.has("spawn_task") ||
-      !tools.has("wait_task") ||
-      !tools.has("cancel_task") ||
-      tools.has("spawn_agent_task")
-    ) {
-      continue;
-    }
-    return async (tool: string, args: Record<string, unknown>) => {
-      if (
-        !(LOCAL_SWARM_ALLOWED_TOOLS as readonly string[]).includes(tool) ||
-        !tools.has(tool)
-      ) {
-        throw new Error(`Local delegation tool ${tool} is not allowlisted.`);
-      }
-      const result = await connection.callTool(tool, args);
-      if (result.isError) {
-        const text = Array.isArray(result.content)
-          ? result.content
-              .map((part: any) =>
-                part?.type === "text" ? String(part.text ?? "") : "",
-              )
-              .join("\n")
-          : "";
-        throw new Error(text || `Local delegation tool ${tool} failed.`);
-      }
-      return result.structuredContent ?? result;
-    };
-  }
-  return undefined;
-}
-
 interface DelegatePlanOptions {
   planVersion?: number;
   parentPlanVersion?: number;
@@ -732,7 +688,7 @@ async function delegatePlanImpl(
   };
   emit();
 
-  const localSwarmCallTool = localSwarmToolCaller();
+  const localSwarmCallTool = findLocalSwarmToolCaller();
   const nativeRunner = createPhaseASubtaskRunner({
     llm: extras.llm,
     modelForSubtask: (task) => taskAssignments.get(task.id),

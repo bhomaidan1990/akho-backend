@@ -172,6 +172,29 @@ describe("LocalDelegationAdapter", () => {
   });
 });
 
+it("cancel during submit cancels the external task once", async () => {
+  let release: (value: unknown) => void = () => undefined;
+  const calls: string[] = [];
+  const adapter = new LocalDelegationAdapter(async (tool: string) => {
+    calls.push(tool);
+    if (tool === "spawn_task") {
+      return new Promise((resolve) => {
+        release = resolve;
+      });
+    }
+    return {};
+  });
+  const submitted = adapter.submit("w-race", {
+    kind: "summarization",
+    prompt: "sum",
+  });
+  const cancelled = adapter.cancel("w-race");
+  release({ task_id: "ext-race" });
+  await expect(submitted).rejects.toThrow(/cancel/i);
+  await expect(cancelled).resolves.toBe(true);
+  expect(calls.filter((tool) => tool === "cancel_task")).toHaveLength(1);
+});
+
 describe("local delegation gate and recovery", () => {
   it("admits one concurrent delegated request, background waits", () => {
     const gate = new LocalDelegationGate();
@@ -225,5 +248,43 @@ describe("local delegation gate and recovery", () => {
     });
     expect(record.detail.length).toBe(500);
     expect(record.externalTaskId).toBe("ext-1");
+  });
+
+  it("background queue wakes after release, interactive jumps queued background", async () => {
+    const gate = new LocalDelegationGate();
+    const active = await gate.acquire("background");
+    const order: string[] = [];
+    const background = gate.acquire("background").then((release) => {
+      order.push("background");
+      return release;
+    });
+    const interactive = gate.acquire("interactive").then((release) => {
+      order.push("interactive");
+      return release;
+    });
+    expect(gate.snapshot()).toMatchObject({
+      active: 1,
+      queuedBackground: 1,
+      queuedInteractive: 1,
+    });
+    active();
+    const interactiveRelease = await interactive;
+    expect(order).toEqual(["interactive"]);
+    interactiveRelease();
+    const backgroundRelease = await background;
+    expect(order).toEqual(["interactive", "background"]);
+    backgroundRelease();
+  });
+
+  it("queued background abort removes it without blocking wakeup", async () => {
+    const gate = new LocalDelegationGate();
+    const active = await gate.acquire("interactive");
+    const controller = new AbortController();
+    const queued = gate.acquire("background", controller.signal);
+    controller.abort();
+    await expect(queued).rejects.toThrow(/cancel/i);
+    active();
+    const next = await gate.acquire("background");
+    next();
   });
 });

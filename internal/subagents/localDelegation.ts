@@ -220,6 +220,7 @@ export class LocalDelegationAdapter {
   private readonly submitted = new Map<string, string>();
   private readonly inflight = new Map<string, Promise<string>>();
   private readonly cancelled = new Set<string>();
+  private readonly externalCancelled = new Set<string>();
 
   constructor(
     private readonly callTool: McpToolCaller,
@@ -299,6 +300,8 @@ export class LocalDelegationAdapter {
   }
 
   private async cancelExternal(externalTaskId: string): Promise<boolean> {
+    if (this.externalCancelled.has(externalTaskId)) return true;
+    this.externalCancelled.add(externalTaskId);
     try {
       await this.callTool("cancel_task", { task_id: externalTaskId });
       return true;
@@ -521,50 +524,149 @@ export interface DelegationAdmission {
 }
 
 export class LocalDelegationGate {
-  private interactiveActive = 0;
+  private activePriority: DelegationPriority | undefined;
+  private queue: Array<{
+    priority: DelegationPriority;
+    resolve: (release: () => boolean) => void;
+    reject: (error: Error) => void;
+    signal?: AbortSignal;
+    onAbort?: () => void;
+  }> = [];
+  private sequence = 0;
 
   constructor(
     private readonly reservations = new ReservationManager(),
     private readonly maxConcurrent = 1,
   ) {}
 
+  snapshot(): {
+    active: number;
+    activePriority?: DelegationPriority;
+    queuedInteractive: number;
+    queuedBackground: number;
+  } {
+    return {
+      active: this.activePriority ? 1 : 0,
+      activePriority: this.activePriority,
+      queuedInteractive: this.queue.filter(
+        (entry) => entry.priority === "interactive",
+      ).length,
+      queuedBackground: this.queue.filter(
+        (entry) => entry.priority === "background",
+      ).length,
+    };
+  }
+
+  private grant(priority: DelegationPriority): (() => boolean) | undefined {
+    if (this.activePriority) return undefined;
+    if (
+      priority === "background" &&
+      this.queue.some((entry) => entry.priority === "interactive")
+    ) {
+      return undefined;
+    }
+    const result = this.reservations.tryAcquire(
+      `local-delegation-${++this.sequence}`,
+      [
+        {
+          poolKey: "local-delegation:local-swarm-mcp",
+          capacity: Math.max(1, this.maxConcurrent),
+        },
+      ],
+    );
+    if (!result.ok) return undefined;
+    this.activePriority = priority;
+    let released = false;
+    return () => {
+      if (released) return false;
+      released = true;
+      this.activePriority = undefined;
+      const releasedReservation = result.reservation.release();
+      this.pump();
+      return releasedReservation;
+    };
+  }
+
+  private pump(): void {
+    if (this.activePriority || this.queue.length === 0) return;
+    const index = this.queue.findIndex(
+      (entry) => entry.priority === "interactive",
+    );
+    const [entry] = this.queue.splice(index >= 0 ? index : 0, 1);
+    if (entry.signal && entry.onAbort) {
+      entry.signal.removeEventListener("abort", entry.onAbort);
+    }
+    if (entry.signal?.aborted) {
+      entry.reject(new Error("Local inference admission cancelled."));
+      this.pump();
+      return;
+    }
+    const release = this.grant(entry.priority);
+    if (!release) {
+      this.queue.unshift(entry);
+      return;
+    }
+    entry.resolve(release);
+  }
+
+  acquire(
+    priority: DelegationPriority,
+    signal?: AbortSignal,
+  ): Promise<() => boolean> {
+    if (signal?.aborted) {
+      return Promise.reject(new Error("Local inference admission cancelled."));
+    }
+    return new Promise((resolve, reject) => {
+      const entry = {
+        priority,
+        resolve,
+        reject,
+        signal,
+        onAbort: undefined as (() => void) | undefined,
+      };
+      entry.onAbort = () => {
+        const index = this.queue.indexOf(entry);
+        if (index >= 0) {
+          this.queue.splice(index, 1);
+          reject(new Error("Local inference admission cancelled."));
+          this.pump();
+        }
+      };
+      signal?.addEventListener("abort", entry.onAbort, { once: true });
+      this.queue.push(entry);
+      this.pump();
+    });
+  }
+
   tryAdmit(priority: DelegationPriority): DelegationAdmission {
-    if (priority === "background" && this.interactiveActive > 0) {
+    if (
+      priority === "background" &&
+      (this.activePriority === "interactive" ||
+        this.queue.some((entry) => entry.priority === "interactive"))
+    ) {
       return {
         admitted: false,
         reason: "Background delegation waits for interactive work.",
         release: () => false,
       };
     }
-    const result = this.reservations.tryAcquire("local-delegation", [
-      {
-        poolKey: "local-delegation:llamarack",
-        capacity: Math.max(1, this.maxConcurrent),
-      },
-    ]);
-    if (!result.ok) {
+    const release = this.grant(priority);
+    if (!release) {
       return {
         admitted: false,
-        reason: result.waitReason,
+        reason: "Local delegation capacity is in use, queued not started.",
         release: () => false,
       };
     }
-    if (priority === "interactive") this.interactiveActive += 1;
-    let released = false;
     return {
       admitted: true,
       reason: "Admitted by Akho delegation gate.",
-      release: () => {
-        if (released) return false;
-        released = true;
-        if (priority === "interactive") {
-          this.interactiveActive = Math.max(0, this.interactiveActive - 1);
-        }
-        return result.reservation.release();
-      },
+      release,
     };
   }
 }
+
+export const localInferenceScheduler = new LocalDelegationGate();
 
 export interface RecoveryDecision {
   state: AkhoWorkerState;
@@ -603,7 +705,27 @@ export function classifyDelegationRecovery(input: {
       reason: "Delegated task timed out, late result is discarded.",
     };
   }
-  const state = mapExternalTaskState(input.externalState ?? "failed");
+  if (!input.externalState) {
+    return {
+      state: "interrupted",
+      retryAllowed: false,
+      reason: "External task state missing, failing closed, no duplicate.",
+    };
+  }
+  if (
+    ["interrupted", "not-found", "not_found", "missing"].includes(
+      input.externalState,
+    )
+  ) {
+    return {
+      state: "interrupted",
+      retryAllowed: input.idempotent,
+      reason: input.idempotent
+        ? "External task lost after restart, safe idempotent retry allowed."
+        : "External task lost after restart, history preserved, no retry.",
+    };
+  }
+  const state = mapExternalTaskState(input.externalState);
   return {
     state,
     retryAllowed: state === "failed" && input.idempotent,

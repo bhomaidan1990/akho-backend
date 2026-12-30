@@ -29,6 +29,7 @@ import type { ContextItem } from "../internal/index";
 import { fetchwithRequestOptions } from "./openai-adapters/fetch";
 
 import { TTS } from "../util/tts";
+import { localInferenceScheduler } from "../internal/subagents/localDelegation";
 
 const ABORT_DRAIN_TIMEOUT_MS = 5000;
 
@@ -340,6 +341,7 @@ export async function* llmStreamChat(
     },
   };
 
+  let releaseLocalInference: (() => boolean) | undefined;
   try {
     const describedMessages = await describeAttachedImages(
       msg.data.messages,
@@ -389,6 +391,12 @@ export async function* llmStreamChat(
     // Same assembly API as llm/compileChat; idempotent, so GUI
     // precompiled messages (already injected) are not injected twice,
     // while direct streamChat callers still get memory.
+    if (model.underlyingProviderName === "llamarack") {
+      releaseLocalInference = await localInferenceScheduler.acquire(
+        "interactive",
+        abortController.signal,
+      );
+    }
     const gen = model.streamChat(
       messages,
       abortController.signal,
@@ -470,5 +478,7 @@ export async function* llmStreamChat(
   } catch (error) {
     // Moved error handling that was here to GUI, keeping try/catch for clean diff
     throw error;
+  } finally {
+    releaseLocalInference?.();
   }
 }
