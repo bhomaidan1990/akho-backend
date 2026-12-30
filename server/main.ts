@@ -789,6 +789,7 @@ export function createBackendServer(options: ServerOptions) {
           CONTINUE_GLOBAL_DIR: join(options.dataDir, "global"),
           CONTINUE_USER_DATA_DIR: join(options.dataDir, "global"),
           CONTINUE_WORKSPACE_ID: entry.id,
+          AKHO_WORKSPACE_HOST_PATH: entry.hostPath ?? entry.path,
           CONTINUE_ENGINE_GENERATION: String(generation),
         },
       }),

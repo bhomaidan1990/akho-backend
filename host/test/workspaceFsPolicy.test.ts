@@ -702,3 +702,23 @@ for (const corpusCase of WINDOWS_CORPUS) {
     }
   });
 }
+
+test("host alias root maps to the registered workspace root", () => {
+  const alias = createWorkspaceFsPolicy({
+    workspaceRoot: ws,
+    workspaceAliasRoot: "/host-alias/workspace",
+    onDeny: () => {},
+  });
+  assert.equal(
+    alias.authorize("/host-alias/workspace/.continue/plans/p1/PLAN.md", "write"),
+    path.join(ws, ".continue/plans/p1/PLAN.md"),
+  );
+  assert.equal(
+    alias.lexicalPath("/host-alias/workspace/src/index.ts"),
+    path.join(ws, "src/index.ts"),
+  );
+  assert.throws(
+    () => alias.authorize("/host-alias/other/PLAN.md", "write"),
+    WorkspaceFsPolicyError,
+  );
+});

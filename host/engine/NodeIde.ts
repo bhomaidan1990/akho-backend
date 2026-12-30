@@ -110,10 +110,12 @@ export class NodeIde extends FileSystemIde {
     super(workspaceUri);
     this.fsPolicy = createWorkspaceFsPolicy({
       workspaceRoot: workspaceUri,
+      workspaceAliasRoot: process.env.AKHO_WORKSPACE_HOST_PATH || undefined,
       readOnlyRoots: this.readOnlyRoots,
     });
     const skillPolicy = createWorkspaceFsPolicy({
       workspaceRoot: workspaceUri,
+      workspaceAliasRoot: process.env.AKHO_WORKSPACE_HOST_PATH || undefined,
       readOnlyRoots: [
         ...defaultContinueReadRoots(),
         join(homedir(), ".agents", "skills"),
