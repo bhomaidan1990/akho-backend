@@ -114,6 +114,8 @@ function makeOrchestrator(
     submitAfterToolSteps?: number;
     maxContextTokens?: number;
     journal?: WorkerJournal;
+    recordDir?: string;
+    runId?: string;
   } = {},
 ) {
   const snapshots: unknown[] = [];
@@ -122,7 +124,8 @@ function makeOrchestrator(
     tools: [],
     executeTool:
       options.executeTool ?? (async () => "tool output with evidence"),
-    recordDir: recordDir(),
+    recordDir: options.recordDir ?? recordDir(),
+    runId: options.runId,
     runTimeoutMs: options.runTimeoutMs,
     maxStepsPerWorker: options.maxStepsPerWorker,
     submitAfterToolSteps: options.submitAfterToolSteps,
@@ -150,6 +153,34 @@ describe("SubagentOrchestrator", () => {
     expect(worker.result?.findings[0].evidence[0].line).toBe(410);
     expect(worker.toolsCalled).toContain("grep_search");
     expect(worker.toolsAllowed.length).toBeLessThanOrEqual(8);
+  });
+
+  it("merges parallel single-worker snapshots sharing one run id", async () => {
+    const dir = recordDir();
+    const first = makeOrchestrator([submitTurn], {
+      recordDir: dir,
+      runId: "plan-shared",
+    });
+    const second = makeOrchestrator([submitTurn], {
+      recordDir: dir,
+      runId: "plan-shared",
+    });
+    await Promise.all([
+      first.orchestrator.startRun([
+        { title: "One", prompt: "one", workerId: "task-one" },
+      ]),
+      second.orchestrator.startRun([
+        { title: "Two", prompt: "two", workerId: "task-two" },
+      ]),
+    ]);
+    const record = JSON.parse(
+      fs.readFileSync(path.join(dir, "plan-shared.json"), "utf8"),
+    );
+    expect(
+      record.workers
+        .map((worker: { workerId: string }) => worker.workerId)
+        .sort(),
+    ).toEqual(["task-one", "task-two"]);
   });
 
   it("forces a submit-only phase after 6 tool steps", async () => {

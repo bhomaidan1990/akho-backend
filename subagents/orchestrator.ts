@@ -2,12 +2,7 @@ import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-import type {
-  ChatMessage,
-  ILLM,
-  Tool,
-  ToolCallDelta,
-} from "../internal/index";
+import type { ChatMessage, ILLM, Tool, ToolCallDelta } from "../internal/index";
 import {
   capTotalResults,
   clampMaxWorkers,
@@ -653,8 +648,29 @@ export class SubagentOrchestrator {
     try {
       fs.mkdirSync(this.recordDir, { recursive: true });
       const file = path.join(this.recordDir, `${snapshot.runId}.json`);
-      const tmp = `${file}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify(snapshot, null, 2), {
+      let merged = snapshot;
+      try {
+        const existing = JSON.parse(
+          fs.readFileSync(file, "utf8"),
+        ) as WorkerRunSnapshot;
+        if (
+          existing.runId === snapshot.runId &&
+          Array.isArray(existing.workers)
+        ) {
+          const byId = new Map(existing.workers.map((w) => [w.workerId, w]));
+          for (const worker of snapshot.workers)
+            byId.set(worker.workerId, worker);
+          merged = {
+            ...snapshot,
+            createdAt: Math.min(existing.createdAt, snapshot.createdAt),
+            workers: [...byId.values()],
+          };
+        }
+      } catch {
+        // No readable prior record for this run; write this snapshot.
+      }
+      const tmp = `${file}.${process.pid}.${randomUUID()}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(merged, null, 2), {
         mode: 0o600,
       });
       fs.renameSync(tmp, file);
