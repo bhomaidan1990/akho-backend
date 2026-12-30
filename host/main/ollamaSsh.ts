@@ -57,6 +57,18 @@ export function validateSsh(input: SshConnection): SshConnection {
     // on app startup. Legacy autoConnect:true is ignored.
     autoConnect: false,
     startOllama: input.startOllama === true,
+    parallelSlots:
+      Number.isInteger(input.parallelSlots) &&
+      input.parallelSlots! >= 1 &&
+      input.parallelSlots! <= 16
+        ? input.parallelSlots
+        : undefined,
+    maxLoadedModels:
+      Number.isInteger(input.maxLoadedModels) &&
+      input.maxLoadedModels! >= 1 &&
+      input.maxLoadedModels! <= 8
+        ? input.maxLoadedModels
+        : undefined,
   };
 }
 
@@ -250,7 +262,7 @@ export function watchOllamaSsh(
           ssh.host,
           ...(ssh.startOllama
             ? [
-                `exec env OLLAMA_HOST=${loopback}:${ssh.remotePort} ollama serve`,
+                `exec env OLLAMA_HOST=${loopback}:${ssh.remotePort} OLLAMA_NUM_PARALLEL=${ssh.parallelSlots ?? 1} OLLAMA_MAX_LOADED_MODELS=${ssh.maxLoadedModels ?? 1} ollama serve`,
               ]
             : []),
         ],

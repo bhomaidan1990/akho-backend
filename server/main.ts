@@ -920,6 +920,79 @@ export function createBackendServer(options: ServerOptions) {
     }
     return [...byKey.values()];
   };
+  const ollamaParallelFile = join(options.dataDir, "ollama-parallel.json");
+  const ollamaParallelSettings = (): Record<string, any> => {
+    try {
+      const parsed = JSON.parse(readFileSync(ollamaParallelFile, "utf8"));
+      return parsed && typeof parsed === "object" ? parsed : {};
+    } catch {
+      return {};
+    }
+  };
+  const validateOllamaParallel = (input: any) => {
+    const scope = String(input?.scope ?? "local").trim();
+    if (!/^[a-z0-9][a-z0-9_.-]{0,127}$/i.test(scope) && !/^https?:\/\//i.test(scope)) {
+      throw new Error("Ollama scope must be a device name or endpoint URL.");
+    }
+    const parallelSlots = Number(input?.parallelSlots ?? 1);
+    const maxLoadedModels = Number(input?.maxLoadedModels ?? 1);
+    const contextWarningTokens = Number(input?.contextWarningTokens ?? 32768);
+    if (!Number.isInteger(parallelSlots) || parallelSlots < 1 || parallelSlots > 16) {
+      throw new Error("Parallel slots must be a whole number from 1 to 16.");
+    }
+    if (!Number.isInteger(maxLoadedModels) || maxLoadedModels < 1 || maxLoadedModels > 8) {
+      throw new Error("Max loaded models must be a whole number from 1 to 8.");
+    }
+    if (!Number.isInteger(contextWarningTokens) || contextWarningTokens < 0 || contextWarningTokens > 1048576) {
+      throw new Error("Context warning tokens must be from 0 to 1048576.");
+    }
+    return { scope, parallelSlots, maxLoadedModels, contextWarningTokens };
+  };
+  const ollamaParallelFor = (scope: string) =>
+    validateOllamaParallel({
+      scope,
+      ...(ollamaParallelSettings()[scope] ?? {}),
+    });
+  const ollamaEndpointForScope = (scope: string): string | undefined => {
+    if (scope === "local") return options.ollamaUrl;
+    if (/^https?:\/\//i.test(scope)) return scope.replace(/\/+$/, "");
+    const machine = knownSshMachines().find((entry) => entry.host === scope);
+    if (!machine) return undefined;
+    const tunnel = sshTunnels.get(sshMachineKey(machine));
+    return tunnel ? `http://127.0.0.1:${tunnel.localPort}` : undefined;
+  };
+  const ollamaParallelHealth = async (scope: string) => {
+    const endpoint = ollamaEndpointForScope(scope);
+    if (!endpoint) {
+      return { ok: false, endpoint: null, models: [], loaded: [], error: "device disconnected" };
+    }
+    try {
+      const [tags, ps] = await Promise.all([
+        fetch(new URL("api/tags", `${endpoint}/`), { signal: AbortSignal.timeout(5000) }),
+        fetch(new URL("api/ps", `${endpoint}/`), { signal: AbortSignal.timeout(5000) }).catch(() => null),
+      ]);
+      if (!tags.ok) return { ok: false, endpoint, models: [], loaded: [], status: tags.status };
+      const tagPayload = (await tags.json()) as { models?: { name?: string }[] };
+      const psPayload = ps?.ok ? ((await ps.json()) as { models?: any[] }) : { models: [] };
+      return {
+        ok: true,
+        endpoint,
+        models: (tagPayload.models ?? []).map((model) => model.name).filter(Boolean),
+        loaded: (psPayload.models ?? []).map((model) => ({
+          name: model.name,
+          contextLength: model.context_length,
+          sizeVram: model.size_vram,
+        })),
+      };
+    } catch (error) {
+      return { ok: false, endpoint, models: [], loaded: [], error: String((error as Error)?.message ?? error) };
+    }
+  };
+  const ollamaParallelWarning = (settings: any) =>
+    settings.contextWarningTokens > 0 &&
+    settings.parallelSlots * settings.contextWarningTokens > settings.contextWarningTokens
+      ? `Warning: ${settings.parallelSlots} slots can multiply context memory toward ${settings.parallelSlots * settings.contextWarningTokens} tokens before queueing.`
+      : "";
   const pairing = {
     code: normalizePairingCode(options.pairingCode ?? ""),
     expiresAt: options.pairingCodeExpiresAt ?? Date.now() + 10 * 60 * 1000,
@@ -1110,6 +1183,43 @@ export function createBackendServer(options: ServerOptions) {
             models: [],
             error: String((error as Error)?.message ?? error),
           });
+        }
+      }
+      if (url.pathname === "/api/ollama/parallel" && req.method === "GET") {
+        try {
+          const settings = ollamaParallelFor(url.searchParams.get("scope") ?? "local");
+          return sendJson(res, 200, {
+            scope: settings.scope,
+            settings,
+            health: await ollamaParallelHealth(settings.scope),
+            warning: ollamaParallelWarning(settings),
+          });
+        } catch (error) {
+          return sendJson(res, 400, { error: String((error as Error)?.message ?? error) });
+        }
+      }
+      if (url.pathname === "/api/ollama/parallel" && req.method === "POST") {
+        try {
+          const body = JSON.parse(await readBody(req));
+          const settings = validateOllamaParallel(body);
+          const all = ollamaParallelSettings();
+          all[settings.scope] = settings;
+          writeFileSync(ollamaParallelFile, JSON.stringify(all, null, 2) + "\n", { mode: 0o600 });
+          chmodSync(ollamaParallelFile, 0o600);
+          const restart = body?.restart === true;
+          return sendJson(res, 200, {
+            scope: settings.scope,
+            settings,
+            applied: true,
+            restarted: false,
+            restartHint: restart
+              ? `Restart Ollama explicitly with OLLAMA_NUM_PARALLEL=${settings.parallelSlots} OLLAMA_MAX_LOADED_MODELS=${settings.maxLoadedModels}, then rediscovery health is checked here. Managed SSH start uses these scoped settings on reconnect.`
+              : "Saved. Restart Ollama explicitly to apply server slots.",
+            health: await ollamaParallelHealth(settings.scope),
+            warning: ollamaParallelWarning(settings),
+          });
+        } catch (error) {
+          return sendJson(res, 400, { error: String((error as Error)?.message ?? error) });
         }
       }
       if (url.pathname === "/api/capabilities" && req.method === "GET") {

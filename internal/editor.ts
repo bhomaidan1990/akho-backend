@@ -97,6 +97,8 @@ export type SshConnection =
       localPort?: number;
       autoConnect: boolean;
       startOllama?: boolean;
+      parallelSlots?: number;
+      maxLoadedModels?: number;
     };
 
 export interface SshStatus {
