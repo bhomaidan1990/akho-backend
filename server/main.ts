@@ -186,6 +186,18 @@ export function loadOptions(
   };
 }
 
+function folderAccessError(error: unknown, hostPath: string): Error {
+  const code = (error as NodeJS.ErrnoException)?.code;
+  if (code === "ENOENT") return new Error(`Folder does not exist: ${hostPath}`);
+  if (code === "EACCES" || code === "EPERM")
+    return new Error(
+      `Permission denied reading folder ${hostPath}. Choose a folder your OS user can read.`,
+    );
+  if (code === "ENOTDIR")
+    return new Error(`Folder is not a directory: ${hostPath}`);
+  return error instanceof Error ? error : new Error(String(error));
+}
+
 export class WorkspaceRegistry {
   private entries = new Map<string, WorkspaceEntry>();
   private file: string;
@@ -270,22 +282,37 @@ export class WorkspaceRegistry {
       : path.startsWith("/")
         ? resolve(path)
         : resolve(this.hostPrefix, path);
-    const canonical = realpathSync(this.hostToContainer(hostPath));
+    let canonical: string;
+    try {
+      canonical = realpathSync(this.hostToContainer(hostPath));
+    } catch (error) {
+      throw folderAccessError(error, hostPath);
+    }
     if (!isUnder(realpathSync(this.root), canonical)) {
       throw new Error(
         "folder resolves outside the mounted host root (absolute symlink targets are not followed across the mount).",
       );
     }
-    if (!statSync(canonical).isDirectory()) {
-      throw new Error("folder path is not a directory");
+    try {
+      if (!statSync(canonical).isDirectory()) {
+        throw new Error(`Folder is not a directory: ${hostPath}`);
+      }
+    } catch (error) {
+      throw folderAccessError(error, hostPath);
     }
     const shown = this.containerToHost(canonical) ?? hostPath;
+    let dirEntries;
+    try {
+      dirEntries = readdirSync(canonical, { withFileTypes: true });
+    } catch (error) {
+      throw folderAccessError(error, hostPath);
+    }
     return {
       root: this.hostPrefix,
       path: shown,
       parent: shown === this.hostPrefix ? null : dirname(shown),
       warning: HOST_WARNING,
-      entries: readdirSync(canonical, { withFileTypes: true })
+      entries: dirEntries
         .map((entry) => {
           let isDir = entry.isDirectory();
           if (!isDir && entry.isSymbolicLink()) {
@@ -320,7 +347,11 @@ export class WorkspaceRegistry {
     const hostPath = path.startsWith("/")
       ? resolve(path)
       : resolve(this.hostPrefix, path);
-    return this.addContainer(this.hostToContainer(hostPath), persist, true);
+    try {
+      return this.addContainer(this.hostToContainer(hostPath), persist, true);
+    } catch (error) {
+      throw folderAccessError(error, hostPath);
+    }
   }
 
   private addContainer(
@@ -651,6 +682,10 @@ export function createBackendServer(options: ServerOptions) {
     options.hostWorkspacePath,
   );
   const secrets = new SecretStoreFile(options.dataDir, options.token);
+  const sshLastResult = new Map<
+    string,
+    { state: string; error: string; approvalUrl?: string }
+  >();
   const sshTunnels = new Map<
     string,
     {
@@ -717,6 +752,7 @@ export function createBackendServer(options: ServerOptions) {
   >();
   const managers = new Map<string, EngineManager>();
   const clients = new Map<string, Set<WebSocket>>();
+  const requestClients = new Map<string, WebSocket>();
 
   function managerFor(entry: WorkspaceEntry): EngineManager {
     let manager = managers.get(entry.id);
@@ -740,6 +776,14 @@ export function createBackendServer(options: ServerOptions) {
       }),
       onMessage: (msg) => {
         const text = JSON.stringify(msg);
+        const requester = msg.messageId
+          ? requestClients.get(msg.messageId)
+          : undefined;
+        if (requester) {
+          if (requester.readyState === requester.OPEN) requester.send(text);
+          if (msg.data?.done) requestClients.delete(msg.messageId);
+          return;
+        }
         for (const client of clients.get(entry.id) ?? []) {
           if (client.readyState === client.OPEN) client.send(text);
         }
@@ -868,13 +912,24 @@ export function createBackendServer(options: ServerOptions) {
           capability: true,
           configPath: options.sshConfigPath,
           hosts: knownSshMachines().map((machine) => {
-            const tunnel = sshTunnels.get(sshMachineKey(machine));
+            const key = sshMachineKey(machine);
+            const tunnel = sshTunnels.get(key);
+            const last = tunnel ? undefined : sshLastResult.get(key);
             return {
               ...machine,
               connected: Boolean(tunnel),
               models: tunnel?.models ?? [],
               ...(tunnel
                 ? { ollamaUrl: `http://127.0.0.1:${tunnel.localPort}` }
+                : {}),
+              ...(last
+                ? {
+                    state: last.state,
+                    error: last.error,
+                    ...(last.approvalUrl
+                      ? { approvalUrl: last.approvalUrl }
+                      : {}),
+                  }
                 : {}),
             };
           }),
@@ -910,6 +965,7 @@ export function createBackendServer(options: ServerOptions) {
         if (body?.disconnect) {
           sshTunnels.get(key)?.child.kill();
           sshTunnels.delete(key);
+          sshLastResult.delete(key);
           try {
             purgeSshProviderModels(machine.host);
           } catch {}
@@ -1002,6 +1058,9 @@ export function createBackendServer(options: ServerOptions) {
         }
         if (!models) {
           child.kill();
+          approvalUrl ??= stderr.match(
+            /https:\/\/(?:login\.tailscale\.com|[^\s]*tailscale[^\s]*)\/[^\s]+/,
+          )?.[0];
           const detail = stderr
             .split(/\r?\n/)
             .filter(
@@ -1010,23 +1069,42 @@ export function createBackendServer(options: ServerOptions) {
             )
             .join(" ")
             .trim();
-          return sendJson(res, approvalUrl ? 409 : 502, {
+          const state = approvalUrl
+            ? "approval-needed"
+            : /timed out|Connection timed out|No route to host|Network is unreachable|Could not resolve hostname/i.test(
+                  detail,
+                )
+              ? "offline"
+              : /Permission denied|publickey/i.test(detail)
+                ? "auth-failed"
+                : "unreachable";
+          const message =
+            state === "approval-needed"
+              ? `Tailscale check approval needed for ${machine.host}: ${approvalUrl}`
+              : state === "offline"
+                ? `${machine.host} appears offline: SSH could not reach it. Check the machine is powered on and Tailscale is connected, then click Connect again.`
+                : state === "auth-failed"
+                  ? `SSH authentication failed for ${machine.host}. Check the SSH key for this machine, then click Connect again.`
+                  : `SSH tunnel did not reach Ollama on ${machine.host} loopback port ${machine.remotePort}. Check Ollama is running there, then click Connect again.`;
+          sshLastResult.set(key, {
+            state,
+            error: message,
+            ...(approvalUrl ? { approvalUrl } : {}),
+          });
+          // Expected connect outcomes are structured 200 results, not
+          // HTTP errors: a 502 only adds console noise in the browser.
+          return sendJson(res, 200, {
             ok: false,
             ...machine,
             connected: false,
+            state,
             models: [],
             ...(approvalUrl ? { approvalUrl } : {}),
-            error: approvalUrl
-              ? `Tailscale check approval needed for ${machine.host}: ${approvalUrl}`
-              : /timed out|Connection timed out|No route to host|Network is unreachable|Could not resolve hostname/i.test(
-                    detail,
-                  )
-                ? `${machine.host} appears offline: SSH could not reach it. Check the machine is powered on and Tailscale is connected, then click Connect again.`
-                : /Permission denied|publickey/i.test(detail)
-                  ? `SSH authentication failed for ${machine.host}. Check the SSH key for this machine, then click Connect again.`
-                  : `SSH tunnel did not reach Ollama on ${machine.host} loopback port ${machine.remotePort}. Check Ollama is running there, then click Connect again.`,
+            message,
+            error: message,
           });
         }
+        sshLastResult.delete(key);
         sshTunnels.set(key, { child, localPort, models, machine });
         child.on("exit", () => {
           if (sshTunnels.get(key)?.child !== child) return;
@@ -1407,6 +1485,7 @@ export function createBackendServer(options: ServerOptions) {
           return;
         }
         const msg = checked.message as EngineMessage;
+        if (msg.messageId) requestClients.set(msg.messageId, client);
         const tracked = manager.trackRequest(msg);
         tracked?.catch((error) => {
           if (client.readyState === client.OPEN) {
@@ -1427,7 +1506,12 @@ export function createBackendServer(options: ServerOptions) {
         });
         manager.send(msg);
       });
-      client.on("close", () => set.delete(client));
+      client.on("close", () => {
+        set.delete(client);
+        for (const [messageId, owner] of requestClients) {
+          if (owner === client) requestClients.delete(messageId);
+        }
+      });
     });
   });
 
