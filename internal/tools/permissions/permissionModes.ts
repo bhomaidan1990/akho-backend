@@ -5,6 +5,7 @@ import { BuiltInToolNames } from "../builtIn";
 import { KNOWN_SECRET_FORMATS } from "../../util/errorReport";
 import {
   isToolAvailableInMode,
+  modeAccess,
   TOOL_MODES,
   toolRisk,
   toolSetting,
@@ -161,6 +162,8 @@ export type PermissionReason =
   | "dynamic-policy-ask"
   | "dynamic-policy-deny"
   | "audit-unavailable"
+  | "approval-required"
+  | "user-approved"
   | "web-search";
 
 export const PERMISSION_REASONS: readonly PermissionReason[] = [
@@ -186,6 +189,8 @@ export const PERMISSION_REASONS: readonly PermissionReason[] = [
   "dynamic-policy-ask",
   "dynamic-policy-deny",
   "audit-unavailable",
+  "approval-required",
+  "user-approved",
   "web-search",
 ];
 
@@ -202,6 +207,7 @@ export interface PermissionInput {
   /** True only after explicit opt-in for the current session. */
   autonomousOptedIn: boolean;
   toolName: string;
+  ruleToolName?: string;
   args?: Record<string, unknown>;
   /** Per-tool policy after MCP trust/pinning checks have been applied. */
   basePolicy: ToolPolicy;
@@ -411,7 +417,7 @@ export function decidePermission(input: PermissionInput): PermissionDecision {
   }
 
   const matching = rules.filter((rule) =>
-    ruleMatches(rule, input.toolName, input.args, {
+    ruleMatches(rule, input.ruleToolName ?? input.toolName, input.args, {
       argsFingerprint: input.argsFingerprint,
       mcpScope: input.mcpScope,
     }),
@@ -519,11 +525,98 @@ export function getSessionToolAuthorization(
   return sessionId ? sessionToolAuthorizations.get(sessionId) : undefined;
 }
 
+export interface ToolApproval {
+  sessionId: string;
+  toolCallId: string;
+  toolName: string;
+  argsFingerprint: string;
+}
+
+export const TOOL_APPROVAL_TTL_MS = 5 * 60 * 1000;
+
+const toolApprovals = new Map<string, ToolApproval & { expiresAt: number }>();
+
+function approvalKey(sessionId: string, toolCallId: string): string {
+  return JSON.stringify([sessionId, toolCallId]);
+}
+
+function validApproval(
+  approval: ToolApproval | undefined,
+): approval is ToolApproval {
+  return Boolean(
+    approval &&
+    approval.sessionId?.trim() &&
+    approval.toolCallId?.trim() &&
+    approval.toolName?.trim() &&
+    approval.argsFingerprint?.trim(),
+  );
+}
+
+export function registerToolApproval(
+  approval: ToolApproval,
+  now: number = Date.now(),
+): boolean {
+  if (!validApproval(approval)) {
+    return false;
+  }
+  for (const [key, stored] of toolApprovals) {
+    if (stored.expiresAt < now) {
+      toolApprovals.delete(key);
+    }
+  }
+  toolApprovals.set(approvalKey(approval.sessionId, approval.toolCallId), {
+    ...approval,
+    expiresAt: now + TOOL_APPROVAL_TTL_MS,
+  });
+  return true;
+}
+
+export function consumeToolApproval(
+  approval: ToolApproval | undefined,
+  now: number = Date.now(),
+): boolean {
+  if (!validApproval(approval)) {
+    return false;
+  }
+  const key = approvalKey(approval.sessionId, approval.toolCallId);
+  const stored = toolApprovals.get(key);
+  toolApprovals.delete(key);
+  return Boolean(
+    stored &&
+    stored.expiresAt >= now &&
+    stored.toolName === approval.toolName &&
+    stored.argsFingerprint === approval.argsFingerprint,
+  );
+}
+
+export function authorizeToolExecution(
+  decision: PermissionDecision,
+  approval?: ToolApproval,
+  now: number = Date.now(),
+): { allowed: boolean; reason: PermissionReason } {
+  const approved = consumeToolApproval(approval, now);
+  if (decision.policy === "disabled") {
+    return { allowed: false, reason: decision.reason };
+  }
+  if (decision.policy === "allowedWithoutPermission") {
+    return { allowed: true, reason: decision.reason };
+  }
+  return approved
+    ? { allowed: true, reason: "user-approved" }
+    : { allowed: false, reason: "approval-required" };
+}
+
 export function forgetSessionToolAuthorization(sessionId?: string): void {
   if (sessionId) {
     sessionToolAuthorizations.delete(sessionId);
+    for (const key of toolApprovals.keys()) {
+      if (key.startsWith(JSON.stringify([sessionId]).slice(0, -1) + ",")) {
+        toolApprovals.delete(key);
+      }
+    }
   } else {
     sessionToolAuthorizations.clear();
+    toolApprovals.clear();
   }
 }
 
@@ -540,18 +633,21 @@ export function decideToolAuthorization(
     (TOOL_MODES as readonly string[]).includes(input.sessionMode)
       ? input.sessionMode
       : undefined;
-  if (
-    trustedMode
-      ? !isToolAvailableInMode(tool, trustedMode, input.toolModeAccess, {
-          hasPlan: input.hasPlan ?? true,
-          targetTool: input.targetTool,
-        })
-      : input.sessionMode ||
-        !isToolAvailableInMode(tool, "chat", undefined, {
-          hasPlan: false,
-          targetTool: input.targetTool,
-        })
-  ) {
+  const unknownTransport =
+    toolSetting(input.toolName)?.transport === true &&
+    !input.targetTool &&
+    !modeAccess(trustedMode ?? "chat", input.toolModeAccess).includes("write");
+  const modeDenied = trustedMode
+    ? !isToolAvailableInMode(tool, trustedMode, input.toolModeAccess, {
+        hasPlan: input.hasPlan ?? true,
+        targetTool: input.targetTool,
+      })
+    : Boolean(input.sessionMode) ||
+      !isToolAvailableInMode(tool, "chat", undefined, {
+        hasPlan: false,
+        targetTool: input.targetTool,
+      });
+  if (unknownTransport || modeDenied) {
     return {
       policy: "disabled",
       risk: classifyToolRisk(input.toolName, {
