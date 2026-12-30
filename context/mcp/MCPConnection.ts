@@ -204,7 +204,7 @@ const MCP_SECRET_HINTS: Record<string, string> = {
   CRAWL4AI_API_KEY:
     "Save the Crawl4AI key under Settings > Web search > Web page reader, then retry.",
   [GITHUB_MCP_SECRET_NAME]:
-    "Edit the server, replace the Authorization value with a GitHub token carrying only the permissions you want the agent to have, and save: it is stored in the system keychain, not in the server file. Then retry.",
+    "GitHub auth missing. Run gh auth login on the host (mounted read-only) or save GITHUB_MCP_TOKEN in the credential store, then retry. Never paste a token into repo or config files.",
   PENPOT_MCP_KEY:
     "In Penpot, open Your account > Integrations > MCP Server, enable it and generate an MCP key. Then edit this server, replace the userToken value in the URL with that key, and save: it is stored in the system keychain, not in the server file. Open a Penpot file and choose File > MCP Server > Connect before retrying.",
 };
@@ -662,7 +662,7 @@ Alternatively set them in ~/.continue/.env or the process environment.`,
             if (error instanceof Error && error.message.includes("ENOENT")) {
               reason =
                 this.toolPolicy()?.id === "code-review-graph"
-                  ? "code-review-graph executable not found. Install it yourself with `uv tool install code-review-graph==2.4.0.1` (Python 3.10 or newer), then from the repository root run `code-review-graph build` and `code-review-graph status`, and retry. Nothing was installed automatically. Disable the server in the MCP manager if you do not want it; that choice persists."
+                  ? "code-review-graph executable not found in the backend image. Rebuild or update the Docker stack so the pinned binary is present, then retry. No host install is needed."
                   : "Command or working directory not found. Check the executable path and working directory, then retry.";
             } else if (
               error instanceof McpError &&
@@ -670,7 +670,7 @@ Alternatively set them in ~/.continue/.env or the process environment.`,
             ) {
               reason =
                 this.toolPolicy()?.id === "code-review-graph"
-                  ? "code-review-graph exited before initialization. Check that `code-review-graph status` works from the repository root; if the graph is missing, run `code-review-graph build` yourself, then retry. No graph was built automatically."
+                  ? "code-review-graph exited before initialization. Check Problems and Logs for the auto-index error for this workspace, then retry."
                   : "Server process exited before initialization. Check the command and arguments, then retry.";
             } else {
               reason =
@@ -1329,9 +1329,13 @@ Alternatively set them in ~/.continue/.env or the process environment.`,
       if (!cwd || cwd.includes("://")) {
         return;
       }
-      if (!existsSync(join(cwd, ".code-review-graph"))) {
+      const cacheDir = this.options.env?.CRG_DATA_DIR;
+      const built = cacheDir
+        ? existsSync(join(cacheDir, "graph.db"))
+        : existsSync(join(cwd, ".code-review-graph"));
+      if (!built) {
         this.infos = [
-          "code-review-graph graph not built for this workspace yet. Run `code-review-graph build` and `code-review-graph status` from the repository root yourself, then restart this server. Until then its tools report the missing graph and agents fall back to search and the repository map. No graph was built automatically.",
+          "code-review-graph is auto-indexing this workspace. Status is in Problems and Logs; until ready its tools may report the missing graph and agents fall back to search. No manual build is needed.",
         ];
       }
     } catch {

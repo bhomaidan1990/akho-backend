@@ -630,9 +630,10 @@ describe("MCPConnection", () => {
     const options = {
       name: "github",
       id: "github",
-      type: "streamable-http" as const,
-      url: server.url!,
-      requestOptions: { headers: server.headers },
+      type: "stdio" as const,
+      command: server.command!,
+      args: server.args,
+      env: server.env,
     };
 
     it("lists read and write tools alike", async () => {
@@ -683,7 +684,7 @@ describe("MCPConnection", () => {
       const conn = new MCPConnection(options);
       await conn.connectClient(false, new AbortController().signal);
       expect(conn.status).toBe("error");
-      expect(conn.errors.join(" ")).toMatch(/GitHub token carrying only/);
+      expect(conn.errors.join(" ")).toMatch(/gh auth login/);
     });
   });
 
@@ -732,11 +733,8 @@ describe("MCPConnection", () => {
       );
       await conn.connectClient(false, new AbortController().signal);
       expect(conn.status).toBe("error");
-      expect(conn.errors.join("\n")).toMatch(
-        /uv tool install code-review-graph==2\.4\.0\.1/,
-      );
-      expect(conn.errors.join("\n")).toMatch(/code-review-graph build/);
-      expect(conn.errors.join("\n")).toMatch(/Nothing was installed/);
+      expect(conn.errors.join("\n")).toMatch(/pinned binary/);
+      expect(conn.errors.join("\n")).toMatch(/No host install/);
     });
 
     it("missing graph connects with one build notice in infos", async () => {
@@ -755,8 +753,8 @@ describe("MCPConnection", () => {
         expect(conn.status).toBe("connected");
         expect(conn.errors).toEqual([]);
         expect(conn.infos).toHaveLength(1);
-        expect(conn.infos[0]).toMatch(/graph not built/);
-        expect(conn.infos[0]).toMatch(/code-review-graph build/);
+        expect(conn.infos[0]).toMatch(/auto-indexing/);
+        expect(conn.infos[0]).toMatch(/Problems and Logs/);
         expect(conn.infos[0]).toMatch(/fall back to search/);
       } finally {
         fs.rmSync(workspaceDir, { recursive: true, force: true });
