@@ -212,10 +212,15 @@ export class WorkspaceRegistry {
     this.file = join(dataDir, "workspaces.json");
     if (existsSync(this.file)) {
       try {
-        for (const entry of JSON.parse(readFileSync(this.file, "utf8"))) {
+        const saved = JSON.parse(readFileSync(this.file, "utf8"));
+        for (const entry of Array.isArray(saved) ? saved : []) {
           try {
-            if (entry?.hostPath) this.add(entry.hostPath, false);
-            else if (entry?.path) this.addContainer(entry.path, false);
+            const next = entry?.hostPath
+              ? this.entryForPath(entry.hostPath)
+              : entry?.path
+                ? this.entryForContainer(entry.path)
+                : undefined;
+            if (next) this.entries = new Map([[next.id, next]]);
           } catch {
             console.error(
               `akho-backend: skipping workspace ${entry?.hostPath ?? entry?.path}`,
@@ -225,19 +230,23 @@ export class WorkspaceRegistry {
       } catch {
         console.error("akho-backend: ignoring unreadable workspaces.json");
       }
-    }
-    for (const path of initial) {
-      try {
-        this.addContainer(path, false);
-      } catch {
-        console.error(`akho-backend: skipping workspace ${path}`);
+    } else {
+      for (const path of initial) {
+        try {
+          const entry = this.entryForContainer(path);
+          this.entries = new Map([[entry.id, entry]]);
+          break;
+        } catch {
+          console.error(`akho-backend: skipping workspace ${path}`);
+        }
       }
-    }
-    if (!this.entries.size) {
-      try {
-        this.addContainer(this.root, false);
-      } catch {
-        console.error("akho-backend: host root is not a directory");
+      if (!this.entries.size) {
+        try {
+          const entry = this.entryForContainer(this.root);
+          this.entries = new Map([[entry.id, entry]]);
+        } catch {
+          console.error("akho-backend: host root is not a directory");
+        }
       }
     }
     this.persist();
@@ -336,27 +345,38 @@ export class WorkspaceRegistry {
     };
   }
 
-  add(path: string, persist = true): WorkspaceEntry {
+  add(path: string): WorkspaceEntry {
+    const entry = this.entryForPath(path);
+    this.entries = new Map([[entry.id, entry]]);
+    this.persist();
+    return entry;
+  }
+
+  clear() {
+    this.entries.clear();
+    this.persist();
+  }
+
+  private entryForPath(path: string): WorkspaceEntry {
     if (path === "/workspace" && existsSync("/workspace")) {
       try {
         realpathSync(this.hostToContainer(path));
       } catch {
-        return this.addContainer("/workspace", persist);
+        return this.entryForContainer("/workspace");
       }
     }
     const hostPath = path.startsWith("/")
       ? resolve(path)
       : resolve(this.hostPrefix, path);
     try {
-      return this.addContainer(this.hostToContainer(hostPath), persist, true);
+      return this.entryForContainer(this.hostToContainer(hostPath), true);
     } catch (error) {
       throw folderAccessError(error, hostPath);
     }
   }
 
-  private addContainer(
+  private entryForContainer(
     path: string,
-    persist = true,
     mustBeUnderHostRoot = false,
   ): WorkspaceEntry {
     const canonical = realpathSync(resolve(path));
@@ -382,8 +402,6 @@ export class WorkspaceRegistry {
       name:
         displayPath.split(sep).filter(Boolean).pop() ?? displayPath,
     };
-    this.entries.set(entry.id, entry);
-    if (persist) this.persist();
     return entry;
   }
 
@@ -804,6 +822,28 @@ export function createBackendServer(options: ServerOptions) {
     return manager;
   }
 
+  async function retireWorkspaces(ids: Set<string>) {
+    for (const [id, session] of terminals) {
+      if (!ids.has(session.workspaceId)) continue;
+      try {
+        session.proc.kill();
+      } catch {}
+      terminals.delete(id);
+    }
+    for (const [runId, record] of shellRuns) {
+      if (!ids.has(record.workspaceId)) continue;
+      shellManager.cancel(runId);
+      shellRuns.delete(runId);
+    }
+    for (const id of ids) {
+      for (const client of clients.get(id) ?? []) client.close();
+      clients.delete(id);
+      const manager = managers.get(id);
+      managers.delete(id);
+      if (manager) await manager.stop().catch(() => undefined);
+    }
+  }
+
   const server = createServer(async (req, res) => {
     try {
       const url = new URL(req.url ?? "/", "http://localhost");
@@ -1169,13 +1209,22 @@ export function createBackendServer(options: ServerOptions) {
       if (url.pathname === "/api/workspaces" && req.method === "POST") {
         const body = JSON.parse(await readBody(req));
         try {
+          const previous = new Set(registry.list().map((entry) => entry.id));
           const entry = registry.add(String(body.path ?? ""));
-          return sendJson(res, 201, { workspace: entry });
+          previous.delete(entry.id);
+          await retireWorkspaces(previous);
+          return sendJson(res, 201, { workspace: entry, workspaces: [entry] });
         } catch (error) {
           return sendJson(res, 400, {
             error: String((error as Error)?.message ?? error),
           });
         }
+      }
+      if (url.pathname === "/api/workspaces" && req.method === "DELETE") {
+        const previous = new Set(registry.list().map((entry) => entry.id));
+        registry.clear();
+        await retireWorkspaces(previous);
+        return sendJson(res, 200, { ok: true, workspaces: [] });
       }
       const actionMatch = url.pathname.match(
         /^\/api\/workspaces\/([^/]+)\/(git|shell\/argv|shell\/raw|shell\/cancel|shell\/([^/]+)|terminal|terminal\/([^/]+)\/(input|output|resize|kill))$/,
