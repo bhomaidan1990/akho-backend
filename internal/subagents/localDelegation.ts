@@ -1,3 +1,5 @@
+import { ReservationManager } from "./admission";
+
 export type DelegationTaskKind =
   | "summarization"
   | "formatting"
@@ -26,7 +28,18 @@ export interface DelegationRequest {
   temperature?: number;
   backend?: string;
   risk?: "low" | "normal" | "high";
+  acceptanceCriteria?: string[];
+  maxOutputChars?: number;
 }
+
+export const LOCAL_DELEGATION_BOUNDS = {
+  maxPromptChars: 16000,
+  maxTokens: 2048,
+  maxTemperature: 1,
+  maxOutputChars: 8000,
+  maxAcceptanceCriteria: 6,
+  maxAcceptanceChars: 300,
+} as const;
 
 export interface Eligibility {
   eligible: boolean;
@@ -45,8 +58,11 @@ const ELIGIBLE_KINDS = new Set<DelegationTaskKind>([
 export function classifyDelegationEligibility(
   request: DelegationRequest,
 ): Eligibility {
-  if (!request.prompt.trim()) {
+  if (!request || typeof request.prompt !== "string" || !request.prompt.trim()) {
     return { eligible: false, reason: "Empty prompt stays native." };
+  }
+  if (request.prompt.length > LOCAL_DELEGATION_BOUNDS.maxPromptChars) {
+    return { eligible: false, reason: "Prompt exceeds the local delegation bound." };
   }
   if (
     request.requiresWorkspace ||
@@ -58,16 +74,85 @@ export function classifyDelegationEligibility(
       reason: "Workspace, code edit and verification work stays native.",
     };
   }
-  if (request.risk && request.risk !== "low") {
+  if (request.risk !== "low") {
     return {
       eligible: false,
-      reason: "Only low-risk bounded work is eligible for local delegation.",
+      reason: "Only explicitly low-risk bounded work is eligible for local delegation.",
     };
   }
   if (!ELIGIBLE_KINDS.has(request.kind)) {
     return {
       eligible: false,
-      reason: `Task kind ${request.kind} stays with native subagents.`,
+      reason: `Task kind ${String(request.kind)} stays with native subagents.`,
+    };
+  }
+  if (
+    request.maxTokens !== undefined &&
+    (!Number.isInteger(request.maxTokens) ||
+      request.maxTokens < 1 ||
+      request.maxTokens > LOCAL_DELEGATION_BOUNDS.maxTokens)
+  ) {
+    return { eligible: false, reason: "maxTokens is outside the local delegation bound." };
+  }
+  if (
+    request.temperature !== undefined &&
+    (!Number.isFinite(request.temperature) ||
+      request.temperature < 0 ||
+      request.temperature > LOCAL_DELEGATION_BOUNDS.maxTemperature)
+  ) {
+    return { eligible: false, reason: "temperature is outside the local delegation bound." };
+  }
+  if (
+    request.backend !== undefined &&
+    !/^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(request.backend)
+  ) {
+    return { eligible: false, reason: "Backend name is invalid for local delegation." };
+  }
+  if (
+    request.expectedFormat !== undefined &&
+    request.expectedFormat !== "text" &&
+    request.expectedFormat !== "json"
+  ) {
+    return { eligible: false, reason: "Expected format is invalid for local delegation." };
+  }
+  const requiredKeys = request.requiredJsonKeys ?? [];
+  if (
+    requiredKeys.length > 20 ||
+    new Set(requiredKeys).size !== requiredKeys.length ||
+    requiredKeys.some((key) => !/^[A-Za-z_][A-Za-z0-9_-]{0,79}$/.test(key)) ||
+    (requiredKeys.length > 0 && request.expectedFormat !== "json")
+  ) {
+    return { eligible: false, reason: "Required JSON keys are invalid for local delegation." };
+  }
+  const criteria = request.acceptanceCriteria ?? [];
+  if (
+    criteria.length > LOCAL_DELEGATION_BOUNDS.maxAcceptanceCriteria ||
+    criteria.some(
+      (criterion) =>
+        typeof criterion !== "string" ||
+        !criterion.trim() ||
+        criterion.length > LOCAL_DELEGATION_BOUNDS.maxAcceptanceChars,
+    )
+  ) {
+    return { eligible: false, reason: "Acceptance criteria exceed the local delegation bound." };
+  }
+  if (
+    request.maxOutputChars !== undefined &&
+    (!Number.isInteger(request.maxOutputChars) ||
+      request.maxOutputChars < 1 ||
+      request.maxOutputChars > LOCAL_DELEGATION_BOUNDS.maxOutputChars)
+  ) {
+    return { eligible: false, reason: "Output bound is invalid for local delegation." };
+  }
+  const mislabelled =
+    /\b(review|inspect|audit|debug|fix|edit|modify|implement|refactor)\b[^.\n]{0,80}\b(code|repository|repo|workspace|files?|tests?|security|architecture)\b/i.test(request.prompt) ||
+    /\b(run|execute)\b[^.\n]{0,40}\b(tests?|commands?|shell|build)\b/i.test(request.prompt) ||
+    /\b(verify|verification|security audit|architecture design|code review)\b/i.test(request.prompt) ||
+    /\b(read|open|search)\b[^.\n]{0,40}\b(workspace|repository|repo|files?)\b/i.test(request.prompt);
+  if (mislabelled) {
+    return {
+      eligible: false,
+      reason: "Prompt describes native workspace, code, testing or verification work despite its declared kind.",
     };
   }
   return {
@@ -123,7 +208,10 @@ export interface DelegatedResult {
 
 export function validateDelegatedResult(
   text: unknown,
-  request: Pick<DelegationRequest, "expectedFormat" | "requiredJsonKeys">,
+  request: Pick<
+    DelegationRequest,
+    "expectedFormat" | "requiredJsonKeys" | "acceptanceCriteria" | "maxOutputChars" | "maxTokens"
+  >,
 ): DelegatedResult {
   const value = typeof text === "string" ? text.trim() : "";
   if (!value) {
@@ -134,6 +222,40 @@ export function validateDelegatedResult(
       provenance: "local-swarm-mcp",
     };
   }
+  const maxOutputChars = Math.min(
+    LOCAL_DELEGATION_BOUNDS.maxOutputChars,
+    request.maxOutputChars ??
+      (request.maxTokens ? request.maxTokens * 4 : LOCAL_DELEGATION_BOUNDS.maxOutputChars),
+  );
+  if (value.length > maxOutputChars) {
+    return {
+      ok: false,
+      text: "",
+      reason: "Delegated output exceeds the bounded acceptance limit.",
+      provenance: "local-swarm-mcp",
+    };
+  }
+  for (const criterion of request.acceptanceCriteria ?? []) {
+    const lower = criterion.toLowerCase();
+    const words = value.split(/\s+/).filter(Boolean).length;
+    const wordLimit = lower.match(/(?:at most|max(?:imum)?)\s+(\d+)\s+words?/);
+    const charLimit = lower.match(/(?:at most|max(?:imum)?)\s+(\d+)\s+(?:chars?|characters?)/);
+    const sentenceLimit = lower.match(/(?:at most|max(?:imum)?)\s+(\d+)\s+sentences?/);
+    const sentences = value.split(/[.!?]+/).map((part) => part.trim()).filter(Boolean).length;
+    if (
+      (lower.includes("one sentence") && sentences > 1) ||
+      (sentenceLimit && sentences > Number(sentenceLimit[1])) ||
+      (wordLimit && words > Number(wordLimit[1])) ||
+      (charLimit && value.length > Number(charLimit[1]))
+    ) {
+      return {
+        ok: false,
+        text: "",
+        reason: `Delegated output does not meet acceptance criterion: ${criterion}`,
+        provenance: "local-swarm-mcp",
+      };
+    }
+  }
   if (request.expectedFormat === "json") {
     let parsed: unknown;
     try {
@@ -143,6 +265,14 @@ export function validateDelegatedResult(
         ok: false,
         text: value,
         reason: "Delegated output is not valid JSON.",
+        provenance: "local-swarm-mcp",
+      };
+    }
+    if (!parsed || typeof parsed !== "object") {
+      return {
+        ok: false,
+        text: "",
+        reason: "Delegated JSON must be an object or array.",
         provenance: "local-swarm-mcp",
       };
     }
@@ -177,6 +307,17 @@ export type McpToolCaller = (
 export interface DelegationHooks {
   onExternalId?: (workerId: string, externalTaskId: string) => void;
   onState?: (workerId: string, state: AkhoWorkerState, detail: string) => void;
+}
+
+export interface DelegationDurableState {
+  externalTaskId?: string;
+  state?: AkhoWorkerState;
+  uncertain?: boolean;
+}
+
+export interface LocalDelegationAdapterOptions {
+  scopeId?: string;
+  durableState?: DelegationDurableState;
 }
 
 function textFromToolResult(result: unknown): string {
@@ -215,40 +356,122 @@ function fieldFromToolResult(result: unknown, field: string): string {
 }
 
 export class LocalDelegationAdapter {
+  private static readonly sharedSubmitted = new Map<string, string>();
+  private static readonly sharedInflight = new Map<string, Promise<string>>();
+  private static readonly sharedCancelled = new Set<string>();
+  private static readonly sharedCancelRequested = new Set<string>();
+  private static readonly sharedPersistenceErrors = new Map<string, string>();
+  private static readonly sharedCancelInflight = new Map<string, Promise<boolean>>();
+
   private readonly submitted = new Map<string, string>();
   private readonly inflight = new Map<string, Promise<string>>();
   private readonly cancelled = new Set<string>();
+  private readonly cancelRequested = new Set<string>();
+  private readonly persistenceErrors = new Map<string, string>();
+  private readonly cancelInflight = new Map<string, Promise<boolean>>();
 
   constructor(
     private readonly callTool: McpToolCaller,
     private readonly hooks: DelegationHooks = {},
+    private readonly options: LocalDelegationAdapterOptions = {},
   ) {}
 
+  private key(workerId: string): string {
+    return this.options.scopeId ? `${this.options.scopeId}:${workerId}` : workerId;
+  }
+
+  private submittedMap(): Map<string, string> {
+    return this.options.scopeId
+      ? LocalDelegationAdapter.sharedSubmitted
+      : this.submitted;
+  }
+
+  private inflightMap(): Map<string, Promise<string>> {
+    return this.options.scopeId
+      ? LocalDelegationAdapter.sharedInflight
+      : this.inflight;
+  }
+
+  private cancelledSet(): Set<string> {
+    return this.options.scopeId
+      ? LocalDelegationAdapter.sharedCancelled
+      : this.cancelled;
+  }
+
+  private cancelRequestedSet(): Set<string> {
+    return this.options.scopeId
+      ? LocalDelegationAdapter.sharedCancelRequested
+      : this.cancelRequested;
+  }
+
+  private persistenceMap(): Map<string, string> {
+    return this.options.scopeId
+      ? LocalDelegationAdapter.sharedPersistenceErrors
+      : this.persistenceErrors;
+  }
+
+  private cancelInflightMap(): Map<string, Promise<boolean>> {
+    return this.options.scopeId
+      ? LocalDelegationAdapter.sharedCancelInflight
+      : this.cancelInflight;
+  }
+
+  private safeState(
+    workerId: string,
+    state: AkhoWorkerState,
+    detail: string,
+  ): boolean {
+    try {
+      this.hooks.onState?.(workerId, state, detail);
+      return true;
+    } catch (error) {
+      this.persistenceMap().set(
+        this.key(workerId),
+        error instanceof Error ? error.message : String(error),
+      );
+      return false;
+    }
+  }
+
   externalTaskId(workerId: string): string | undefined {
-    return this.submitted.get(workerId);
+    return (
+      this.submittedMap().get(this.key(workerId)) ??
+      this.options.durableState?.externalTaskId
+    );
   }
 
   registerExternal(workerId: string, externalTaskId: string): void {
-    if (externalTaskId) this.submitted.set(workerId, externalTaskId);
+    if (externalTaskId) this.submittedMap().set(this.key(workerId), externalTaskId);
   }
 
   submit(workerId: string, request: DelegationRequest): Promise<string> {
-    const existing = this.submitted.get(workerId);
-    if (existing) return Promise.resolve(existing);
-    const pending = this.inflight.get(workerId);
+    const key = this.key(workerId);
+    const existing = this.externalTaskId(workerId);
+    if (existing) {
+      this.registerExternal(workerId, existing);
+      return Promise.resolve(existing);
+    }
+    const pending = this.inflightMap().get(key);
     if (pending) return pending;
-    if (this.cancelled.has(workerId)) {
+    if (this.cancelledSet().has(key)) {
       return Promise.reject(new Error("Delegated worker was cancelled."));
+    }
+    if (this.options.durableState?.uncertain) {
+      return Promise.reject(
+        new Error(
+          "Uncertain durable delegation submission requires manual review; duplicate submission refused.",
+        ),
+      );
     }
     const eligibility = classifyDelegationEligibility(request);
     if (!eligibility.eligible) {
       return Promise.reject(new Error(eligibility.reason));
     }
     const promise = this.submitOnce(workerId, request, eligibility.reason);
-    this.inflight.set(workerId, promise);
+    this.inflightMap().set(key, promise);
     return promise.finally(() => {
-      if (this.inflight.get(workerId) === promise) {
-        this.inflight.delete(workerId);
+      if (this.inflightMap().get(key) === promise) {
+        this.inflightMap().delete(key);
       }
     });
   }
@@ -258,7 +481,8 @@ export class LocalDelegationAdapter {
     request: DelegationRequest,
     eligibilityReason: string,
   ): Promise<string> {
-    this.hooks.onState?.(workerId, "pending", eligibilityReason);
+    const key = this.key(workerId);
+    this.safeState(workerId, "pending", eligibilityReason);
     const result = await this.callTool("spawn_task", {
       prompt: request.prompt,
       ...(request.backend ? { backend: request.backend } : {}),
@@ -270,47 +494,75 @@ export class LocalDelegationAdapter {
       fieldFromToolResult(result, "task_id") ||
       fieldFromToolResult(result, "id") ||
       (/^[A-Za-z0-9_-]{1,200}$/.test(plainTaskId) ? plainTaskId : "");
-    if (!externalTaskId) {
-      this.hooks.onState?.(
+    if (!externalTaskId || externalTaskId.length > 200) {
+      this.safeState(
         workerId,
         "interrupted",
-        "Submission returned no external task id, manual review required.",
+        "Submission returned no valid external task id, manual review required.",
       );
       throw new Error("Delegated submission returned no external task id.");
     }
-    this.submitted.set(workerId, externalTaskId);
+    this.registerExternal(workerId, externalTaskId);
     try {
       this.hooks.onExternalId?.(workerId, externalTaskId);
     } catch (error) {
-      await this.cancelExternal(externalTaskId);
-      this.hooks.onState?.(
+      this.persistenceMap().set(
+        key,
+        error instanceof Error ? error.message : String(error),
+      );
+      const cancelled = await this.cancelExternal(externalTaskId);
+      if (cancelled) this.cancelledSet().add(key);
+      this.safeState(
         workerId,
         "interrupted",
-        "External task id could not be persisted, task cancelled.",
+        cancelled
+          ? "External task id could not be persisted, task cancelled."
+          : "External task id could not be persisted and cancellation failed, manual review required.",
       );
       throw error;
     }
-    if (this.cancelled.has(workerId)) {
-      await this.cancelExternal(externalTaskId);
-      throw new Error("Delegated worker was cancelled during submission.");
+    if (this.cancelRequestedSet().has(key) || this.cancelledSet().has(key)) {
+      const cancelled = await this.cancelExternal(externalTaskId);
+      if (cancelled) {
+        this.cancelledSet().add(key);
+        this.safeState(workerId, "cancelled", "Akho cancelled the worker.");
+      }
+      throw new Error(
+        cancelled
+          ? "Delegated worker was cancelled during submission."
+          : "Delegated worker cancellation failed during submission.",
+      );
     }
-    this.hooks.onState?.(workerId, "running", "Delegated task submitted.");
+    this.safeState(workerId, "running", "Delegated task submitted.");
     return externalTaskId;
   }
 
-  private async cancelExternal(externalTaskId: string): Promise<boolean> {
-    try {
-      await this.callTool("cancel_task", { task_id: externalTaskId });
-      return true;
-    } catch {
-      return false;
-    }
+  private cancelExternal(externalTaskId: string): Promise<boolean> {
+    const existing = this.cancelInflightMap().get(externalTaskId);
+    if (existing) return existing;
+    const promise = (async () => {
+      try {
+        await this.callTool("cancel_task", { task_id: externalTaskId });
+        return true;
+      } catch {
+        return false;
+      }
+    })();
+    this.cancelInflightMap().set(externalTaskId, promise);
+    void promise.then((cancelled) => {
+      if (!cancelled && this.cancelInflightMap().get(externalTaskId) === promise) {
+        this.cancelInflightMap().delete(externalTaskId);
+      }
+    });
+    return promise;
   }
 
   async status(workerId: string): Promise<AkhoWorkerState> {
-    if (this.cancelled.has(workerId)) return "cancelled";
-    const externalTaskId = this.submitted.get(workerId);
+    const key = this.key(workerId);
+    if (this.cancelledSet().has(key)) return "cancelled";
+    const externalTaskId = this.externalTaskId(workerId);
     if (!externalTaskId) return "interrupted";
+    this.registerExternal(workerId, externalTaskId);
     try {
       const result = await this.callTool("task_status", {
         task_id: externalTaskId,
@@ -319,7 +571,7 @@ export class LocalDelegationAdapter {
         fieldFromToolResult(result, "state") ||
         fieldFromToolResult(result, "status");
       if (!rawState) {
-        this.hooks.onState?.(
+        this.safeState(
           workerId,
           "interrupted",
           "External task state missing, failing closed.",
@@ -327,14 +579,15 @@ export class LocalDelegationAdapter {
         return "interrupted";
       }
       const state = mapExternalTaskState(rawState);
-      this.hooks.onState?.(workerId, state, "External task status read.");
+      if (state === "cancelled") this.cancelledSet().add(key);
+      this.safeState(workerId, state, "External task status read.");
       return state;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       const state = /not found|unknown task|missing/i.test(message)
         ? "interrupted"
         : "failed";
-      this.hooks.onState?.(workerId, state, message);
+      this.safeState(workerId, state, message);
       return state;
     }
   }
@@ -343,9 +596,11 @@ export class LocalDelegationAdapter {
     workerId: string,
     request: DelegationRequest,
     timeoutMs = 120_000,
+    signal?: AbortSignal,
   ): Promise<DelegatedResult> {
-    const externalTaskId = this.submitted.get(workerId);
-    if (this.cancelled.has(workerId)) {
+    const key = this.key(workerId);
+    const externalTaskId = this.externalTaskId(workerId);
+    if (this.cancelledSet().has(key)) {
       return {
         ok: false,
         text: "",
@@ -364,35 +619,58 @@ export class LocalDelegationAdapter {
         state: "interrupted",
       };
     }
+    this.registerExternal(workerId, externalTaskId);
+    const boundedTimeout = Number.isFinite(timeoutMs)
+      ? Math.min(3_600_000, Math.max(1, timeoutMs))
+      : 120_000;
     let result: unknown;
     try {
-      result = await this.callTool("wait_task", {
-        task_id: externalTaskId,
-        timeout_seconds: Math.max(1, Math.ceil(timeoutMs / 1000)),
-      });
+      result = await this.waitWithDeadline(
+        externalTaskId,
+        boundedTimeout,
+        signal,
+      );
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      const state = /not found|unknown task|missing/i.test(message)
-        ? "interrupted"
-        : /timeout|timed out/i.test(message)
+      const aborted = signal?.aborted === true || message === "aborted";
+      const deadline = message === "local-deadline";
+      const state: AkhoWorkerState = aborted
+        ? "cancelled"
+        : deadline || /timeout|timed out/i.test(message)
           ? "timed-out"
-          : "failed";
-      if (state === "timed-out") await this.cancelExternal(externalTaskId);
-      this.hooks.onState?.(workerId, state, message);
+          : /not found|unknown task|missing/i.test(message)
+            ? "interrupted"
+            : "failed";
+      let cancelNote = "";
+      if (state === "cancelled" || state === "timed-out") {
+        const cancelled = await this.cancelExternal(externalTaskId);
+        if (cancelled && state === "cancelled") this.cancelledSet().add(key);
+        if (!cancelled) cancelNote = " External cancellation failed and can be retried.";
+      }
+      const reason = aborted
+        ? `Delegated worker was cancelled.${cancelNote}`
+        : deadline
+          ? `Delegated task exceeded the local deadline.${cancelNote}`
+          : `${message}${cancelNote}`;
+      this.safeState(workerId, state, reason);
       return {
         ok: false,
         text: "",
-        reason: message,
+        reason,
         provenance: "local-swarm-mcp",
         externalTaskId,
         state,
       };
     }
-    if (this.cancelled.has(workerId)) {
+    if (this.cancelledSet().has(key) || signal?.aborted) {
+      const cancelled = await this.cancelExternal(externalTaskId);
+      if (cancelled) this.cancelledSet().add(key);
       return {
         ok: false,
         text: "",
-        reason: "Delegated worker was cancelled.",
+        reason: cancelled
+          ? "Delegated worker was cancelled."
+          : "Delegated worker cancellation failed and can be retried.",
         provenance: "local-swarm-mcp",
         externalTaskId,
         state: "cancelled",
@@ -403,7 +681,7 @@ export class LocalDelegationAdapter {
       fieldFromToolResult(result, "status");
     if (!rawState) {
       await this.cancelExternal(externalTaskId);
-      this.hooks.onState?.(
+      this.safeState(
         workerId,
         "interrupted",
         "External task state missing, failing closed.",
@@ -424,7 +702,8 @@ export class LocalDelegationAdapter {
       if (effectiveState === "timed-out") {
         await this.cancelExternal(externalTaskId);
       }
-      this.hooks.onState?.(
+      if (effectiveState === "cancelled") this.cancelledSet().add(key);
+      this.safeState(
         workerId,
         effectiveState,
         "Delegated task did not complete.",
@@ -442,13 +721,54 @@ export class LocalDelegationAdapter {
       fieldFromToolResult(result, "result") || textFromToolResult(result),
       request,
     );
-    const accepted = {
+    const acceptedState = validated.ok ? "completed" : "failed";
+    const persisted = this.safeState(workerId, acceptedState, validated.reason);
+    if (!persisted || this.persistenceMap().has(key)) {
+      return {
+        ok: false,
+        text: "",
+        reason: `Delegated result was not accepted because Akho journal persistence failed: ${this.persistenceMap().get(key) ?? "unknown error"}`,
+        provenance: "local-swarm-mcp",
+        externalTaskId,
+        state: "interrupted",
+      };
+    }
+    return {
       ...validated,
       externalTaskId,
-      state: validated.ok ? ("completed" as const) : ("failed" as const),
+      state: acceptedState,
     };
-    this.hooks.onState?.(workerId, accepted.state, validated.reason);
-    return accepted;
+  }
+
+  private waitWithDeadline(
+    externalTaskId: string,
+    timeoutMs: number,
+    signal?: AbortSignal,
+  ): Promise<unknown> {
+    if (signal?.aborted) return Promise.reject(new Error("aborted"));
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const finish = (fn: () => void) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", onAbort);
+        fn();
+      };
+      const onAbort = () => finish(() => reject(new Error("aborted")));
+      const timer = setTimeout(
+        () => finish(() => reject(new Error("local-deadline"))),
+        timeoutMs,
+      );
+      signal?.addEventListener("abort", onAbort, { once: true });
+      void this.callTool("wait_task", {
+        task_id: externalTaskId,
+        timeout_seconds: Math.max(1, Math.ceil(timeoutMs / 1000)),
+      }).then(
+        (value) => finish(() => resolve(value)),
+        (error) => finish(() => reject(error)),
+      );
+    });
   }
 
   async execute(
@@ -456,32 +776,47 @@ export class LocalDelegationAdapter {
     request: DelegationRequest,
     options: { timeoutMs?: number; signal?: AbortSignal } = {},
   ): Promise<DelegatedResult> {
-    const onAbort = () => {
-      void this.cancel(workerId);
-    };
+    const key = this.key(workerId);
     if (options.signal?.aborted) {
+      this.cancelRequestedSet().add(key);
       await this.cancel(workerId);
       return {
         ok: false,
         text: "",
         reason: "Delegated worker was cancelled.",
         provenance: "local-swarm-mcp",
+        externalTaskId: this.externalTaskId(workerId),
         state: "cancelled",
       };
     }
+    const onAbort = () => {
+      this.cancelRequestedSet().add(key);
+      void this.cancel(workerId);
+    };
     options.signal?.addEventListener("abort", onAbort, { once: true });
     try {
       await this.submit(workerId, request);
-      return await this.wait(workerId, request, options.timeoutMs);
+      return await this.wait(
+        workerId,
+        request,
+        options.timeoutMs,
+        options.signal,
+      );
     } catch (error) {
-      const cancelled = this.cancelled.has(workerId);
+      const message = error instanceof Error ? error.message : String(error);
+      const cancelled =
+        this.cancelledSet().has(key) || options.signal?.aborted === true;
       return {
         ok: false,
         text: "",
-        reason: error instanceof Error ? error.message : String(error),
+        reason: message,
         provenance: "local-swarm-mcp",
-        externalTaskId: this.submitted.get(workerId),
-        state: cancelled ? "cancelled" : "failed",
+        externalTaskId: this.externalTaskId(workerId),
+        state: cancelled
+          ? "cancelled"
+          : /uncertain|manual review|journal|persist/i.test(message)
+            ? "interrupted"
+            : "failed",
       };
     } finally {
       options.signal?.removeEventListener("abort", onAbort);
@@ -489,25 +824,274 @@ export class LocalDelegationAdapter {
   }
 
   async cancel(workerId: string): Promise<boolean> {
-    this.cancelled.add(workerId);
-    this.hooks.onState?.(workerId, "cancelled", "Akho cancelled the worker.");
-    let externalTaskId = this.submitted.get(workerId);
-    if (!externalTaskId && this.inflight.has(workerId)) {
+    const key = this.key(workerId);
+    if (this.cancelledSet().has(key)) return true;
+    this.cancelRequestedSet().add(key);
+    let externalTaskId = this.externalTaskId(workerId);
+    if (!externalTaskId && this.inflightMap().has(key)) {
       try {
-        externalTaskId = await this.inflight.get(workerId);
+        externalTaskId = await this.inflightMap().get(key);
       } catch {
-        externalTaskId = this.submitted.get(workerId);
+        externalTaskId = this.externalTaskId(workerId);
       }
     }
-    if (!externalTaskId) return false;
+    if (!externalTaskId) {
+      if (!this.inflightMap().has(key)) {
+        this.cancelledSet().add(key);
+        this.safeState(workerId, "cancelled", "Akho cancelled the worker.");
+        return true;
+      }
+      return false;
+    }
+    this.registerExternal(workerId, externalTaskId);
     const cancelled = await this.cancelExternal(externalTaskId);
-    if (!cancelled) {
-      this.hooks.onState?.(
+    if (cancelled) {
+      this.cancelledSet().add(key);
+      this.safeState(workerId, "cancelled", "Akho cancelled the worker.");
+    } else {
+      this.safeState(
         workerId,
-        "cancelled",
-        "External cancellation failed, Akho state remains cancelled.",
+        "running",
+        "External cancellation failed, Akho has not marked the worker cancelled and cancellation can be retried.",
       );
     }
     return cancelled;
   }
+}
+
+export type DelegationPriority = "interactive" | "background";
+
+export interface DelegationAdmission {
+  admitted: boolean;
+  reason: string;
+  release: () => boolean;
+}
+
+export class LocalDelegationGate {
+  private activePriority: DelegationPriority | undefined;
+  private queue: Array<{
+    priority: DelegationPriority;
+    resolve: (release: () => boolean) => void;
+    reject: (error: Error) => void;
+    signal?: AbortSignal;
+    onAbort?: () => void;
+  }> = [];
+  private sequence = 0;
+
+  constructor(
+    private readonly reservations = new ReservationManager(),
+    private readonly maxConcurrent = 1,
+  ) {}
+
+  snapshot(): {
+    active: number;
+    activePriority?: DelegationPriority;
+    queuedInteractive: number;
+    queuedBackground: number;
+  } {
+    return {
+      active: this.activePriority ? 1 : 0,
+      activePriority: this.activePriority,
+      queuedInteractive: this.queue.filter(
+        (entry) => entry.priority === "interactive",
+      ).length,
+      queuedBackground: this.queue.filter(
+        (entry) => entry.priority === "background",
+      ).length,
+    };
+  }
+
+  private grant(priority: DelegationPriority): (() => boolean) | undefined {
+    if (this.activePriority) return undefined;
+    if (
+      priority === "background" &&
+      this.queue.some((entry) => entry.priority === "interactive")
+    ) {
+      return undefined;
+    }
+    const result = this.reservations.tryAcquire(
+      `local-delegation-${++this.sequence}`,
+      [
+        {
+          poolKey: "local-delegation:local-swarm-mcp",
+          capacity: Math.max(1, this.maxConcurrent),
+        },
+      ],
+    );
+    if (!result.ok) return undefined;
+    this.activePriority = priority;
+    let released = false;
+    return () => {
+      if (released) return false;
+      released = true;
+      this.activePriority = undefined;
+      const releasedReservation = result.reservation.release();
+      this.pump();
+      return releasedReservation;
+    };
+  }
+
+  private pump(): void {
+    if (this.activePriority || this.queue.length === 0) return;
+    const index = this.queue.findIndex(
+      (entry) => entry.priority === "interactive",
+    );
+    const [entry] = this.queue.splice(index >= 0 ? index : 0, 1);
+    if (entry.signal && entry.onAbort) {
+      entry.signal.removeEventListener("abort", entry.onAbort);
+    }
+    if (entry.signal?.aborted) {
+      entry.reject(new Error("Local inference admission cancelled."));
+      this.pump();
+      return;
+    }
+    const release = this.grant(entry.priority);
+    if (!release) {
+      this.queue.unshift(entry);
+      return;
+    }
+    entry.resolve(release);
+  }
+
+  acquire(
+    priority: DelegationPriority,
+    signal?: AbortSignal,
+  ): Promise<() => boolean> {
+    if (signal?.aborted) {
+      return Promise.reject(new Error("Local inference admission cancelled."));
+    }
+    return new Promise((resolve, reject) => {
+      const entry = {
+        priority,
+        resolve,
+        reject,
+        signal,
+        onAbort: undefined as (() => void) | undefined,
+      };
+      entry.onAbort = () => {
+        const index = this.queue.indexOf(entry);
+        if (index >= 0) {
+          this.queue.splice(index, 1);
+          reject(new Error("Local inference admission cancelled."));
+          this.pump();
+        }
+      };
+      signal?.addEventListener("abort", entry.onAbort, { once: true });
+      this.queue.push(entry);
+      this.pump();
+    });
+  }
+
+  tryAdmit(priority: DelegationPriority): DelegationAdmission {
+    if (
+      priority === "background" &&
+      (this.activePriority === "interactive" ||
+        this.queue.some((entry) => entry.priority === "interactive"))
+    ) {
+      return {
+        admitted: false,
+        reason: "Background delegation waits for interactive work.",
+        release: () => false,
+      };
+    }
+    const release = this.grant(priority);
+    if (!release) {
+      return {
+        admitted: false,
+        reason: "Local delegation capacity is in use, queued not started.",
+        release: () => false,
+      };
+    }
+    return {
+      admitted: true,
+      reason: "Admitted by Akho delegation gate.",
+      release,
+    };
+  }
+}
+
+export const localInferenceScheduler = new LocalDelegationGate();
+
+export interface RecoveryDecision {
+  state: AkhoWorkerState;
+  retryAllowed: boolean;
+  reason: string;
+}
+
+export function classifyDelegationRecovery(input: {
+  externalState?: string;
+  errorMessage?: string;
+  idempotent: boolean;
+  submissionUncertain?: boolean;
+}): RecoveryDecision {
+  if (input.submissionUncertain) {
+    return {
+      state: "interrupted",
+      retryAllowed: false,
+      reason:
+        "Partial submission is uncertain, manual review, no automatic duplicate.",
+    };
+  }
+  const message = input.errorMessage ?? "";
+  if (/not found|unknown task|missing/i.test(message)) {
+    return {
+      state: "interrupted",
+      retryAllowed: input.idempotent,
+      reason: input.idempotent
+        ? "External task lost after restart, safe idempotent retry allowed."
+        : "External task lost after restart, history preserved, no retry.",
+    };
+  }
+  if (/timeout/i.test(message)) {
+    return {
+      state: "timed-out",
+      retryAllowed: input.idempotent,
+      reason: "Delegated task timed out, late result is discarded.",
+    };
+  }
+  if (!input.externalState) {
+    return {
+      state: "interrupted",
+      retryAllowed: false,
+      reason: "External task state missing, failing closed, no duplicate.",
+    };
+  }
+  if (
+    ["interrupted", "not-found", "not_found", "missing"].includes(
+      input.externalState,
+    )
+  ) {
+    return {
+      state: "interrupted",
+      retryAllowed: input.idempotent,
+      reason: input.idempotent
+        ? "External task lost after restart, safe idempotent retry allowed."
+        : "External task lost after restart, history preserved, no retry.",
+    };
+  }
+  const state = mapExternalTaskState(input.externalState);
+  return {
+    state,
+    retryAllowed: state === "failed" && input.idempotent,
+    reason: `External state mapped to ${state}.`,
+  };
+}
+
+export interface DelegationObservation {
+  workerId: string;
+  externalTaskId?: string;
+  instanceSlug?: string;
+  state: AkhoWorkerState;
+  queueMs?: number;
+  executionMs?: number;
+  detail: string;
+}
+
+export function delegationObservation(
+  input: DelegationObservation,
+): DelegationObservation {
+  return {
+    ...input,
+    detail: input.detail.slice(0, 500),
+  };
 }
