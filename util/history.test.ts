@@ -3,7 +3,7 @@ import { v4 as uuidv4 } from "uuid";
 
 import { Session } from "..";
 import { NEW_SESSION_TITLE } from "../internal/util/constants";
-import historyManager from "./history";
+import historyManager, { sanitizeSessionMarkers } from "./history";
 import { getSessionFilePath } from "./paths";
 
 const sessionId = uuidv4();
@@ -516,5 +516,54 @@ describe("Activity metrics history persistence", () => {
     const later = historyManager.load("usage-only-3");
     expect(later.history).toHaveLength(2);
     expect(later.history[0].message).not.toHaveProperty("usage");
+  });
+
+  test("merging metrics into history does not mutate the original session", () => {
+    const usage = { promptTokens: 10, completionTokens: 5 };
+    const metrics = { durationMs: 100, inputTokens: 10, outputTokens: 5 };
+    const promptLog = {
+      modelTitle: "m",
+      modelProvider: "p",
+      prompt: "hi",
+      completion: "hello",
+      usage,
+      metrics,
+    };
+    const original = {
+      history: [
+        {
+          message: { role: "assistant", content: "hello" },
+          contextItems: [],
+          promptLogs: [],
+        },
+        {
+          message: { role: "assistant", content: "", usage, metrics },
+          contextItems: [],
+          promptLogs: [promptLog],
+        },
+      ],
+      title: "immutable",
+      workspaceDirectory: "workspaceDir",
+      sessionId: "immutable-1",
+    } as unknown as Session;
+    const snapshot = JSON.parse(JSON.stringify(original));
+    const deepFreeze = (value: any): any => {
+      if (value && typeof value === "object") {
+        Object.values(value).forEach(deepFreeze);
+        Object.freeze(value);
+      }
+      return value;
+    };
+    deepFreeze(original);
+    const merged = sanitizeSessionMarkers(original);
+    expect(original).toEqual(snapshot);
+    expect(merged.history).toHaveLength(1);
+    const message = merged.history[0].message as any;
+    expect(message).toMatchObject({ content: "hello", usage, metrics });
+    expect(message.usage).not.toBe(usage);
+    expect(message.metrics).not.toBe(metrics);
+    expect(merged.history[0].promptLogs).toEqual([promptLog]);
+    expect(merged.history[0].promptLogs?.[0]).not.toBe(promptLog);
+    expect(merged.history[0]).not.toBe(original.history[0]);
   });
 });

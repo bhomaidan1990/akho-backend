@@ -43,16 +43,42 @@ export async function drainAbortedStream(
       }),
     ]).finally(() => clearTimeout(timer));
   };
+  let completion = fallback.completion;
+  let usage = fallback.usage;
+  let metrics = fallback.metrics;
+  let drained = false;
   try {
     let next = await withinDeadline(pending);
     while (!next.done) {
+      if (next.value.role === "assistant") {
+        if (typeof next.value.content === "string" && next.value.content) {
+          completion += next.value.content;
+          drained = true;
+        }
+        if (next.value.usage) {
+          usage = next.value.usage;
+          drained = true;
+        }
+        if (next.value.metrics) {
+          metrics = next.value.metrics;
+          drained = true;
+        }
+      }
       next = await withinDeadline(gen.next());
     }
     return next.value;
   } catch (error) {
     if (error instanceof Error && error.message === "abort drain timed out") {
-      void gen.return(fallback).catch(() => undefined);
-      return fallback;
+      const result = drained
+        ? {
+            ...fallback,
+            completion,
+            ...(usage ? { usage } : {}),
+            ...(metrics ? { metrics } : {}),
+          }
+        : fallback;
+      void gen.return(result).catch(() => undefined);
+      return result;
     }
     throw error;
   }
@@ -149,6 +175,8 @@ export async function* llmStreamChat(
         : messageOptions,
     );
     let partialCompletion = "";
+    let partialUsage: PromptLog["usage"];
+    let partialMetrics: PromptLog["metrics"];
     let pending = gen.next();
     let promptLog: PromptLog;
     while (true) {
@@ -174,11 +202,19 @@ export async function* llmStreamChat(
           if (typeof next.value.content === "string") {
             partialCompletion += next.value.content;
           }
+          if (next.value.usage) {
+            partialUsage = next.value.usage;
+          }
+          if (next.value.metrics) {
+            partialMetrics = next.value.metrics;
+          }
           pending = gen.next();
         }
         promptLog = await drainAbortedStream(gen, pending, {
           ...errorPromptLog,
           completion: partialCompletion,
+          ...(partialUsage ? { usage: partialUsage } : {}),
+          ...(partialMetrics ? { metrics: partialMetrics } : {}),
         });
         break;
       }
@@ -186,11 +222,16 @@ export async function* llmStreamChat(
         promptLog = next.value;
         break;
       }
-      if (
-        next.value.role === "assistant" &&
-        typeof next.value.content === "string"
-      ) {
-        partialCompletion += next.value.content;
+      if (next.value.role === "assistant") {
+        if (typeof next.value.content === "string") {
+          partialCompletion += next.value.content;
+        }
+        if (next.value.usage) {
+          partialUsage = next.value.usage;
+        }
+        if (next.value.metrics) {
+          partialMetrics = next.value.metrics;
+        }
       }
       yield next.value;
       pending = gen.next();

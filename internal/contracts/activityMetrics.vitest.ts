@@ -221,6 +221,45 @@ describe("createWebActivityTracker", () => {
     expect(metrics).not.toHaveProperty("bytesIn");
   });
 
+  test("removes the abort listener after body counting settles", async () => {
+    for (const mode of ["ok", "error", "abort"] as const) {
+      let handler: (() => void) | undefined;
+      const removed: unknown[] = [];
+      const signal = {
+        aborted: false,
+        reason: new Error("aborted"),
+        addEventListener: (_type: string, fn: () => void) => {
+          handler = fn;
+        },
+        removeEventListener: (_type: string, fn: unknown) => {
+          removed.push(fn);
+        },
+      };
+      const tracker = createWebActivityTracker(
+        async () =>
+          ({
+            status: 200,
+            clone: () => ({
+              arrayBuffer: () =>
+                mode === "ok"
+                  ? Promise.resolve(new ArrayBuffer(2))
+                  : mode === "error"
+                    ? Promise.reject(new Error("body disturbed"))
+                    : new Promise(() => {}),
+            }),
+            headers: { get: () => null },
+          }) as any,
+      );
+      await tracker.fetch("https://example.test/", { signal } as any);
+      expect(handler).toBeDefined();
+      if (mode === "abort") {
+        handler?.();
+      }
+      await tracker.settled();
+      expect(removed).toEqual([handler]);
+    }
+  });
+
   test("body-read failure omits bytesIn but keeps state and bytesOut", async () => {
     const tracker = createWebActivityTracker(
       async () =>

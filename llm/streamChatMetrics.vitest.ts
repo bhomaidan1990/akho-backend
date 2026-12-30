@@ -120,9 +120,73 @@ test("aborted drain is bounded when the provider ignores cancellation", async ()
     }),
     return: async (value: any) => ({ done: true, value }),
   } as any;
-  await expect(
-    drainAbortedStream(endless, endless.next(), fallback, 25),
-  ).resolves.toBe(fallback);
+  const endlessResult = await drainAbortedStream(
+    endless,
+    endless.next(),
+    fallback,
+    25,
+  );
+  expect(endlessResult.completion.startsWith("partial0")).toBe(true);
+  expect(endlessResult.completion.length).toBeGreaterThan(
+    fallback.completion.length,
+  );
+  expect(fallback).toEqual({ completion: "partial" });
+});
+
+test("aborted drain timeout preserves drained partial content, usage, and metrics", async () => {
+  const usage = { promptTokens: 10, completionTokens: 5, decodeMs: 100 };
+  const metrics = {
+    durationMs: 200,
+    inputTokens: 10,
+    outputTokens: 5,
+    throughputTokensPerSecond: 50,
+    throughputBasis: "decode",
+  };
+  let calls = 0;
+  const hanging = {
+    next: () =>
+      calls++ === 0
+        ? Promise.resolve({
+            done: false,
+            value: { role: "assistant", content: "partial", usage, metrics },
+          })
+        : new Promise(() => {}),
+    return: async (value: any) => ({ done: true, value }),
+  } as any;
+  const fallback = { completion: "before-" } as any;
+  const result = await drainAbortedStream(
+    hanging,
+    hanging.next(),
+    fallback,
+    25,
+  );
+  expect(result).toMatchObject({
+    completion: "before-partial",
+    usage,
+    metrics,
+  });
+  expect(fallback).toEqual({ completion: "before-" });
+
+  let endlessCalls = 0;
+  const endless = {
+    next: async () => ({
+      done: false,
+      value:
+        endlessCalls++ === 0
+          ? { role: "assistant", content: "partial", usage, metrics }
+          : { role: "assistant", content: "x" },
+    }),
+    return: async (value: any) => ({ done: true, value }),
+  } as any;
+  const endlessResult = await drainAbortedStream(
+    endless,
+    endless.next(),
+    { completion: "" } as any,
+    25,
+  );
+  expect(endlessResult.completion.startsWith("partial")).toBe(true);
+  expect(endlessResult.usage).toEqual(usage);
+  expect(endlessResult.metrics).toEqual(metrics);
 });
 
 test("aborted drain returns the provider PromptLog when it settles in time", async () => {

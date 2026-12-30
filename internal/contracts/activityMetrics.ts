@@ -168,6 +168,7 @@ export function createWebActivityTracker(
 
   const countBody = async (response: any, signal?: AbortSignal) => {
     countingBodies += 1;
+    let onAbort: (() => void) | undefined;
     try {
       if (typeof response?.clone === "function") {
         const reading = response.clone().arrayBuffer();
@@ -178,11 +179,8 @@ export function createWebActivityTracker(
                 if (signal.aborted) {
                   reject(signal.reason);
                 } else {
-                  signal.addEventListener(
-                    "abort",
-                    () => reject(signal.reason),
-                    { once: true },
-                  );
+                  onAbort = () => reject(signal.reason);
+                  signal.addEventListener("abort", onAbort, { once: true });
                 }
               }),
             ])
@@ -199,6 +197,9 @@ export function createWebActivityTracker(
     } catch {
       bytesInKnown = false;
     } finally {
+      if (signal && onAbort) {
+        signal.removeEventListener("abort", onAbort);
+      }
       countingBodies -= 1;
       emit();
       notify();

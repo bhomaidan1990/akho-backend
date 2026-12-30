@@ -68,21 +68,30 @@ export function sanitizeSessionMarkers(session: Session): Session {
     const previous = last?.message?.role === "assistant" ? last : undefined;
     if (previous) {
       const message = item.message as { usage?: unknown; metrics?: unknown };
-      if (message.usage !== undefined || message.metrics !== undefined) {
-        previous.message = {
-          ...previous.message,
-          ...(message.usage !== undefined ? { usage: message.usage } : {}),
-          ...(message.metrics !== undefined
-            ? { metrics: message.metrics }
-            : {}),
-        } as Session["history"][number]["message"];
-      }
-      if (item.promptLogs?.length) {
-        previous.promptLogs = [
-          ...(previous.promptLogs ?? []),
-          ...item.promptLogs,
-        ];
-      }
+      history[history.length - 1] = {
+        ...previous,
+        ...(message.usage !== undefined || message.metrics !== undefined
+          ? {
+              message: {
+                ...previous.message,
+                ...(message.usage !== undefined
+                  ? { usage: structuredClone(message.usage) }
+                  : {}),
+                ...(message.metrics !== undefined
+                  ? { metrics: structuredClone(message.metrics) }
+                  : {}),
+              } as Session["history"][number]["message"],
+            }
+          : {}),
+        ...(item.promptLogs?.length
+          ? {
+              promptLogs: structuredClone([
+                ...(previous.promptLogs ?? []),
+                ...item.promptLogs,
+              ]),
+            }
+          : {}),
+      };
     }
   }
   return {
