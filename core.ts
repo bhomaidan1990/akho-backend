@@ -44,6 +44,15 @@ import {
   rejectPendingDiff,
 } from "./subagents/worktree";
 import { classifyOperation } from "./internal/tools/operations";
+import {
+  argsFingerprint,
+  authorizeToolExecution,
+  decideToolAuthorization,
+  forgetSessionToolAuthorization,
+  getSessionToolAuthorization,
+  PERMISSION_MODES,
+  registerToolApproval,
+} from "./internal/tools/permissions/permissionModes";
 import type { InternalToolCallOptions } from "./internal/index";
 import { resolveWorkingDirectory } from "./tools/implementations/runTerminalCommand";
 import { describeAttachedImages } from "./tools/implementations/readImage";
@@ -451,6 +460,7 @@ export class Core {
       mcpDuplicateGuard.clearSession(msg.data.id);
       deleteToolJournal(msg.data.id);
       forgetSessionMemory(msg.data.id);
+      forgetSessionToolAuthorization(msg.data.id);
     });
 
     on("history/load", (msg) => {
@@ -503,6 +513,7 @@ export class Core {
       mcpDuplicateGuard.clearAll();
       deleteToolJournal();
       forgetSessionMemory();
+      forgetSessionToolAuthorization();
     });
 
     on("history/search", (msg) => {
@@ -1127,7 +1138,19 @@ export class Core {
     const on = this.messenger.on.bind(this.messenger);
     on("llm/streamChat", (msg) => {
       const abortController = this.addMessageAbortController(msg.messageId);
-      return llmStreamChat(this.configHandler, abortController, msg, this.ide);
+      const onPartialOutput = (params: {
+        toolCallId: string;
+        contextItems: ContextItem[];
+      }) => {
+        this.messenger.send("toolCallPartialOutput", params);
+      };
+      return llmStreamChat(
+        this.configHandler,
+        abortController,
+        msg,
+        this.ide,
+        onPartialOutput,
+      );
     });
 
     on("llm/complete", async (msg) => {
@@ -1703,19 +1726,11 @@ export class Core {
       }
     });
 
-    on("tools/call", async ({ data }) =>
-      this.handleToolCall(
-        data.toolCall,
-        data.sessionId,
-        data.mode,
-        data.modelKey,
-        data.taskId,
-        data.mcpSessionRecoveryApproved,
-        data.mcpSessionRecoveryApprovalBinding,
-        data.internalOptions,
-        data.autonomousOptedIn,
-      ),
-    );
+    on("tools/call", async ({ data }) => this.handleToolCall(data));
+
+    on("tools/approve", async ({ data }) => ({
+      approved: registerToolApproval(data),
+    }));
 
     on("tools/abort", async ({ data }) => ({
       aborted: toolAbortRegistry.abort(data.toolCallId),
@@ -1913,17 +1928,17 @@ export class Core {
     });
   }
 
-  private async handleToolCall(
-    toolCall: ToolCall,
-    sessionId?: string,
-    mode?: MessageModes,
-    modelKey?: string,
-    taskId?: string,
-    mcpSessionRecoveryApproved?: boolean,
-    mcpSessionRecoveryApprovalBinding?: string,
-    internalOptions?: InternalToolCallOptions,
-    autonomousOptedIn?: boolean,
-  ) {
+  private async handleToolCall(data: ToCoreProtocol["tools/call"][0]) {
+    const {
+      toolCall,
+      sessionId,
+      modelKey,
+      taskId,
+      mcpSessionRecoveryApproved,
+      mcpSessionRecoveryApprovalBinding,
+      internalOptions,
+      toolAuthorization: freshAuthorization,
+    } = data;
     const loaded = await this.configHandler.loadConfig();
     if (!loaded.config) {
       throw new Error("Config not loaded");
@@ -1936,6 +1951,195 @@ export class Core {
 
     if (!tool) {
       return { contextItems: [], ...unavailableTool(toolCall.function.name) };
+    }
+
+    const persisted = sessionId
+      ? (() => {
+          try {
+            return historyManager.load(sessionId);
+          } catch {
+            return undefined;
+          }
+        })()
+      : undefined;
+    const bound =
+      getSessionToolAuthorization(sessionId) ??
+      (persisted?.mode
+        ? {
+            sessionMode: persisted.mode,
+            permissionMode: "manual" as const,
+            autonomousOptedIn: false,
+            hasPlan: Boolean(persisted.plan),
+          }
+        : undefined);
+    const permissionMode =
+      freshAuthorization &&
+      (PERMISSION_MODES as readonly string[]).includes(
+        freshAuthorization.permissionMode,
+      )
+        ? freshAuthorization.permissionMode
+        : freshAuthorization
+          ? "manual"
+          : (bound?.permissionMode ?? "manual");
+    const resolvedAutonomousOptedIn =
+      permissionMode === "autonomous" ||
+      freshAuthorization?.autonomousOptedIn === true ||
+      (freshAuthorization === undefined && bound?.autonomousOptedIn === true);
+    {
+      let targetTool;
+      let toolArgs: Record<string, unknown> | undefined;
+      try {
+        const args = JSON.parse(toolCall.function.arguments || "{}");
+        if (args && typeof args === "object" && !Array.isArray(args)) {
+          toolArgs = args;
+        }
+        if (
+          typeof args?.server_id === "string" &&
+          typeof args?.tool_name === "string"
+        ) {
+          targetTool = config.tools.find(
+            (t) =>
+              t.uri ===
+              `mcp://${encodeURIComponent(args.server_id)}/${encodeURIComponent(args.tool_name)}`,
+          );
+        }
+      } catch {}
+      const toolPolicies =
+        freshAuthorization?.toolPolicies ?? bound?.toolPolicies;
+      const policyFor = (name: string) =>
+        toolPolicies?.[name] ??
+        (name === "delegate_research"
+          ? (freshAuthorization?.delegateResearchPolicy ??
+            bound?.delegateResearchPolicy)
+          : undefined);
+      const explicitPolicy = policyFor(tool.function.name);
+      const targetBasePolicy = targetTool
+        ? (policyFor(targetTool.function.name) ??
+          targetTool.defaultToolPolicy ??
+          "allowedWithPermission")
+        : undefined;
+      const basePolicy =
+        targetTool && explicitPolicy === undefined
+          ? targetBasePolicy!
+          : explicitPolicy !== undefined && targetBasePolicy !== undefined
+            ? explicitPolicy === "disabled" || targetBasePolicy === "disabled"
+              ? "disabled"
+              : explicitPolicy === "allowedWithPermission" ||
+                  targetBasePolicy === "allowedWithPermission"
+                ? "allowedWithPermission"
+                : explicitPolicy
+            : (explicitPolicy ??
+              freshAuthorization?.toolPolicy ??
+              tool.defaultToolPolicy ??
+              "allowedWithPermission");
+      const mcpTool =
+        targetTool ?? (tool.uri?.startsWith("mcp://") ? tool : undefined);
+      let mcpScope;
+      let ruleArgs = toolArgs;
+      if (mcpTool && toolArgs) {
+        const uriParts = mcpTool.uri?.startsWith("mcp://")
+          ? mcpTool.uri.slice("mcp://".length).split("/")
+          : [];
+        const serverId =
+          typeof toolArgs.server_id === "string"
+            ? toolArgs.server_id
+            : decodeURIComponent(uriParts[0] ?? "");
+        const mcpToolName =
+          typeof toolArgs.tool_name === "string"
+            ? toolArgs.tool_name
+            : decodeURIComponent(uriParts.slice(1).join("/"));
+        let innerArgs: Record<string, unknown> = toolArgs;
+        if (targetTool) {
+          const rawInner = toolArgs.arguments;
+          try {
+            const parsed =
+              typeof rawInner === "string" ? JSON.parse(rawInner) : rawInner;
+            innerArgs =
+              parsed && typeof parsed === "object" && !Array.isArray(parsed)
+                ? parsed
+                : {};
+          } catch {
+            innerArgs = {};
+          }
+        }
+        ruleArgs = {
+          server_id: serverId,
+          tool_name: mcpToolName,
+          arguments: innerArgs,
+        };
+        const recoveryHash =
+          (mcpTool as any).mcpSessionRecoveryHash ??
+          ((mcpTool as any).mcpSessionRecovery === false
+            ? "session-recovery:disabled"
+            : (mcpTool as any).mcpSessionRecovery
+              ? `session-recovery:${(mcpTool as any).mcpSessionRecovery.initTool}`
+              : undefined);
+        const modalities =
+          (mcpTool as any).modalities ?? (mcpTool as any).mcpMeta?.modalities;
+        const definition =
+          !recoveryHash && modalities === undefined
+            ? JSON.stringify([
+                mcpTool.function.description,
+                mcpTool.function.parameters,
+              ])
+            : JSON.stringify([
+                mcpTool.function.description,
+                mcpTool.function.parameters,
+                recoveryHash ?? null,
+                modalities ?? null,
+              ]);
+        mcpScope = {
+          serverId,
+          toolName: mcpToolName,
+          argsFingerprint: argsFingerprint(innerArgs),
+          definitionFingerprint: argsFingerprint(definition),
+        };
+      }
+      const decision = decideToolAuthorization({
+        sessionMode: bound?.sessionMode,
+        toolModeAccess:
+          freshAuthorization?.toolModeAccess ?? bound?.toolModeAccess,
+        hasPlan:
+          freshAuthorization?.hasPlan ??
+          bound?.hasPlan ??
+          Boolean(persisted?.plan),
+        targetTool,
+        mode: permissionMode,
+        autonomousOptedIn: resolvedAutonomousOptedIn,
+        toolName: tool.function.name,
+        ruleToolName: mcpTool?.function.name,
+        args: toolArgs,
+        argsFingerprint: ruleArgs ? argsFingerprint(ruleArgs) : undefined,
+        mcpScope,
+        basePolicy,
+        defaultToolPolicy:
+          targetTool?.defaultToolPolicy ?? tool.defaultToolPolicy,
+        rules: freshAuthorization?.permissionRules ?? bound?.permissionRules,
+        readonly: tool.readonly,
+        uri: tool.uri,
+        isMcp: Boolean(mcpTool),
+      });
+      const execution = authorizeToolExecution(
+        decision,
+        sessionId && toolArgs
+          ? {
+              sessionId,
+              toolCallId: toolCall.id,
+              toolName: tool.function.name,
+              argsFingerprint: argsFingerprint(toolArgs),
+            }
+          : undefined,
+      );
+      if (!execution.allowed) {
+        return {
+          contextItems: [],
+          errorReason: ContinueErrorReason.Unspecified,
+          errorMessage:
+            execution.reason === "approval-required"
+              ? `${tool.function.name} requires user approval for this exact tool call in this session (${execution.reason}). Approve it in the UI, then retry. Do not retry unchanged.`
+              : `${tool.function.name} is unavailable by center tool settings or tool policy (${execution.reason}). Change center tool settings or switch mode. Do not retry unchanged.`,
+        };
+      }
     }
 
     const llm = config.selectedModelByRole.chat;
@@ -1970,7 +2174,7 @@ export class Core {
         onPartialOutput,
         codeBaseIndexer: this.codeBaseIndexer,
         sessionId,
-        autonomousOptedIn: autonomousOptedIn === true,
+        autonomousOptedIn: resolvedAutonomousOptedIn,
         mcpSessionRecoveryApproved,
         mcpSessionRecoveryApprovalBinding,
         internalOptions,

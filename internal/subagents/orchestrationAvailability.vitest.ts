@@ -15,6 +15,8 @@ describe("deriveOrchestrationAvailability", () => {
     expect(availability.runTrackingAndControl.active).toBe(false);
     expect(availability.parallelWriters.active).toBe(false);
     expect(availability.hostTestExecution.active).toBe(false);
+    expect(availability.fleet.active).toBe(false);
+    expect(availability.fleet.explanation).toContain("Fleet is not active");
     expect(availability.researchWorkerLimit).toBe(3);
     expect(availability.writerLimit).toBe(2);
   });
@@ -226,5 +228,36 @@ describe("deriveOrchestrationAvailability", () => {
     });
     expect(availability.researchWorkerLimit).toBe(3);
     expect(availability.writerLimit).toBe(3);
+  });
+});
+
+describe("fleet capability", () => {
+  const allOn = {
+    enableSubagentsPhaseA: true,
+    enableSubagentsPhaseB: true,
+    enableSubagentsPhaseC: true,
+    enableDecompositionPlanning: true,
+    enableParallelReadOnlyWorkers: true,
+  };
+  it("activates only when every fleet prerequisite is on", () => {
+    const fleet = deriveOrchestrationAvailability(allOn).fleet;
+    expect(fleet.active).toBe(true);
+    expect(fleet.status).toBe("enabled");
+    expect(fleet.explanation).toContain("exclusive claimed paths");
+    expect(fleet.explanation).toContain("center tool settings");
+  });
+  it("names each missing prerequisite and starts nothing", () => {
+    const fleet = deriveOrchestrationAvailability({
+      ...allOn,
+      enableParallelReadOnlyWorkers: false,
+      enableSubagentsPhaseC: false,
+    }).fleet;
+    expect(fleet.active).toBe(false);
+    expect(fleet.status).toBe("requires");
+    expect(fleet.explanation).toContain("parallel research-plan subtasks");
+    expect(fleet.explanation).toContain(
+      "async research, run tracking, and parallel writers",
+    );
+    expect(fleet.explanation).not.toContain("read-only research workers,");
   });
 });

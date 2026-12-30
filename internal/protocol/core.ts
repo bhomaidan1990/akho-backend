@@ -6,7 +6,24 @@ import type {
   ModelRole,
 } from "../config/yaml-schema/browser";
 import type { ToolPolicy } from "../tools/terminalSecurity";
+import type {
+  PermissionMode,
+  PermissionRule,
+} from "../tools/permissions/permissionModes";
 import type { OrchestrationRuntimeState } from "../subagents/orchestrationRuntime";
+import type { ToolModeAccessOverrides } from "../tools/toolSettings";
+
+export interface ToolAuthorization {
+  permissionMode: PermissionMode;
+  autonomousOptedIn: boolean;
+  delegateResearchPolicy?: ToolPolicy;
+  permissionRules?: PermissionRule[];
+  toolModeAccess?: ToolModeAccessOverrides;
+  effectiveTools?: string[];
+  toolPolicy?: ToolPolicy;
+  toolPolicies?: Record<string, ToolPolicy>;
+  hasPlan?: boolean;
+}
 
 import type {
   AutocompleteCodeSnippet,
@@ -360,6 +377,9 @@ export type ToCoreFromIdeOrWebviewProtocol = {
       title: string;
       modelKey?: string;
       messageOptions?: MessageOption;
+      sessionId?: string;
+      mode?: MessageModes;
+      toolAuthorization?: ToolAuthorization;
     },
     AsyncGenerator<ChatMessage, PromptLog>,
   ];
@@ -443,6 +463,7 @@ export type ToCoreFromIdeOrWebviewProtocol = {
       internalOptions?: InternalToolCallOptions;
       mode?: MessageModes;
       modelKey?: string;
+      toolAuthorization?: ToolAuthorization;
     },
     {
       contextItems: ContextItem[];
@@ -451,6 +472,15 @@ export type ToCoreFromIdeOrWebviewProtocol = {
       mcpUiState?: McpUiState;
       mcpError?: McpErrorRecord;
     },
+  ];
+  "tools/approve": [
+    {
+      sessionId: string;
+      toolCallId: string;
+      toolName: string;
+      argsFingerprint: string;
+    },
+    { approved: boolean },
   ];
   // Stop path (#432): abort the exact in-flight core tool call.
   // aborted is false when the call already settled or is unknown.

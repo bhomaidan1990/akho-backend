@@ -170,3 +170,83 @@ export function writePlanApprovalsSatisfied(
       ),
   );
 }
+
+/** Normalize a claimed path, or undefined when not workspace-relative. */
+export function normalizeClaimedPath(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const normalized = value
+    .trim()
+    .replace(/\\/g, "/")
+    .replace(/^\.\//, "")
+    .replace(/\/+$/, "");
+  if (
+    !normalized ||
+    normalized.includes("\0") ||
+    normalized.startsWith("/") ||
+    normalized.startsWith("~") ||
+    /^[a-zA-Z]:/.test(normalized) ||
+    normalized.split("/").includes("..")
+  ) {
+    return undefined;
+  }
+  return normalized;
+}
+
+export function isPathWithinClaimedScope(
+  filepath: string,
+  claimedPaths: string[],
+): boolean {
+  const target = normalizeClaimedPath(filepath);
+  if (!target) return false;
+  return claimedPaths.some((claimed) => {
+    const scope = normalizeClaimedPath(claimed);
+    return (
+      scope !== undefined &&
+      (target === scope || target.startsWith(`${scope}/`))
+    );
+  });
+}
+
+/**
+ * Exclusive scope claim for fleet writers. A single writer may omit
+ * paths (legacy Phase B), but parallel writers must each declare
+ * workspace-relative claimed paths and claims must not overlap,
+ * including a directory claim covering another writer file. Checked
+ * before any worker starts, and enforced again in the write tool
+ * executor so a worker cannot edit outside its claim.
+ */
+export function validateExclusiveWriteScopes(
+  tasks: { title: string; paths?: string[] }[],
+): string | undefined {
+  const claims: { title: string; paths: string[] }[] = [];
+  for (const task of tasks) {
+    const raw = task.paths ?? [];
+    if (tasks.length > 1 && raw.length === 0) {
+      return `Parallel write task "${task.title}" must declare exclusive paths. No worker started. Give each parallel writer disjoint workspace-relative paths.`;
+    }
+    if (raw.length > 40) {
+      return `Write task "${task.title}" claims more than 40 paths. No worker started. Narrow its exclusive scope.`;
+    }
+    const paths: string[] = [];
+    for (const value of raw) {
+      const normalized = normalizeClaimedPath(value);
+      if (!normalized) {
+        return `Write task "${task.title}" claimed path "${String(value)}" is not workspace-relative. No worker started.`;
+      }
+      paths.push(normalized);
+    }
+    claims.push({ title: task.title, paths });
+  }
+  for (let i = 0; i < claims.length; i++) {
+    for (let j = i + 1; j < claims.length; j++) {
+      for (const a of claims[i].paths) {
+        for (const b of claims[j].paths) {
+          if (a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`)) {
+            return `Exclusive scope overlap: "${claims[i].title}" claims "${a}" and "${claims[j].title}" claims "${b}". No worker started. Split the work into disjoint claimed paths.`;
+          }
+        }
+      }
+    }
+  }
+  return undefined;
+}

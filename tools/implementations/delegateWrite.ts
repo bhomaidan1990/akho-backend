@@ -11,6 +11,7 @@ import {
 import {
   buildWritePlanApprovalRequest,
   writePlanApprovalPrompt,
+  validateExclusiveWriteScopes,
   writePlanApprovalsSatisfied,
   WritePlanApprovalDecision,
   WritePlanApprovalKind,
@@ -143,6 +144,10 @@ export const delegateWriteImpl: ToolImpl = async (args, extras) => {
       `Parallel write scheduling received ${tasks.length} tasks, but the selected model host currently supports trusted capacity for only ${effectiveConcurrency} concurrent writer(s) (configured writer cap: ${cap}). No workers started and no files changed. Split the batch or review the selected model's trusted capacity in Settings > Subagents.`,
     );
   }
+  const scopeError = validateExclusiveWriteScopes(tasks);
+  if (scopeError) {
+    throw new Error(scopeError);
+  }
   setMaxWriteSlots(effectiveConcurrency, extras.sessionId ?? "__phase_c__");
   const results = await Promise.all(
     tasks.map((task) => runOneWriteWorker({ tasks: [task] }, extras)),
@@ -201,6 +206,10 @@ const runOneWriteWorker = async (
         tasks.length +
         '. No worker started and no files changed. Retry with corrected arguments in this shape: {"tasks":[{"title":"...","prompt":"..."}]}. Split extra work into a later separate delegate_write call after this worker finishes.',
     );
+  }
+  const scopeError = validateExclusiveWriteScopes(tasks);
+  if (scopeError) {
+    throw new Error(scopeError);
   }
   const dirs = await extras.ide.getWorkspaceDirs();
   if (dirs.length === 0) {
@@ -274,6 +283,7 @@ const runOneWriteWorker = async (
     ),
     executeTool: createWriteWorkerToolExecutor(record.worktreeDir, {
       allowTestExecution,
+      ...(tasks[0].paths?.length ? { allowedPaths: tasks[0].paths } : {}),
     }),
     maxWorkers: 1,
     attempt: options.attempt ?? 1,
@@ -369,6 +379,9 @@ const runOneWriteWorker = async (
     const snapshot = await orchestrator.startRun(
       tasks.map((task) => ({
         ...task,
+        prompt: task.paths?.length
+          ? `${task.prompt}\nExclusive claimed scope: edit only ${task.paths.join(", ")}. Reads may inspect neighbors, writes outside this claim are blocked.`
+          : task.prompt,
         workerId: options.subtaskId ?? task.workerId,
       })),
       {

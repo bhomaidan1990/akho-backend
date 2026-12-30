@@ -346,6 +346,64 @@ export class SequentialPlanExecutor {
     return this.synthesis();
   }
 
+  private effectiveSubtask(
+    subtask: DecompositionSubtask,
+  ): DecompositionSubtask | string {
+    const remaining = {
+      contextTokens:
+        this.limits.maxContextTokens -
+        this.aggregate.contextTokens -
+        this.inFlightBudget.contextTokens,
+      toolCalls:
+        this.limits.maxToolCalls -
+        this.aggregate.toolCalls -
+        this.inFlightBudget.toolCalls,
+      timeSeconds:
+        this.limits.maxTimeSeconds -
+        this.aggregate.wallMs / 1000 -
+        this.inFlightBudget.timeSeconds,
+    };
+    const budget = {
+      ...subtask.budget,
+      contextTokens: Math.min(
+        subtask.budget.contextTokens,
+        remaining.contextTokens,
+      ),
+      toolCalls: Math.min(subtask.budget.toolCalls, remaining.toolCalls),
+      timeSeconds: Math.min(subtask.budget.timeSeconds, remaining.timeSeconds),
+    };
+    if (
+      budget.toolCalls < Math.min(6, subtask.budget.toolCalls) ||
+      budget.contextTokens < Math.min(8000, subtask.budget.contextTokens) ||
+      budget.timeSeconds < Math.min(60, subtask.budget.timeSeconds)
+    ) {
+      return `Aggregate budget headroom is too small for subtask ${subtask.id} (remaining context ${Math.max(0, Math.floor(remaining.contextTokens))}, tools ${Math.max(0, remaining.toolCalls)}, time ${Math.max(0, Math.floor(remaining.timeSeconds))}s).`;
+    }
+    return { ...subtask, budget };
+  }
+
+  private repairSubtask(subtask: DecompositionSubtask): DecompositionSubtask {
+    const toolCalls = Math.min(
+      subtask.budget.toolCalls,
+      Math.max(4, Math.ceil(subtask.budget.toolCalls / 3)),
+    );
+    return {
+      ...subtask,
+      budget: {
+        ...subtask.budget,
+        toolCalls,
+        contextTokens: Math.min(
+          subtask.budget.contextTokens,
+          5000 + (toolCalls + 2) * 1400,
+        ),
+        timeSeconds: Math.min(
+          subtask.budget.timeSeconds,
+          Math.max(60, Math.ceil(subtask.budget.timeSeconds / 3)),
+        ),
+      },
+    };
+  }
+
   private budgetBlocker(
     subtask: DecompositionSubtask,
     usage?: SubtaskUsage,
@@ -354,30 +412,6 @@ export class SequentialPlanExecutor {
     if (!usage) {
       if (budget.contextTokens <= 0) {
         return `Subtask ${subtask.id} has no context budget.`;
-      }
-      if (
-        this.aggregate.contextTokens +
-          this.inFlightBudget.contextTokens +
-          budget.contextTokens >
-        this.limits.maxContextTokens
-      ) {
-        return `Aggregate context budget would exceed limit ${this.limits.maxContextTokens}.`;
-      }
-      if (
-        this.aggregate.toolCalls +
-          this.inFlightBudget.toolCalls +
-          budget.toolCalls >
-        this.limits.maxToolCalls
-      ) {
-        return `Aggregate tool budget would exceed limit ${this.limits.maxToolCalls}.`;
-      }
-      if (
-        this.aggregate.wallMs / 1000 +
-          this.inFlightBudget.timeSeconds +
-          budget.timeSeconds >
-        this.limits.maxTimeSeconds
-      ) {
-        return `Aggregate time budget would exceed limit ${this.limits.maxTimeSeconds}s.`;
       }
       if (
         this.limits.maxCostUsd !== undefined &&
@@ -403,15 +437,6 @@ export class SequentialPlanExecutor {
       if (usage.costUsd > budget.costUsd) {
         return `Cost ${usage.costUsd} exceeds subtask budget ${budget.costUsd}.`;
       }
-    }
-    if (this.aggregate.contextTokens > this.limits.maxContextTokens) {
-      return `Aggregate context usage exceeds limit ${this.limits.maxContextTokens}.`;
-    }
-    if (this.aggregate.toolCalls > this.limits.maxToolCalls) {
-      return `Aggregate tool usage exceeds limit ${this.limits.maxToolCalls}.`;
-    }
-    if (this.aggregate.wallMs / 1000 > this.limits.maxTimeSeconds) {
-      return `Aggregate time usage exceeds limit ${this.limits.maxTimeSeconds}s.`;
     }
     if (this.limits.maxCostUsd !== undefined) {
       if (this.aggregate.costUsd === undefined) {
@@ -726,12 +751,16 @@ export class SequentialPlanExecutor {
       this.emit();
       return;
     }
-    const preBlocker = this.budgetBlocker(subtask);
-    if (preBlocker) {
+    const effective = this.effectiveSubtask(subtask);
+    const preBlocker =
+      typeof effective === "string" ? effective : this.budgetBlocker(effective);
+    if (typeof effective === "string" || preBlocker) {
       record.status = "budget_exhausted";
-      record.result = emptyWorkerResult("budget_exhausted", preBlocker, [
-        preBlocker,
-      ]);
+      record.result = emptyWorkerResult(
+        "budget_exhausted",
+        preBlocker ?? "Aggregate budget exhausted.",
+        [preBlocker ?? "Aggregate budget exhausted."],
+      );
       this.emit();
       return;
     }
@@ -745,18 +774,18 @@ export class SequentialPlanExecutor {
       this.emit();
       return;
     }
-    const prompt = buildSubtaskPrompt(this.plan, subtask, this.records);
-    if (Math.ceil(prompt.length / 4) > subtask.budget.contextTokens) {
-      const blocker = `Bounded worker context exceeds subtask context budget ${subtask.budget.contextTokens}.`;
+    const prompt = buildSubtaskPrompt(this.plan, effective, this.records);
+    if (Math.ceil(prompt.length / 4) > effective.budget.contextTokens) {
+      const blocker = `Bounded worker context exceeds subtask context budget ${effective.budget.contextTokens}.`;
       record.status = "budget_exhausted";
       record.result = emptyWorkerResult("budget_exhausted", blocker, [blocker]);
       this.emit();
       return;
     }
 
-    this.inFlightBudget.contextTokens += subtask.budget.contextTokens;
-    this.inFlightBudget.toolCalls += subtask.budget.toolCalls;
-    this.inFlightBudget.timeSeconds += subtask.budget.timeSeconds;
+    this.inFlightBudget.contextTokens += effective.budget.contextTokens;
+    this.inFlightBudget.toolCalls += effective.budget.toolCalls;
+    this.inFlightBudget.timeSeconds += effective.budget.timeSeconds;
     record.attempt += 1;
     record.status = "running";
     record.waitingReason = undefined;
@@ -814,12 +843,15 @@ export class SequentialPlanExecutor {
       };
       for (;;) {
         this.workersStarted++;
+        const attemptSubtask = repairErrors
+          ? this.repairSubtask(effective)
+          : effective;
         let outcome: SubtaskRunOutcome;
         try {
           outcome = await this.runSubtask({
-            subtask,
+            subtask: attemptSubtask,
             prompt: repairErrors
-              ? `${prompt}\n\nYour previous typed result was rejected: ${repairErrors.join("; ")}. Submit one corrected typed result with verified file and line evidence, or a blocked result naming the blocker.`
+              ? `${prompt}\n\nYour previous typed result was rejected: ${repairErrors.join("; ")}. Repair budget is small: do not redo the full research. Verify only the cited evidence you need, then submit one corrected typed result with verified file and line evidence, or a blocked result naming the blocker.`
               : prompt,
             attempt: record.attempt,
             repair: repairErrors ? { errors: repairErrors } : undefined,
@@ -863,7 +895,7 @@ export class SequentialPlanExecutor {
           );
           break;
         }
-        const budgetBlocker = this.budgetBlocker(subtask, outcome.usage);
+        const budgetBlocker = this.budgetBlocker(attemptSubtask, outcome.usage);
         if (budgetBlocker) {
           finishRepair("blocked", outcome);
           record.status = "budget_exhausted";
@@ -912,9 +944,9 @@ export class SequentialPlanExecutor {
         break;
       }
     } finally {
-      this.inFlightBudget.contextTokens -= subtask.budget.contextTokens;
-      this.inFlightBudget.toolCalls -= subtask.budget.toolCalls;
-      this.inFlightBudget.timeSeconds -= subtask.budget.timeSeconds;
+      this.inFlightBudget.contextTokens -= effective.budget.contextTokens;
+      this.inFlightBudget.toolCalls -= effective.budget.toolCalls;
+      this.inFlightBudget.timeSeconds -= effective.budget.timeSeconds;
       this.controllers.delete(id);
       if (!isRetry) {
         // Sequential order is the caller's loop; nothing parallel here.
@@ -1032,6 +1064,7 @@ export function createPhaseASubtaskRunner(deps: {
       maxWorkers: 1,
       maxStepsPerWorker: Math.max(2, subtask.budget.toolCalls + 3),
       submitAfterToolSteps: Math.max(1, subtask.budget.toolCalls),
+      maxContextTokens: subtask.budget.contextTokens,
       runTimeoutMs: Math.max(1000, subtask.budget.timeSeconds * 1000),
       recordDir: deps.recordDir,
       attempt,

@@ -43,7 +43,7 @@ describe("buildReadOnlyWorkerPrompt", () => {
     const result = buildReadOnlyWorkerPrompt({
       ...base,
       context: "Important user constraint. ".repeat(100),
-      maxChars: 700,
+      maxChars: 900,
     });
     expect(result.ok).toBe(true);
     if (!result.ok) return;
@@ -52,7 +52,7 @@ describe("buildReadOnlyWorkerPrompt", () => {
     );
     expect(result.context).toContain("TRUNCATED");
     expect(result.prompt).toContain("TRUNCATED");
-    expect(result.prompt.length).toBeLessThanOrEqual(700);
+    expect(result.prompt.length).toBeLessThanOrEqual(900);
   });
 
   it("prioritizes dependency evidence over optional plan context", () => {
@@ -60,7 +60,7 @@ describe("buildReadOnlyWorkerPrompt", () => {
       ...base,
       dependencyResults: ["Verified dependency claim and evidence."],
       context: "General plan context. ".repeat(100),
-      maxChars: 820,
+      maxChars: 1020,
     });
     expect(result.ok).toBe(true);
     if (!result.ok) return;
@@ -68,7 +68,7 @@ describe("buildReadOnlyWorkerPrompt", () => {
     expect(result.truncatedSections).toContain(
       "Plan context and user constraints",
     );
-    expect(result.prompt.length).toBeLessThanOrEqual(820);
+    expect(result.prompt.length).toBeLessThanOrEqual(1020);
   });
 
   it("fails visibly when even the truncation notice cannot fit", () => {

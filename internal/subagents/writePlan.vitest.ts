@@ -5,6 +5,7 @@ import {
   buildWritePlanApprovalRequest,
   writePlanApprovalPrompt,
   writePlanApprovalsSatisfied,
+  validateExclusiveWriteScopes,
   writePlanPresentation,
 } from "./writePlan";
 
@@ -201,5 +202,42 @@ describe("write plan approval presentation", () => {
     });
     expect(local.requiredApprovals).toEqual(["write-plan"]);
     expect(local.testExecution).toBe("blocked");
+  });
+});
+
+describe("validateExclusiveWriteScopes", () => {
+  it("accepts disjoint claimed paths for parallel writers", () => {
+    expect(
+      validateExclusiveWriteScopes([
+        { title: "A", paths: ["src/a.ts"] },
+        { title: "B", paths: ["src/b.ts", "docs/b.md"] },
+      ]),
+    ).toBeUndefined();
+  });
+  it("rejects overlapping and nested claims before any worker starts", () => {
+    expect(
+      validateExclusiveWriteScopes([
+        { title: "A", paths: ["src"] },
+        { title: "B", paths: ["src/b.ts"] },
+      ]),
+    ).toContain("overlap");
+    expect(
+      validateExclusiveWriteScopes([
+        { title: "A", paths: ["src/a.ts"] },
+        { title: "B", paths: ["./src/a.ts"] },
+      ]),
+    ).toContain("overlap");
+  });
+  it("requires claims for parallel writers and rejects unsafe paths", () => {
+    expect(
+      validateExclusiveWriteScopes([
+        { title: "A" },
+        { title: "B", paths: ["src/b.ts"] },
+      ]),
+    ).toContain("must declare exclusive paths");
+    expect(
+      validateExclusiveWriteScopes([{ title: "A", paths: ["../outside.ts"] }]),
+    ).toContain("workspace-relative");
+    expect(validateExclusiveWriteScopes([{ title: "A" }])).toBeUndefined();
   });
 });

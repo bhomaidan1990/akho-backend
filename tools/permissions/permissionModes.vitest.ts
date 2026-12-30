@@ -2,6 +2,11 @@ import { describe, expect, it } from "vitest";
 import {
   classifyToolRisk,
   decidePermission,
+  decideToolAuthorization,
+  bindSessionToolAuthorization,
+  forgetSessionToolAuthorization,
+  getSessionToolAuthorization,
+  PERMISSION_REASONS,
   makeAuditEntry,
   matchesArgPattern,
   PermissionInput,
@@ -9,6 +14,11 @@ import {
   redactArgSummary,
   sanitizePermissionMode,
   validatePermissionRule,
+  argsFingerprint,
+  registerToolApproval,
+  consumeToolApproval,
+  authorizeToolExecution,
+  TOOL_APPROVAL_TTL_MS,
 } from "../../internal/tools/permissions/permissionModes";
 
 const base = (over: Partial<PermissionInput>): PermissionInput => ({
@@ -47,6 +57,114 @@ describe("classifyToolRisk", () => {
     expect(
       classifyToolRisk("github_get_issue", { isMcp: true, readonly: true }),
     ).toBe("unknown");
+  });
+
+  it("classifies plan tools by registry risk, access stays write", () => {
+    expect(classifyToolRisk("create_plan")).toBe("read");
+    expect(classifyToolRisk("update_plan")).toBe("read");
+    expect(classifyToolRisk("delegate_research")).toBe("read");
+    expect(classifyToolRisk("delegate_status")).toBe("write");
+    expect(classifyToolRisk("terminal_session")).toBe("shell");
+    expect(classifyToolRisk("interactive_terminal")).toBe("shell");
+  });
+
+  it("registry availability and overrides gate before permission", () => {
+    const denied = decideToolAuthorization({
+      ...base({
+        toolName: "run_terminal_command",
+        basePolicy: "allowedWithPermission",
+      }),
+      sessionMode: "chat",
+      mode: "autonomous",
+      autonomousOptedIn: true,
+    });
+    expect(denied.policy).toBe("disabled");
+    expect(denied.reason).toBe("tool-mode-deny");
+    expect(PERMISSION_REASONS).toContain("tool-mode-deny");
+    const allowed = decideToolAuthorization({
+      ...base({
+        toolName: "run_terminal_command",
+        basePolicy: "allowedWithPermission",
+      }),
+      sessionMode: "chat",
+      toolModeAccess: { chat: ["read", "write"] },
+      mode: "autonomous",
+      autonomousOptedIn: true,
+    });
+    expect(allowed.policy).toBe("allowedWithoutPermission");
+    expect(allowed.reason).toBe("autonomous-auto");
+    const planReadOnly = decideToolAuthorization({
+      ...base({
+        toolName: "run_terminal_command",
+        basePolicy: "allowedWithPermission",
+      }),
+      sessionMode: "plan",
+      toolModeAccess: { plan: ["read"] },
+      mode: "autonomous",
+      autonomousOptedIn: true,
+    });
+    expect(planReadOnly.policy).toBe("disabled");
+    expect(planReadOnly.reason).toBe("tool-mode-deny");
+    const disabled = decideToolAuthorization({
+      ...base({ toolName: "run_terminal_command", basePolicy: "disabled" }),
+      sessionMode: "chat",
+      toolModeAccess: { chat: ["read", "write"] },
+      mode: "autonomous",
+      autonomousOptedIn: true,
+    });
+    expect(disabled.policy).toBe("disabled");
+    const manual = decideToolAuthorization({
+      ...base({
+        toolName: "run_terminal_command",
+        basePolicy: "allowedWithPermission",
+      }),
+      sessionMode: "agent",
+      mode: "manual",
+    });
+    expect(manual.policy).toBe("allowedWithPermission");
+    const unknownMode = decideToolAuthorization({
+      ...base({ toolName: "read_file" }),
+      sessionMode: "evil",
+      mode: "autonomous",
+      autonomousOptedIn: true,
+    });
+    expect(unknownMode.policy).toBe("disabled");
+    expect(unknownMode.reason).toBe("tool-mode-deny");
+    const shellDeny = decideToolAuthorization({
+      ...base({
+        toolName: "run_terminal_command",
+        args: { command: "rm -rf build" },
+        basePolicy: "allowedWithPermission",
+        rules: [rule({ decision: "deny", argPattern: "rm *" })],
+      }),
+      sessionMode: "agent",
+      mode: "autonomous",
+      autonomousOptedIn: true,
+    });
+    expect(shellDeny.policy).toBe("disabled");
+    expect(shellDeny.reason).toBe("remembered-deny");
+  });
+
+  it("autonomous allowed policy for create_plan auto-approves and disabled blocks", () => {
+    const allowed = decidePermission(
+      base({
+        mode: "autonomous",
+        autonomousOptedIn: true,
+        toolName: "create_plan",
+        basePolicy: "allowedWithPermission",
+        defaultToolPolicy: "allowedWithPermission",
+      }),
+    );
+    expect(allowed.policy).toBe("allowedWithoutPermission");
+    const blocked = decidePermission(
+      base({
+        mode: "autonomous",
+        autonomousOptedIn: true,
+        toolName: "create_plan",
+        basePolicy: "disabled",
+      }),
+    );
+    expect(blocked.policy).toBe("disabled");
   });
 
   it("classifies image loading as sensitive, never read", () => {
@@ -168,13 +286,13 @@ describe("autonomous mode (acceptance: explicit opt-in per session)", () => {
     defaultToolPolicy: "allowedWithPermission" as const,
   };
 
-  it("without opt-in it fails closed to smart behaviour", () => {
+  it("selecting Autonomous is the opt-in, no separate flag or prompt", () => {
     const d = decidePermission(
       base({ mode: "autonomous", autonomousOptedIn: false, ...shell }),
     );
-    expect(d.policy).toBe("allowedWithPermission");
-    expect(d.reason).toBe("autonomous-not-opted-in");
-    // Reads still auto-approve, like smart.
+    expect(d.policy).toBe("allowedWithoutPermission");
+    expect(d.reason).toBe("autonomous-auto");
+    // Reads auto-approve too.
     expect(
       decidePermission(base({ mode: "autonomous", autonomousOptedIn: false }))
         .policy,
@@ -517,6 +635,274 @@ describe("install_skill", () => {
       decidePermission({
         ...input,
         rules: [rule({ toolName: "install_skill", decision: "deny" })],
+      }).policy,
+    ).toBe("disabled");
+  });
+});
+
+describe("Plan to Act trusted session authorization", () => {
+  const auth = (over: Record<string, unknown>) => ({
+    ...base({
+      toolName: "run_terminal_command",
+      args: { command: "ls" },
+      basePolicy: "allowedWithPermission",
+      defaultToolPolicy: "allowedWithPermission",
+    }),
+    mode: "autonomous" as const,
+    autonomousOptedIn: true,
+    ...over,
+  });
+  it("fails closed for mutating tools without a trusted session mode", () => {
+    expect(decideToolAuthorization(auth({})).policy).toBe("disabled");
+    expect(
+      decideToolAuthorization(
+        auth({ toolName: "edit_existing_file", sessionMode: undefined }),
+      ).reason,
+    ).toBe("tool-mode-deny");
+    expect(
+      decideToolAuthorization(auth({ toolName: "read_file" })).policy,
+    ).toBe("allowedWithoutPermission");
+  });
+  it("Plan denies write and shell by default, allows read and plan artifacts", () => {
+    for (const toolName of [
+      "edit_existing_file",
+      "run_terminal_command",
+      "delegate_write",
+    ]) {
+      expect(
+        decideToolAuthorization(auth({ toolName, sessionMode: "plan" })).policy,
+      ).toBe("disabled");
+    }
+    for (const toolName of ["read_file", "delegate_research", "create_plan"]) {
+      expect(
+        decideToolAuthorization(auth({ toolName, sessionMode: "plan" })).policy,
+      ).toBe("allowedWithoutPermission");
+    }
+    expect(
+      decideToolAuthorization(
+        auth({ toolName: "update_plan", sessionMode: "plan", hasPlan: true }),
+      ).policy,
+    ).toBe("allowedWithoutPermission");
+  });
+  it("explicit center override wins in both directions", () => {
+    expect(
+      decideToolAuthorization(
+        auth({
+          sessionMode: "plan",
+          toolModeAccess: { plan: ["read", "write"] },
+        }),
+      ).policy,
+    ).toBe("allowedWithoutPermission");
+    expect(
+      decideToolAuthorization(
+        auth({ sessionMode: "agent", toolModeAccess: { agent: ["read"] } }),
+      ).policy,
+    ).toBe("disabled");
+  });
+  it("bound Plan session stays denied after fresh Agent handover session binds", () => {
+    bindSessionToolAuthorization("plan-session", {
+      sessionMode: "plan",
+      permissionMode: "autonomous",
+      autonomousOptedIn: true,
+      hasPlan: true,
+    });
+    bindSessionToolAuthorization("agent-session", {
+      sessionMode: "agent",
+      permissionMode: "autonomous",
+      autonomousOptedIn: true,
+      hasPlan: true,
+    });
+    const plan = getSessionToolAuthorization("plan-session");
+    const agent = getSessionToolAuthorization("agent-session");
+    expect(plan?.sessionMode).toBe("plan");
+    expect(
+      decideToolAuthorization(auth({ sessionMode: plan?.sessionMode })).policy,
+    ).toBe("disabled");
+    expect(
+      decideToolAuthorization(auth({ sessionMode: agent?.sessionMode })).policy,
+    ).toBe("allowedWithoutPermission");
+    forgetSessionToolAuthorization("plan-session");
+    forgetSessionToolAuthorization("agent-session");
+    expect(getSessionToolAuthorization("plan-session")).toBeUndefined();
+  });
+});
+
+describe("backend execution authorization", () => {
+  const approval = (over: Record<string, unknown> = {}) => ({
+    sessionId: "s1",
+    toolCallId: "call-1",
+    toolName: "run_terminal_command",
+    argsFingerprint: argsFingerprint({ command: "ls" }),
+    ...over,
+  });
+  const ask = () =>
+    decideToolAuthorization({
+      ...base({
+        toolName: "run_terminal_command",
+        args: { command: "ls" },
+        basePolicy: "allowedWithPermission",
+        defaultToolPolicy: "allowedWithPermission",
+      }),
+      sessionMode: "agent",
+      mode: "manual",
+    });
+
+  it("allowedWithPermission requires one-time approval bound to session, call, tool and args", () => {
+    expect(ask().policy).toBe("allowedWithPermission");
+    expect(authorizeToolExecution(ask(), approval()).allowed).toBe(false);
+    expect(registerToolApproval(approval(), 1000)).toBe(true);
+    expect(
+      authorizeToolExecution(ask(), approval({ sessionId: "other" }), 1001)
+        .allowed,
+    ).toBe(false);
+    expect(registerToolApproval(approval(), 1000)).toBe(true);
+    expect(
+      authorizeToolExecution(
+        ask(),
+        approval({ argsFingerprint: argsFingerprint({ command: "rm x" }) }),
+        1001,
+      ).allowed,
+    ).toBe(false);
+    expect(registerToolApproval(approval(), 1000)).toBe(true);
+    expect(authorizeToolExecution(ask(), approval(), 1001).allowed).toBe(true);
+    expect(authorizeToolExecution(ask(), approval(), 1002).allowed).toBe(false);
+    expect(registerToolApproval(approval(), 1000)).toBe(true);
+    expect(
+      consumeToolApproval(approval(), 1000 + TOOL_APPROVAL_TTL_MS + 1),
+    ).toBe(false);
+    expect(registerToolApproval(approval({ sessionId: "" }), 1000)).toBe(false);
+  });
+
+  it("disabled always rejects even with approval and autonomous", () => {
+    const disabled = decideToolAuthorization({
+      ...base({
+        toolName: "run_terminal_command",
+        basePolicy: "disabled",
+        defaultToolPolicy: "allowedWithPermission",
+      }),
+      sessionMode: "agent",
+      mode: "autonomous",
+      autonomousOptedIn: true,
+    });
+    registerToolApproval(approval(), 1000);
+    expect(authorizeToolExecution(disabled, approval(), 1001).allowed).toBe(
+      false,
+    );
+    expect(consumeToolApproval(approval(), 1002)).toBe(false);
+  });
+
+  it("autonomous and remembered allow execute without approval or prompt", () => {
+    const autonomous = decideToolAuthorization({
+      ...base({
+        toolName: "run_terminal_command",
+        args: { command: "ls" },
+        basePolicy: "allowedWithPermission",
+        defaultToolPolicy: "allowedWithPermission",
+      }),
+      sessionMode: "agent",
+      mode: "autonomous",
+      autonomousOptedIn: true,
+    });
+    expect(autonomous.policy).toBe("allowedWithoutPermission");
+    expect(authorizeToolExecution(autonomous, undefined).allowed).toBe(true);
+    const remembered = decideToolAuthorization({
+      ...base({
+        toolName: "run_terminal_command",
+        args: { command: "ls" },
+        basePolicy: "allowedWithPermission",
+        defaultToolPolicy: "allowedWithPermission",
+        rules: [rule({ argsFingerprint: argsFingerprint({ command: "ls" }) })],
+        argsFingerprint: argsFingerprint({ command: "ls" }),
+      }),
+      sessionMode: "agent",
+      mode: "manual",
+    });
+    expect(remembered.policy).toBe("allowedWithoutPermission");
+    expect(authorizeToolExecution(remembered, undefined).allowed).toBe(true);
+  });
+
+  it("Plan cannot mutate files, execute shell or MCP write or unknown MCP", () => {
+    const plan = (over: Record<string, unknown>) =>
+      decideToolAuthorization({
+        ...base({
+          basePolicy: "allowedWithPermission",
+          defaultToolPolicy: "allowedWithPermission",
+        }),
+        sessionMode: "plan",
+        mode: "autonomous",
+        autonomousOptedIn: true,
+        hasPlan: true,
+        ...over,
+      } as any);
+    for (const toolName of [
+      "edit_existing_file",
+      "create_new_file",
+      "run_terminal_command",
+      "terminal_session",
+      "delegate_write",
+    ]) {
+      expect(plan({ toolName }).policy).toBe("disabled");
+    }
+    expect(
+      plan({
+        toolName: "call_mcp_tool",
+        args: { server_id: "x", tool_name: "write_it", arguments: {} },
+      }).policy,
+    ).toBe("disabled");
+    expect(
+      plan({
+        toolName: "call_mcp_tool",
+        targetTool: {
+          function: { name: "write_it" },
+          readonly: false,
+          uri: "mcp://x/write_it",
+        },
+      }).policy,
+    ).toBe("disabled");
+    expect(
+      plan({
+        toolName: "call_mcp_tool",
+        targetTool: {
+          function: { name: "read_it" },
+          readonly: true,
+          uri: "mcp://x/read_it",
+        },
+      }).policy,
+    ).toBe("allowedWithoutPermission");
+    expect(plan({ toolName: "read_file" }).policy).toBe(
+      "allowedWithoutPermission",
+    );
+    expect(plan({ toolName: "create_plan" }).policy).toBe(
+      "allowedWithoutPermission",
+    );
+  });
+
+  it("Agent user overrides win: explicit auto, explicit ask, mode access deny", () => {
+    const agent = (over: Record<string, unknown>) =>
+      decideToolAuthorization({
+        ...base({ toolName: "run_terminal_command" }),
+        sessionMode: "agent",
+        mode: "smart",
+        ...over,
+      } as any);
+    expect(
+      agent({
+        basePolicy: "allowedWithoutPermission",
+        defaultToolPolicy: "allowedWithPermission",
+      }).policy,
+    ).toBe("allowedWithoutPermission");
+    expect(
+      agent({
+        basePolicy: "allowedWithPermission",
+        defaultToolPolicy: "allowedWithoutPermission",
+        toolName: "read_file",
+      }).policy,
+    ).toBe("allowedWithPermission");
+    expect(
+      agent({
+        basePolicy: "allowedWithoutPermission",
+        defaultToolPolicy: "allowedWithoutPermission",
+        toolModeAccess: { agent: ["read"] },
       }).policy,
     ).toBe("disabled");
   });
