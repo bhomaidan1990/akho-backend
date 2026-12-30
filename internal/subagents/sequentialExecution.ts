@@ -131,6 +131,26 @@ export function checkTypedWorkerResult(
     errors.push(`subtask ${subtask.id}: completed result has empty summary`);
   }
   if (result.provenance?.source === "local-swarm-mcp") {
+    if (
+      !subtask.localDelegation ||
+      subtask.localDelegation.kind !== result.provenance.kind ||
+      subtask.risk !== "low" ||
+      subtask.kind !== "read" ||
+      subtask.mode !== "read-only" ||
+      (subtask.files?.length ?? 0) > 0 ||
+      subtask.requiredReadCapabilities.length > 0 ||
+      subtask.writeCapabilities.length > 0 ||
+      !result.provenance.externalTaskId
+    ) {
+      errors.push(
+        `subtask ${subtask.id}: delegated provenance does not match Akho runner evidence for this subtask`,
+      );
+    }
+    if (result.findings.length > 0) {
+      errors.push(
+        `subtask ${subtask.id}: delegated result must not claim workspace findings`,
+      );
+    }
     if (result.blockers.length > 0) {
       errors.push(
         `subtask ${subtask.id}: completed delegated result also reports blockers`,

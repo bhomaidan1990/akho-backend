@@ -222,6 +222,39 @@ export function validateDecompositionPlan(
         `subtask ${task.id} needs at least one read capability unless it declares localDelegation`,
       );
     }
+    if (task.localDelegation) {
+      const eligibleKinds = new Set([
+        "summarization",
+        "formatting",
+        "transformation",
+        "structured-extraction",
+        "lightweight-analysis",
+        "classification",
+      ]);
+      if (
+        task.requiredReadCapabilities.length === 0 &&
+        (!eligibleKinds.has(task.localDelegation.kind) ||
+          task.risk !== "low" ||
+          task.kind !== "read" ||
+          task.mode !== "read-only" ||
+          (task.files?.length ?? 0) > 0 ||
+          task.writeCapabilities.length > 0)
+      ) {
+        errors.push(
+          `subtask ${task.id} localDelegation without read capabilities must be explicitly low-risk bounded read-only work`,
+        );
+      }
+      const requiredKeys = task.localDelegation.requiredJsonKeys ?? [];
+      if (
+        new Set(requiredKeys).size !== requiredKeys.length ||
+        (requiredKeys.length > 0 &&
+          task.localDelegation.expectedFormat !== "json")
+      ) {
+        errors.push(
+          `subtask ${task.id} localDelegation requiredJsonKeys must be unique JSON keys`,
+        );
+      }
+    }
     const caps = new Set(task.requiredReadCapabilities);
     if (caps.size !== task.requiredReadCapabilities.length) {
       errors.push(`duplicate read capability in subtask ${task.id}`);

@@ -52,7 +52,7 @@ import {
 } from "../../subagents/localDelegationRunner";
 import { allocateWorkerBudgets } from "../../subagents/autoDelegation";
 import {
-  ReservationManager,
+  globalAdmissionManager,
   requirementFromSnapshot,
 } from "../../internal/subagents/admission";
 
@@ -85,7 +85,6 @@ import { ToolImpl } from ".";
  * one run. Reservations release on every terminal path in the
  * executor, so this never leaks capacity.
  */
-const globalAdmissionManager = new ReservationManager();
 
 export const delegateResearchImpl: ToolImpl = async (args, extras) => {
   const availability = deriveOrchestrationAvailability(
@@ -688,7 +687,9 @@ async function delegatePlanImpl(
   };
   emit();
 
-  const localSwarmCallTool = findLocalSwarmToolCaller();
+  const localWorkspaceDirs = await extras.ide.getWorkspaceDirs().catch(() => []);
+  const resolveLocalSwarmCallTool = () =>
+    findLocalSwarmToolCaller(localWorkspaceDirs);
   const nativeRunner = createPhaseASubtaskRunner({
     llm: extras.llm,
     modelForSubtask: (task) => taskAssignments.get(task.id),
@@ -726,7 +727,7 @@ async function delegatePlanImpl(
 
   const runner = createLocalDelegationSubtaskRunner({
     nativeRunner,
-    callTool: localSwarmCallTool,
+    resolveCallTool: resolveLocalSwarmCallTool,
     journal,
     runId,
   });
@@ -742,10 +743,10 @@ async function delegatePlanImpl(
       globalManager: globalAdmissionManager,
       prepareRequirementsFor: async (task, records) => {
         if (
-          localSwarmCallTool &&
+          resolveLocalSwarmCallTool() &&
           isLocalDelegationEligible(task, task.context ?? "")
         ) {
-          return [{ poolKey: "local-delegation:local-swarm-mcp", capacity: 1 }];
+          return [];
         }
         const assignment = await resolveTaskAssignment(task, records);
         if (!assignment.capacitySnapshot) {

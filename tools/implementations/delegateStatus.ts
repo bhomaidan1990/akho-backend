@@ -10,7 +10,7 @@ import {
 import { ToolImpl } from ".";
 
 let restoredFromJournal = false;
-let localRecoveryStarted = false;
+let localRecoveryInflight: Promise<void> | undefined;
 
 /**
  * Startup reconciliation, run once per process on first async
@@ -46,22 +46,28 @@ export const delegateStatusImpl: ToolImpl = async (args, extras) => {
     );
   }
   ensureRestoredFromJournal();
-  if (!localRecoveryStarted) {
-    localRecoveryStarted = true;
-    const callTool = findLocalSwarmToolCaller();
-    if (callTool) {
-      try {
-        await recoverLocalDelegations({
-          journal: new WorkerJournal(),
-          callTool,
-        });
-        restoredFromJournal = false;
-        ensureRestoredFromJournal();
-      } catch {
+  if (!localRecoveryInflight) {
+    localRecoveryInflight = (async () => {
+      const workspaceDirs = await extras.ide
+        .getWorkspaceDirs()
+        .catch(() => []);
+      const callTool = findLocalSwarmToolCaller(workspaceDirs);
+      if (!callTool) return;
+      await recoverLocalDelegations({
+        journal: new WorkerJournal(),
+        callTool,
+      });
+      restoredFromJournal = false;
+      ensureRestoredFromJournal();
+    })()
+      .catch(() => {
         // Recovery failure leaves journal history inspectable, no resubmit.
-      }
-    }
+      })
+      .finally(() => {
+        localRecoveryInflight = undefined;
+      });
   }
+  await localRecoveryInflight;
   const record = (args ?? {}) as Record<string, unknown>;
   const action = typeof record.action === "string" ? record.action : undefined;
   const runRef = typeof record.runRef === "string" ? record.runRef : "";

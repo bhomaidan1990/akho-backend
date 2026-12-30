@@ -76,6 +76,7 @@ import {
   toFimBody,
 } from "./openaiTypeConverters.js";
 import { applyToolOverrides } from "../internal/tools/applyToolOverrides";
+import { localInferenceScheduler } from "../internal/subagents/localDelegation";
 
 export class LLMError extends Error {
   constructor(
@@ -696,6 +697,13 @@ export abstract class BaseLLM implements ILLM {
     );
   }
 
+  private async acquireLocalInference(
+    signal?: AbortSignal,
+  ): Promise<(() => boolean) | undefined> {
+    if (this.underlyingProviderName !== "llamarack") return undefined;
+    return localInferenceScheduler.acquire("interactive", signal);
+  }
+
   async *streamFim(
     prefix: string,
     suffix: string,
@@ -725,7 +733,9 @@ export abstract class BaseLLM implements ILLM {
     }
 
     let completion = "";
+    let releaseLocalInference: (() => boolean) | undefined;
     try {
+      releaseLocalInference = await this.acquireLocalInference(signal);
       if (this.shouldUseOpenAIAdapter("streamFim") && this.openaiAdapter) {
         const stream = this.openaiAdapter.fimStream(
           toFimBody(prefix, suffix, completionOptions),
@@ -813,6 +823,7 @@ export abstract class BaseLLM implements ILLM {
       );
       throw e;
     } finally {
+      releaseLocalInference?.();
       if (status === "in_progress") {
         this._logEnd(
           completionOptions.model,
@@ -870,7 +881,9 @@ export abstract class BaseLLM implements ILLM {
     }
 
     let completion = "";
+    let releaseLocalInference: (() => boolean) | undefined;
     try {
+      releaseLocalInference = await this.acquireLocalInference(signal);
       if (this.shouldUseOpenAIAdapter("streamComplete") && this.openaiAdapter) {
         if (completionOptions.stream === false) {
           // Stream false
@@ -967,6 +980,7 @@ export abstract class BaseLLM implements ILLM {
       );
       throw e;
     } finally {
+      releaseLocalInference?.();
       if (status === "in_progress") {
         this._logEnd(
           completionOptions.model,
@@ -1026,8 +1040,10 @@ export abstract class BaseLLM implements ILLM {
     }
 
     let completion: string = "";
+    let releaseLocalInference: (() => boolean) | undefined;
 
     try {
+      releaseLocalInference = await this.acquireLocalInference(signal);
       if (this.shouldUseOpenAIAdapter("complete") && this.openaiAdapter) {
         const result = await this.openaiAdapter.completionNonStream(
           {
@@ -1074,6 +1090,7 @@ export abstract class BaseLLM implements ILLM {
       );
       throw e;
     } finally {
+      releaseLocalInference?.();
       if (status === "in_progress") {
         this._logEnd(
           completionOptions.model,
@@ -1391,8 +1408,10 @@ export abstract class BaseLLM implements ILLM {
     const completion: string[] = [];
     let usage: Usage | undefined = undefined;
     let citations: null | string[] = null;
+    let releaseLocalInference: (() => boolean) | undefined;
 
     try {
+      releaseLocalInference = await this.acquireLocalInference(signal);
       if (this.templateMessages) {
         for await (const chunk of this._streamComplete(
           prompt,
@@ -1552,6 +1571,7 @@ export abstract class BaseLLM implements ILLM {
       );
       throw e;
     } finally {
+      releaseLocalInference?.();
       if (status === "in_progress") {
         this._logEnd(
           completionOptions.model,
@@ -1595,6 +1615,15 @@ export abstract class BaseLLM implements ILLM {
   }
 
   async embed(chunks: string[]): Promise<number[][]> {
+    const releaseLocalInference = await this.acquireLocalInference();
+    try {
+      return await this.embedBatches(chunks);
+    } finally {
+      releaseLocalInference?.();
+    }
+  }
+
+  private async embedBatches(chunks: string[]): Promise<number[][]> {
     const batches = this.getBatchedChunks(chunks);
 
     return (
@@ -1625,6 +1654,18 @@ export abstract class BaseLLM implements ILLM {
   }
 
   async rerank(query: string, chunks: Chunk[]): Promise<number[]> {
+    const releaseLocalInference = await this.acquireLocalInference();
+    try {
+      return await this.rerankUngated(query, chunks);
+    } finally {
+      releaseLocalInference?.();
+    }
+  }
+
+  private async rerankUngated(
+    query: string,
+    chunks: Chunk[],
+  ): Promise<number[]> {
     if (this.shouldUseOpenAIAdapter("rerank") && this.openaiAdapter) {
       const results = await this.openaiAdapter.rerank({
         model: this.model,

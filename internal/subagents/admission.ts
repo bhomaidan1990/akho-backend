@@ -175,3 +175,5 @@ export class ReservationManager {
       }));
   }
 }
+
+export const globalAdmissionManager = new ReservationManager();
