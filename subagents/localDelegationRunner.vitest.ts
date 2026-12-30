@@ -4,10 +4,7 @@ import type { DecompositionSubtask } from "../internal/subagents/decompositionPl
 import { checkTypedWorkerResult } from "../internal/subagents/sequentialExecution";
 import { emptyWorkerResult, parseWorkerResult } from "../internal/subagents/workerResult";
 
-import {
-  createLocalDelegationSubtaskRunner,
-  recoverLocalDelegations,
-} from "./localDelegationRunner";
+import { createLocalDelegationSubtaskRunner } from "./localDelegationRunner";
 
 function subtask(
   overrides: Partial<DecompositionSubtask> = {},
@@ -229,78 +226,4 @@ describe("local delegation plan runner", () => {
     available = true;
   });
 
-});
-
-describe("local delegation journal recovery", () => {
-  it("lost external task becomes interrupted, never resubmitted", async () => {
-    const events: any[] = [
-      {
-        runId: "run-old",
-        workerId: "sum",
-        attempt: 1,
-        type: "worker_state",
-        payload: {
-          status: "running",
-          provenance: "local-swarm-mcp",
-          externalTaskId: "ext-lost",
-          kind: "summarization",
-          idempotent: true,
-        },
-      },
-    ];
-    const callTool = vi.fn(async () => {
-      throw new Error("task not found");
-    });
-    const recovered = await recoverLocalDelegations({
-      journal: {
-        readAll: () => events,
-        append: (event: any) => events.push(event),
-      } as any,
-      callTool,
-    });
-    expect(recovered).toEqual([
-      {
-        runId: "run-old",
-        workerId: "sum",
-        state: "interrupted",
-        retryAllowed: true,
-      },
-    ]);
-    expect(callTool).toHaveBeenCalledTimes(1);
-    expect(callTool).not.toHaveBeenCalledWith("spawn_task", expect.anything());
-    expect(events.at(-1)).toMatchObject({
-      type: "worker_result",
-      payload: { accepted: false },
-    });
-  });
-
-  it("completed external task is retrieved and accepted after restart", async () => {
-    const events: any[] = [
-      {
-        runId: "run-old",
-        workerId: "sum",
-        attempt: 1,
-        type: "worker_state",
-        payload: {
-          status: "running",
-          provenance: "local-swarm-mcp",
-          externalTaskId: "ext-done",
-          kind: "summarization",
-          idempotent: true,
-        },
-      },
-    ];
-    const recovered = await recoverLocalDelegations({
-      journal: {
-        readAll: () => events,
-        append: (event: any) => events.push(event),
-      } as any,
-      callTool: async (tool: string) =>
-        tool === "task_status"
-          ? { state: "completed" }
-          : { state: "completed", result: "Recovered summary" },
-    });
-    expect(recovered[0].state).toBe("completed");
-    expect(events.at(-1).payload.accepted).toBe(true);
-  });
 });

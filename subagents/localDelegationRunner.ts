@@ -1,8 +1,6 @@
 import type { DecompositionSubtask } from "../internal/subagents/decompositionPlan";
 import {
   classifyDelegationEligibility,
-  classifyDelegationRecovery,
-  localInferenceScheduler,
   DelegationDurableState,
   DelegationRequest,
   LocalDelegationAdapter,
@@ -228,29 +226,10 @@ export function createLocalDelegationSubtaskRunner(deps: {
       scopeId: `${deps.runId}:${args.attempt}`,
       durableState,
     });
-    let delegated;
-    try {
-      const release = await localInferenceScheduler.acquire(
-        "background",
-        args.signal,
-      );
-      try {
-        delegated = await adapter.execute(workerId, request, {
-          timeoutMs: Math.max(1000, args.subtask.budget.timeSeconds * 1000),
-          signal: args.signal,
-        });
-      } finally {
-        release();
-      }
-    } catch (error) {
-      delegated = {
-        ok: false,
-        text: "",
-        reason: error instanceof Error ? error.message : String(error),
-        provenance: "local-swarm-mcp" as const,
-        state: args.signal?.aborted ? ("cancelled" as const) : ("failed" as const),
-      };
-    }
+    const delegated = await adapter.execute(workerId, request, {
+      timeoutMs: Math.max(1000, args.subtask.budget.timeSeconds * 1000),
+      signal: args.signal,
+    });
     const status: WorkerResult["status"] = delegated.ok
       ? "completed"
       : delegated.state === "cancelled"
@@ -302,106 +281,4 @@ export function createLocalDelegationSubtaskRunner(deps: {
       worker,
     };
   };
-}
-
-export async function recoverLocalDelegations(deps: {
-  journal: WorkerJournal;
-  callTool: McpToolCaller;
-}): Promise<
-  Array<{
-    runId: string;
-    workerId: string;
-    state: string;
-    retryAllowed: boolean;
-  }>
-> {
-  const latest = new Map<string, any>();
-  const settled = new Set<string>();
-  for (const event of deps.journal.readAll()) {
-    if (!event.workerId || event.payload?.provenance !== "local-swarm-mcp") {
-      continue;
-    }
-    const key = `${event.runId}:${event.attempt}:${event.workerId}`;
-    if (event.type === "worker_result") settled.add(key);
-    if (event.type === "worker_state" && event.payload.externalTaskId) {
-      latest.set(key, event);
-    }
-  }
-  const recovered = [];
-  for (const [key, event] of latest) {
-    if (settled.has(key)) continue;
-    const status = String(event.payload.status ?? "");
-    if (
-      ["completed", "failed", "cancelled", "timed-out", "interrupted"].includes(
-        status,
-      )
-    ) {
-      continue;
-    }
-    const adapter = new LocalDelegationAdapter(deps.callTool);
-    adapter.registerExternal(
-      event.workerId,
-      String(event.payload.externalTaskId),
-    );
-    const externalState = await adapter.status(event.workerId);
-    const decision = classifyDelegationRecovery({
-      externalState,
-      idempotent: event.payload.idempotent === true,
-    });
-    let accepted = false;
-    let reason = decision.reason;
-    if (externalState === "completed") {
-      const result = await adapter.wait(
-        event.workerId,
-        {
-          kind: (event.payload.kind ??
-            "summarization") as DelegationRequest["kind"],
-          prompt: "recovery",
-          expectedFormat: event.payload.expectedFormat,
-          requiredJsonKeys: event.payload.requiredJsonKeys,
-        },
-        1000,
-      );
-      accepted = result.ok;
-      reason = result.reason;
-    }
-    deps.journal.append({
-      runId: event.runId,
-      workerId: event.workerId,
-      attempt: event.attempt,
-      type: "worker_state",
-      payload: {
-        status: accepted ? "completed" : decision.state,
-        detail: reason.slice(0, 500),
-        provenance: "local-swarm-mcp",
-        externalTaskId: event.payload.externalTaskId,
-        kind: event.payload.kind,
-        recovery: true,
-        retryAllowed: decision.retryAllowed,
-      },
-    });
-    deps.journal.append({
-      runId: event.runId,
-      workerId: event.workerId,
-      attempt: event.attempt,
-      type: "worker_result",
-      payload: {
-        status: accepted ? "completed" : decision.state,
-        provenance: "local-swarm-mcp",
-        externalTaskId: event.payload.externalTaskId,
-        kind: event.payload.kind,
-        accepted,
-        reason: reason.slice(0, 500),
-        recovery: true,
-        retryAllowed: decision.retryAllowed,
-      },
-    });
-    recovered.push({
-      runId: event.runId,
-      workerId: event.workerId,
-      state: accepted ? "completed" : decision.state,
-      retryAllowed: decision.retryAllowed,
-    });
-  }
-  return recovered;
 }
