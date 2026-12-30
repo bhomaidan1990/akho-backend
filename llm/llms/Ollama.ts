@@ -1172,7 +1172,7 @@ class Ollama extends BaseLLM implements ModelInstaller {
       ],
       signal,
       { ...options, maxTokens: retryMaxTokens, reasoning: false },
-      window ? { ...window, maxTokens: retryMaxTokens } : window,
+      window ? { ...window, maxTokens: retryMaxTokens ?? window.maxTokens } : window,
     );
   }
 
