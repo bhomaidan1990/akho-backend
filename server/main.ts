@@ -8,6 +8,7 @@ import {
   chmodSync,
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -89,7 +90,10 @@ export function loadOptions(
     workspaces.push(existsSync("/workspace") ? "/workspace" : process.cwd());
   }
   const workspaceRoot = resolve(
-    env.AKHO_WORKSPACE_ROOT ?? dirname(resolve(workspaces[0])),
+    env.AKHO_WORKSPACE_ROOT ??
+      (existsSync("/workspaces")
+        ? "/workspaces"
+        : dirname(resolve(workspaces[0]))),
   );
   const here = dirname(fileURLToPath(import.meta.url));
   const enginePath = env.AKHO_ENGINE_PATH ?? join(here, "engine.cjs");
@@ -131,7 +135,7 @@ export function loadOptions(
     pairingCodeExpiresAt,
     pairingCodePath,
     allowedOrigins: (env.AKHO_ALLOWED_ORIGINS ??
-      "http://127.0.0.1:8090,http://127.0.0.1:8091")
+      "http://127.0.0.1:8090,http://localhost:8090,http://127.0.0.1:8091,http://localhost:8091")
       .split(",")
       .map((origin) => origin.trim())
       .filter(Boolean),
@@ -151,23 +155,79 @@ export class WorkspaceRegistry {
     if (existsSync(this.file)) {
       try {
         for (const entry of JSON.parse(readFileSync(this.file, "utf8"))) {
-          if (entry?.path) this.add(entry.path, false);
+          if (!entry?.path) continue;
+          try {
+            this.add(entry.path, false);
+          } catch {
+            console.error(`akho-backend: skipping workspace ${entry.path}`);
+          }
         }
       } catch {
         console.error("akho-backend: ignoring unreadable workspaces.json");
       }
     }
-    for (const path of initial) this.add(path, false);
+    for (const path of initial) {
+      try {
+        this.add(path, false);
+      } catch {
+        console.error(`akho-backend: skipping workspace ${path}`);
+      }
+    }
+    if (!this.entries.size) {
+      try {
+        this.add(this.root, false);
+      } catch {
+        console.error("akho-backend: workspaces root is not a directory");
+      }
+    }
     this.persist();
   }
 
+  rootPath(): string {
+    return realpathSync(this.root);
+  }
+
+  browse(path = ""): {
+    root: string;
+    path: string;
+    parent: string | null;
+    entries: { name: string; path: string }[];
+  } {
+    const root = this.rootPath();
+    const target = realpathSync(
+      path.startsWith("/") ? resolve(path) : resolve(root, path),
+    );
+    if (!isUnder(root, target) || !statSync(target).isDirectory()) {
+      throw new Error(
+        "folder is outside the mounted workspaces root. Set WORKSPACES_ROOT in compose .env to its parent folder and restart the stack.",
+      );
+    }
+    const rel = relative(root, target);
+    return {
+      root,
+      path: rel,
+      parent: rel ? relative(root, dirname(target)) : null,
+      entries: readdirSync(target, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory() && !entry.name.startsWith("."))
+        .map((entry) => ({
+          name: entry.name,
+          path: rel ? join(rel, entry.name) : entry.name,
+        }))
+        .sort((a, b) => a.name.localeCompare(b.name)),
+    };
+  }
+
   add(path: string, persist = true): WorkspaceEntry {
-    const canonical = realpathSync(resolve(path));
+    const canonical = realpathSync(
+      path.startsWith("/") ? resolve(path) : resolve(this.rootPath(), path),
+    );
     if (!statSync(canonical).isDirectory()) {
       throw new Error("workspace path is not a directory");
     }
     if (!isUnder(realpathSync(this.root), canonical)) {
-      throw new Error("workspace path is outside AKHO_WORKSPACE_ROOT");
+      throw new Error(
+        "workspace path is outside the mounted workspaces root. Set WORKSPACES_ROOT in compose .env to its parent folder and restart the stack.",
+      );
     }
     const entry: WorkspaceEntry = {
       id: workspaceIdForPath(canonical),
@@ -488,12 +548,34 @@ export function createBackendServer(options: ServerOptions) {
         });
       }
       if (url.pathname === "/api/workspaces" && req.method === "GET") {
-        return sendJson(res, 200, { workspaces: registry.list() });
+        return sendJson(res, 200, {
+          workspaces: registry.list(),
+          root: registry.rootPath(),
+        });
+      }
+      if (url.pathname === "/api/folders" && req.method === "GET") {
+        try {
+          return sendJson(
+            res,
+            200,
+            registry.browse(url.searchParams.get("path") ?? ""),
+          );
+        } catch (error) {
+          return sendJson(res, 400, {
+            error: String((error as Error)?.message ?? error),
+          });
+        }
       }
       if (url.pathname === "/api/workspaces" && req.method === "POST") {
         const body = JSON.parse(await readBody(req));
-        const entry = registry.add(String(body.path ?? ""));
-        return sendJson(res, 201, { workspace: entry });
+        try {
+          const entry = registry.add(String(body.path ?? ""));
+          return sendJson(res, 201, { workspace: entry });
+        } catch (error) {
+          return sendJson(res, 400, {
+            error: String((error as Error)?.message ?? error),
+          });
+        }
       }
       const actionMatch = url.pathname.match(
         /^\/api\/workspaces\/([^/]+)\/(git|shell\/argv|shell\/raw|shell\/cancel|shell\/([^/]+))$/,
