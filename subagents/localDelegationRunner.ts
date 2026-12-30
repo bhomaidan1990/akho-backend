@@ -181,7 +181,7 @@ export async function recoverLocalDelegations(deps: {
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       if (
-        /not connected|no longer trusted|disabled|untrusted|allowlisted|connection|ECONN|fetch failed/i.test(
+        /not connected|no longer trusted|server is disabled|trust is untrusted|not allowlisted|connection (?:closed|refused|reset|failed)|ECONN|fetch failed/i.test(
           message,
         )
       ) {
