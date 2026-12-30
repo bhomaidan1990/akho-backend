@@ -21,6 +21,7 @@ import { getGlobalFolderWithName } from "../../../util/paths";
 import { localPathToUri } from "../../../util/pathToUri";
 import { getUriPathBasename, joinPathsToUri } from "../../../internal/util/uri";
 import { loadAgentPluginMcpServers } from "../agentPlugins";
+import { bundledMcpServers } from "../bundledMcp";
 
 /**
  * Loads MCP configs from JSON files in ~/.continue/mcpServers and workspace .continue/mcpServers
@@ -230,8 +231,11 @@ export async function loadJsonMcpConfigs(
     });
     return false;
   });
+  const bundled = bundledMcpServers(workspaceDirs).filter(
+    (server) => !knownIds.has(server.id),
+  );
   return {
-    mcpServers: [...mcpServers, ...pluginServers],
+    mcpServers: [...mcpServers, ...pluginServers, ...bundled],
     errors,
   };
 }

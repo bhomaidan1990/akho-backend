@@ -123,6 +123,11 @@ test("backend server health, auth, workspace files, websocket streamChat", async
     ].join("\n"),
   );
   chmodSync(join(fakeBin, "ssh"), 0o755);
+  writeFileSync(
+    join(fakeBin, "code-review-graph"),
+    "#!/bin/sh\nwhile [ $# -gt 0 ]; do if [ \"$1\" = --data-dir ]; then shift; mkdir -p \"$1\"; : > \"$1/graph.db\"; fi; shift; done\n",
+  );
+  chmodSync(join(fakeBin, "code-review-graph"), 0o755);
   const port = 18082;
   const child = spawn(process.execPath, [join(repoDir, "out", "server.cjs")], {
     env: {
@@ -138,6 +143,9 @@ test("backend server health, auth, workspace files, websocket streamChat", async
       AKHO_DATA_DIR: dataDir,
       OLLAMA_URL: `http://127.0.0.1:${ollama.port}`,
       PATH: `${fakeBin}:${process.env.PATH}`,
+      AKHO_GH_CONFIG_DIR: join(root, "gh"),
+      GITHUB_MCP_TOKEN: "",
+      GITHUB_PERSONAL_ACCESS_TOKEN: "",
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -212,6 +220,23 @@ test("backend server health, auth, workspace files, websocket streamChat", async
     assert.equal(ollamaBody.ok, true);
     assert.deepEqual(ollamaBody.models, ["mock-model"]);
     assert.ok(ollamaBody.url.startsWith("http://127.0.0.1:"));
+    let toolsStatus;
+    for (let i = 0; i < 50; i++) {
+      toolsStatus = await (
+        await fetch(`${base}/api/tools-status`, { headers: auth })
+      ).json();
+      if (toolsStatus.codeReview.state === "ready") break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    assert.equal(toolsStatus.codeReview.state, "ready");
+    assert.match(toolsStatus.codeReview.cacheDir, /code-review-graph\/[0-9a-f]{16}$/);
+    assert.equal(toolsStatus.github.state, "error");
+    assert.match(toolsStatus.github.detail, /gh auth login/);
+    const logsBody = await (
+      await fetch(`${base}/api/logs`, { headers: auth })
+    ).json();
+    assert.match(logsBody.logs, /code-review-graph ready/);
+    assert.match(logsBody.logs, /github MCP error/);
     const workspaces = await (
       await fetch(`${base}/api/workspaces`, { headers: auth })
     ).json();
