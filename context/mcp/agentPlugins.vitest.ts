@@ -194,6 +194,15 @@ describe("Agent Plugins 1.1.0 packaging", () => {
         url: "http://example.com/mcp",
       }),
     ).toThrow(/HTTPS/);
+    const priv = createAgentPluginPackage({
+      name: "local-swarm-mcp",
+      url: "http://local-swarm-mcp:8090/mcp",
+      type: "streamable-http",
+      headers: { Authorization: "Bearer ${{ secrets.LOCAL_SWARM_API_KEY }}" },
+    });
+    expect(JSON.parse(priv.mcpJson).mcpServers["local-swarm-mcp"].url).toBe(
+      "http://local-swarm-mcp:8090/mcp",
+    );
   });
 
   it("validates the Akho extension secret boundary", () => {
