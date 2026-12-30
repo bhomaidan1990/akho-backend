@@ -3,6 +3,9 @@ import { describe, expect, it, vi } from "vitest";
 import {
   classifyDelegationEligibility,
   LocalDelegationAdapter,
+  classifyDelegationRecovery,
+  delegationObservation,
+  LocalDelegationGate,
   mapExternalTaskState,
   validateDelegatedResult,
 } from "./localDelegation";
@@ -107,5 +110,61 @@ describe("LocalDelegationAdapter", () => {
     await expect(
       adapter.wait("w3", { kind: "transformation", prompt: "t" }),
     ).resolves.toMatchObject({ ok: false });
+  });
+});
+
+describe("local delegation gate and recovery", () => {
+  it("admits one concurrent delegated request, background waits", () => {
+    const gate = new LocalDelegationGate();
+    const first = gate.tryAdmit("interactive");
+    expect(first.admitted).toBe(true);
+    expect(gate.tryAdmit("background").admitted).toBe(false);
+    expect(gate.tryAdmit("interactive").admitted).toBe(false);
+    expect(first.release()).toBe(true);
+    expect(first.release()).toBe(false);
+    const next = gate.tryAdmit("background");
+    expect(next.admitted).toBe(true);
+    next.release();
+  });
+
+  it("recovery never duplicates uncertain or non-idempotent work", () => {
+    expect(
+      classifyDelegationRecovery({
+        errorMessage: "task not found",
+        idempotent: false,
+      }),
+    ).toMatchObject({ state: "interrupted", retryAllowed: false });
+    expect(
+      classifyDelegationRecovery({
+        errorMessage: "task not found",
+        idempotent: true,
+      }).retryAllowed,
+    ).toBe(true);
+    expect(
+      classifyDelegationRecovery({
+        submissionUncertain: true,
+        idempotent: true,
+      }).retryAllowed,
+    ).toBe(false);
+    expect(
+      classifyDelegationRecovery({
+        errorMessage: "timeout",
+        idempotent: true,
+      }).state,
+    ).toBe("timed-out");
+  });
+
+  it("observability record is bounded and carries provenance ids", () => {
+    const record = delegationObservation({
+      workerId: "w1",
+      externalTaskId: "ext-1",
+      instanceSlug: "lfm-small",
+      state: "completed",
+      queueMs: 12,
+      executionMs: 340,
+      detail: "x".repeat(900),
+    });
+    expect(record.detail.length).toBe(500);
+    expect(record.externalTaskId).toBe("ext-1");
   });
 });

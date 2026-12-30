@@ -1,3 +1,5 @@
+import { ReservationManager } from "./admission";
+
 export type DelegationTaskKind =
   | "summarization"
   | "formatting"
@@ -346,4 +348,122 @@ export class LocalDelegationAdapter {
       return false;
     }
   }
+}
+
+export type DelegationPriority = "interactive" | "background";
+
+export interface DelegationAdmission {
+  admitted: boolean;
+  reason: string;
+  release: () => boolean;
+}
+
+export class LocalDelegationGate {
+  private interactiveActive = 0;
+
+  constructor(
+    private readonly reservations = new ReservationManager(),
+    private readonly maxConcurrent = 1,
+  ) {}
+
+  tryAdmit(priority: DelegationPriority): DelegationAdmission {
+    if (priority === "background" && this.interactiveActive > 0) {
+      return {
+        admitted: false,
+        reason: "Background delegation waits for interactive work.",
+        release: () => false,
+      };
+    }
+    const result = this.reservations.tryAcquire("local-delegation", [
+      {
+        poolKey: "local-delegation:llamarack",
+        capacity: Math.max(1, this.maxConcurrent),
+      },
+    ]);
+    if (!result.ok) {
+      return {
+        admitted: false,
+        reason: result.waitReason,
+        release: () => false,
+      };
+    }
+    if (priority === "interactive") this.interactiveActive += 1;
+    let released = false;
+    return {
+      admitted: true,
+      reason: "Admitted by Akho delegation gate.",
+      release: () => {
+        if (released) return false;
+        released = true;
+        if (priority === "interactive") {
+          this.interactiveActive = Math.max(0, this.interactiveActive - 1);
+        }
+        return result.reservation.release();
+      },
+    };
+  }
+}
+
+export interface RecoveryDecision {
+  state: AkhoWorkerState;
+  retryAllowed: boolean;
+  reason: string;
+}
+
+export function classifyDelegationRecovery(input: {
+  externalState?: string;
+  errorMessage?: string;
+  idempotent: boolean;
+  submissionUncertain?: boolean;
+}): RecoveryDecision {
+  if (input.submissionUncertain) {
+    return {
+      state: "interrupted",
+      retryAllowed: false,
+      reason:
+        "Partial submission is uncertain, manual review, no automatic duplicate.",
+    };
+  }
+  const message = input.errorMessage ?? "";
+  if (/not found|unknown task|missing/i.test(message)) {
+    return {
+      state: "interrupted",
+      retryAllowed: input.idempotent,
+      reason: input.idempotent
+        ? "External task lost after restart, safe idempotent retry allowed."
+        : "External task lost after restart, history preserved, no retry.",
+    };
+  }
+  if (/timeout/i.test(message)) {
+    return {
+      state: "timed-out",
+      retryAllowed: input.idempotent,
+      reason: "Delegated task timed out, late result is discarded.",
+    };
+  }
+  const state = mapExternalTaskState(input.externalState ?? "failed");
+  return {
+    state,
+    retryAllowed: state === "failed" && input.idempotent,
+    reason: `External state mapped to ${state}.`,
+  };
+}
+
+export interface DelegationObservation {
+  workerId: string;
+  externalTaskId?: string;
+  instanceSlug?: string;
+  state: AkhoWorkerState;
+  queueMs?: number;
+  executionMs?: number;
+  detail: string;
+}
+
+export function delegationObservation(
+  input: DelegationObservation,
+): DelegationObservation {
+  return {
+    ...input,
+    detail: input.detail.slice(0, 500),
+  };
 }
