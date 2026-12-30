@@ -26,6 +26,7 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { WebSocketServer, type WebSocket } from "ws";
+import * as pty from "node-pty";
 
 import { validateEnvelope, IPC_SCHEMA_VERSION } from "../host/ipc/envelope";
 import { workspaceIdForPath } from "../host/ipc/workspaceId";
@@ -606,10 +607,11 @@ export function capabilities() {
     },
     shell: {
       argv: true,
-      rawShell: false,
+      rawShell: true,
+      terminal: true,
       cancel: true,
       reason:
-        "Raw shell and destructive argv need per-run native confirmation; the HTTP API has no such channel.",
+        "Terminal is a user-opened raw PTY shell in the workspace, VSCode behavior.",
     },
     ssh: {
       status: true,
@@ -689,6 +691,10 @@ export function createBackendServer(options: ServerOptions) {
   const shellRuns = new Map<
     string,
     { workspaceId: string; outcome?: unknown; error?: string }
+  >();
+  const terminals = new Map<
+    string,
+    { workspaceId: string; proc: pty.IPty; output: string; exited?: number }
   >();
   const managers = new Map<string, EngineManager>();
   const clients = new Map<string, Set<WebSocket>>();
@@ -1055,7 +1061,7 @@ export function createBackendServer(options: ServerOptions) {
         }
       }
       const actionMatch = url.pathname.match(
-        /^\/api\/workspaces\/([^/]+)\/(git|shell\/argv|shell\/raw|shell\/cancel|shell\/([^/]+))$/,
+        /^\/api\/workspaces\/([^/]+)\/(git|shell\/argv|shell\/raw|shell\/cancel|shell\/([^/]+)|terminal|terminal\/([^/]+)\/(input|output|resize|kill))$/,
       );
       if (actionMatch) {
         const entry = registry.get(decodeURIComponent(actionMatch[1]));
@@ -1072,6 +1078,57 @@ export function createBackendServer(options: ServerOptions) {
             });
           }
           return sendJson(res, 200, await handleGitRequest(entry.path, body));
+        }
+        if (action === "terminal" && req.method === "POST") {
+          const body = JSON.parse((await readBody(req)) || "{}");
+          const cols = Math.min(400, Math.max(20, Number(body.cols) || 80));
+          const rows = Math.min(200, Math.max(5, Number(body.rows) || 24));
+          const proc = pty.spawn(process.env.SHELL || "bash", ["-i"], {
+            name: "xterm-256color",
+            cols,
+            rows,
+            cwd: entry.path,
+            env: { ...process.env, TERM: "xterm-256color" },
+          });
+          const id = randomBytes(8).toString("hex");
+          const session = { workspaceId: entry.id, proc, output: "", exited: undefined as number | undefined };
+          terminals.set(id, session);
+          proc.onData((data) => {
+            session.output = (session.output + data).slice(-200000);
+          });
+          proc.onExit(({ exitCode }) => { session.exited = exitCode; });
+          return sendJson(res, 201, { id, cols, rows });
+        }
+        if (action.startsWith("terminal/")) {
+          const session = terminals.get(decodeURIComponent(actionMatch[4] ?? ""));
+          if (!session || session.workspaceId !== entry.id)
+            return sendJson(res, 404, { error: "unknown terminal" });
+          const op = actionMatch[5];
+          if (op === "output" && req.method === "GET") {
+            const offset = Math.max(0, Number(url.searchParams.get("offset")) || 0);
+            return sendJson(res, 200, {
+              data: session.output.slice(offset),
+              offset: session.output.length,
+              exited: session.exited ?? null,
+            });
+          }
+          const body = JSON.parse((await readBody(req)) || "{}");
+          if (op === "input" && req.method === "POST") {
+            session.proc.write(String(body.data ?? ""));
+            return sendJson(res, 200, { ok: true });
+          }
+          if (op === "resize" && req.method === "POST") {
+            const cols = Math.min(400, Math.max(20, Number(body.cols) || 80));
+            const rows = Math.min(200, Math.max(5, Number(body.rows) || 24));
+            try { session.proc.resize(cols, rows); } catch {}
+            return sendJson(res, 200, { ok: true, cols, rows });
+          }
+          if (op === "kill" && req.method === "POST") {
+            try { session.proc.kill(); } catch {}
+            terminals.delete(decodeURIComponent(actionMatch[4] ?? ""));
+            return sendJson(res, 200, { ok: true });
+          }
+          return sendJson(res, 405, { error: "method not allowed" });
         }
         if (action === "shell/raw" && req.method === "POST") {
           return sendJson(res, 501, {
