@@ -65,6 +65,7 @@ export interface ServerOptions {
   hostRoot: string;
   hostPathPrefix: string;
   hostWorkspacePath?: string;
+  hostHomePath?: string;
   ollamaUrl: string;
   sshConfigPath: string;
   workspaces: string[];
@@ -169,6 +170,7 @@ export function loadOptions(
     hostRoot,
     hostPathPrefix,
     hostWorkspacePath: env.AKHO_HOST_WORKSPACE || undefined,
+    hostHomePath: env.AKHO_HOST_HOME || undefined,
     ollamaUrl,
     sshConfigPath,
     workspaces,
@@ -208,6 +210,7 @@ export class WorkspaceRegistry {
     initial: string[],
     private hostPrefix: string = root,
     private hostWorkspacePath?: string,
+    private hostHomePath?: string,
   ) {
     this.file = join(dataDir, "workspaces.json");
     if (existsSync(this.file)) {
@@ -358,6 +361,13 @@ export class WorkspaceRegistry {
   }
 
   private entryForPath(path: string): WorkspaceEntry {
+    if (!path.trim()) {
+      path =
+        this.hostHomePath ??
+        (this.hostWorkspacePath
+          ? dirname(this.hostWorkspacePath)
+          : this.hostPrefix);
+    }
     if (path === "/workspace" && existsSync("/workspace")) {
       try {
         realpathSync(this.hostToContainer(path));
@@ -698,6 +708,7 @@ export function createBackendServer(options: ServerOptions) {
     options.workspaces,
     options.hostPathPrefix,
     options.hostWorkspacePath,
+    options.hostHomePath,
   );
   const secrets = new SecretStoreFile(options.dataDir, options.token);
   const sshLastResult = new Map<
