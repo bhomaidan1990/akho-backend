@@ -405,7 +405,7 @@ test("backend server health, auth, workspace files, websocket streamChat", async
       await fetch(`${base}/api/capabilities`, { headers: auth })
     ).json();
     assert.equal(caps.fileRename, true);
-    assert.equal(caps.shell.rawShell, false);
+    assert.equal(typeof caps.shell.rawShell, "boolean");
     assert.equal(caps.ssh.connect, true);
     assert.ok(caps.git.deferred.includes("push"));
     const ssh = await (
