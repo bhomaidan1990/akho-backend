@@ -86,6 +86,8 @@ export interface WorkspaceFsPolicyAuditEvent {
 export interface WorkspaceFsPolicyOptions {
   /** Workspace root: plain path or `file:` URI. Read/write/list/delete. */
   workspaceRoot: string;
+  /** Host spelling of the same workspace root, mapped to workspaceRoot. */
+  workspaceAliasRoot?: string;
   /**
    * Extra roots allowed for `read`/`list` only (plain paths or `file:`
    * URIs). Writes/deletes there are denied. Sensitive paths inside them
@@ -492,9 +494,14 @@ export function createWorkspaceFsPolicy(
         deny(intent, target, escape);
       }
     }
-    const requested = isRelative
+    let requested = isRelative
       ? path.resolve(workspace.lexical, plain!)
       : path.resolve(plain!);
+    if (!isRelative && options.workspaceAliasRoot) {
+      const alias = path.resolve(toPlainPath(options.workspaceAliasRoot));
+      const rel = relativeInside(alias, requested);
+      if (rel !== null) requested = path.resolve(workspace.lexical, rel);
+    }
 
     let canonical: string;
     try {
@@ -578,9 +585,16 @@ export function createWorkspaceFsPolicy(
   function lexicalPath(target: string): string {
     const plain = toPlainPath(target);
     const workspace = registerRoot(options.workspaceRoot, false);
-    return path.isAbsolute(plain)
-      ? path.resolve(plain)
-      : path.resolve(workspace.lexical, plain);
+    if (!path.isAbsolute(plain)) {
+      return path.resolve(workspace.lexical, plain);
+    }
+    const requested = path.resolve(plain);
+    if (options.workspaceAliasRoot) {
+      const alias = path.resolve(toPlainPath(options.workspaceAliasRoot));
+      const rel = relativeInside(alias, requested);
+      if (rel !== null) return path.resolve(workspace.lexical, rel);
+    }
+    return requested;
   }
 
   return { authorize, isHiddenEntryName, lexicalPath };

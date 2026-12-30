@@ -248,6 +248,13 @@ test("backend server health, auth, workspace files, websocket streamChat", async
       ).status,
       403,
     );
+    const oldTerminal = await (
+      await fetch(`${base}/api/workspaces/${id}/terminal`, {
+        method: "POST",
+        headers: auth,
+        body: JSON.stringify({ cols: 80, rows: 24 }),
+      })
+    ).json();
     const opened = await fetch(`${base}/api/workspaces`, {
       method: "POST",
       headers: auth,
@@ -256,6 +263,56 @@ test("backend server health, auth, workspace files, websocket streamChat", async
     assert.equal(opened.status, 201);
     const openedBody = await opened.json();
     assert.equal(openedBody.workspace.hostPath, join(root, "other"));
+    assert.deepEqual(openedBody.workspaces, [openedBody.workspace]);
+    const replaced = await (
+      await fetch(`${base}/api/workspaces`, { headers: auth })
+    ).json();
+    assert.deepEqual(replaced.workspaces, [openedBody.workspace]);
+    assert.equal(
+      (
+        await fetch(`${base}/api/workspaces/${id}/file?path=a.txt`, {
+          headers: auth,
+        })
+      ).status,
+      404,
+    );
+    assert.equal(
+      (
+        await fetch(
+          `${base}/api/workspaces/${id}/terminal/${oldTerminal.id}/output`,
+          { headers: auth },
+        )
+      ).status,
+      404,
+    );
+    assert.equal(
+      (
+        await fetch(`${base}/api/workspaces`, {
+          method: "POST",
+          headers: auth,
+          body: JSON.stringify({ path: join(root, "missing") }),
+        })
+      ).status,
+      400,
+    );
+    assert.deepEqual(
+      (await (await fetch(`${base}/api/workspaces`, { headers: auth })).json())
+        .workspaces,
+      [openedBody.workspace],
+    );
+    const closed = await fetch(`${base}/api/workspaces`, {
+      method: "DELETE",
+      headers: auth,
+    });
+    assert.equal(closed.status, 200);
+    assert.deepEqual((await closed.json()).workspaces, []);
+    const reopened = await fetch(`${base}/api/workspaces`, {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({ path: workspace }),
+    });
+    assert.equal(reopened.status, 201);
+    assert.equal((await reopened.json()).workspace.id, id);
     const sshStatus = await (
       await fetch(`${base}/api/ssh/status`, { headers: auth })
     ).json();
