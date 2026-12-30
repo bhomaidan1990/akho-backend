@@ -32,6 +32,7 @@ import HuggingFaceTGI from "./HuggingFaceTGI";
 import Inception from "./Inception";
 import Kindo from "./Kindo";
 import LlamaCpp from "./LlamaCpp";
+import LlamaRack from "./LlamaRack";
 import Llamafile from "./Llamafile";
 import LlamaStack from "./LlamaStack";
 import Lemonade from "./Lemonade";
@@ -88,6 +89,7 @@ export const LLMClasses = [
   HuggingFaceInferenceAPI,
   Kindo,
   LlamaCpp,
+  LlamaRack,
   OpenAI,
   OVHcloud,
   Lemonade,
