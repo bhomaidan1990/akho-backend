@@ -310,6 +310,9 @@ export function addCustomProviderModel(
     ...(input.contextLength && input.contextLength > 0
       ? { contextLength: Math.floor(input.contextLength) }
       : {}),
+    ...(input.origin === "ssh"
+      ? { origin: "ssh", originName: input.originName?.trim() || requestedName }
+      : {}),
     roles: ["chat", "edit", "apply"],
   };
 
@@ -406,6 +409,9 @@ function toInfo(entry: any): CustomProviderModelInfo {
     apiBase: entry.apiBase,
     ...(typeof entry.contextLength === "number" && entry.contextLength > 0
       ? { contextLength: entry.contextLength }
+      : {}),
+    ...(entry.origin === "ssh"
+      ? { origin: "ssh" as const, originName: String(entry.originName ?? "") }
       : {}),
     hasKey: apiKey !== "",
     ...(apiKey !== "" && !parseSecretRefName(apiKey)
