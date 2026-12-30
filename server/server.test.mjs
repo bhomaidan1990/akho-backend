@@ -191,6 +191,21 @@ test("backend server health, auth, workspace files, websocket streamChat", async
     ).json();
     assert.equal(workspaces.workspaces.length, 1);
     const id = workspaces.workspaces[0].id;
+    const folders = await (
+      await fetch(`${base}/api/folders`, { headers: auth })
+    ).json();
+    assert.ok(folders.entries.some((entry) => entry.path === "ws"));
+    assert.equal(
+      (await fetch(`${base}/api/folders?path=..`, { headers: auth })).status,
+      400,
+    );
+    const opened = await fetch(`${base}/api/workspaces`, {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({ path: "ws" }),
+    });
+    assert.equal(opened.status, 201);
+    assert.equal((await opened.json()).workspace.id, id);
     const exchange = (code) =>
       fetch(`${base}/api/pairing/exchange`, {
         method: "POST",
