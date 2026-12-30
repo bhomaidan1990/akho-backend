@@ -40,6 +40,21 @@ describe("buildOrchestrationRuntimeState", () => {
     expect(state.research).toBeNull();
     expect(state.writes).toBeNull();
     expect(state.unavailableReason).toContain("No chat model is selected");
+    expect(state.availability.researchWorkers.active).toBe(true);
+    expect(state.availability.hostTestExecution.active).toBe(false);
+    expect(state.availability.researchWorkerLimit).toBe(3);
+    expect(state.availability.writerLimit).toBe(2);
+  });
+
+  it("returns default availability when configuration is unavailable", () => {
+    const state = buildOrchestrationRuntimeState(undefined);
+
+    expect(state.selectedModel).toBeNull();
+    expect(state.availability.researchWorkers.status).toBe("disabled");
+    expect(state.availability.writeWorkers.status).toBe("disabled");
+    expect(state.availability.hostTestExecution.status).toBe("disabled");
+    expect(state.availability.researchWorkerLimit).toBe(3);
+    expect(state.availability.writerLimit).toBe(2);
   });
 
   it("uses the same explicit remote host limit and caps as worker dispatch", () => {
@@ -65,6 +80,8 @@ describe("buildOrchestrationRuntimeState", () => {
     expect(state.writes?.explanation).toContain(
       "Effective write concurrency: 2 of 2",
     );
+    expect(state.availability.parallelWriters.status).toBe("enabled");
+    expect(state.availability.parallelResearchPlanSubtasks.active).toBe(true);
   });
 
   it("distinguishes the configured research-worker cap from missing Phase C host capacity", () => {
