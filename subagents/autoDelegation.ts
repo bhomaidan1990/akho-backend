@@ -337,6 +337,76 @@ function throwIfAborted(signal?: AbortSignal): void {
   }
 }
 
+const AUTO_DELEGATION_ID_PREFIX = "auto-delegation-";
+const AUTO_DELEGATION_OUTCOME = "Automatic delegation outcome:";
+const AUTO_DELEGATION_EVIDENCE =
+  "Automatic delegation evidence (system generated, not a user message):";
+
+function messageText(message: ChatMessage): string {
+  return typeof message.content === "string"
+    ? message.content
+    : message.content
+        .map((part) => (part.type === "text" ? part.text : ""))
+        .join("\n");
+}
+
+function currentTurnStart(messages: readonly ChatMessage[]): number {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i];
+    if (
+      message.role === "user" &&
+      !messageText(message).startsWith(AUTO_DELEGATION_EVIDENCE)
+    ) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+export function hasAutoDelegationInCurrentTurn(
+  messages: readonly ChatMessage[],
+): boolean {
+  return messages.slice(currentTurnStart(messages) + 1).some((message) => {
+    if (messageText(message).includes(AUTO_DELEGATION_OUTCOME)) {
+      return true;
+    }
+    if (message.role === "tool") {
+      return message.toolCallId.startsWith(AUTO_DELEGATION_ID_PREFIX);
+    }
+    return (
+      (message.role === "assistant" || message.role === "thinking") &&
+      (message.toolCalls ?? []).some((call) =>
+        call.id?.startsWith(AUTO_DELEGATION_ID_PREFIX),
+      )
+    );
+  });
+}
+
+export function autoDelegationIdForCurrentTurn(
+  sessionId: string | undefined,
+  messages: readonly ChatMessage[],
+): string {
+  const turnStart = currentTurnStart(messages);
+  const prefix = turnStart >= 0 ? messages.slice(0, turnStart + 1) : messages;
+  const input = JSON.stringify([
+    sessionId ?? "",
+    prefix.map((message) => [
+      message.role,
+      messageText(message),
+      message.role === "tool" ? message.toolCallId : "",
+      message.role === "assistant" || message.role === "thinking"
+        ? (message.toolCalls ?? []).map((call) => call.id ?? "")
+        : [],
+    ]),
+  ]);
+  let hash = 14695981039346656037n;
+  for (let i = 0; i < input.length; i++) {
+    hash ^= BigInt(input.charCodeAt(i));
+    hash = (hash * 1099511628211n) & ((1n << 64n) - 1n);
+  }
+  return `${AUTO_DELEGATION_ID_PREFIX}${hash.toString(16).padStart(16, "0")}`;
+}
+
 export function buildAutoDelegationContextMessages(
   result: Pick<AutoDelegationResult, "contextText" | "dispatchedPlan">,
   toolCallId: string,

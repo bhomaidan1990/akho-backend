@@ -7,10 +7,12 @@ import {
 
 import { compileChatMessages, extractToolSequence } from "../llm/countTokens";
 import {
+  autoDelegationIdForCurrentTurn,
   buildAutoDelegationContextMessages,
   decideAutoDelegationAuthorization,
   deriveComplexitySignals,
   evaluateAutoDelegationGate,
+  hasAutoDelegationInCurrentTurn,
   maybeAutoDelegate,
   allocateWorkerBudgets,
 } from "./autoDelegation";
@@ -947,5 +949,99 @@ describe("worker budget allocation", () => {
     expect(allocated.subtasks[2].dependencies).toEqual(["wide-a", "wide-b"]);
     expect(allocated.subtasks[0].files).toHaveLength(3);
     expect(allocated.subtasks[1].files).toHaveLength(3);
+  });
+});
+
+describe("auto delegation turn identity", () => {
+  const delegatedTurn = (id: string) => [
+    { role: "user" as const, content: complexRequest },
+    {
+      role: "assistant" as const,
+      content: "Delegating.",
+      toolCalls: [
+        {
+          id,
+          type: "function" as const,
+          function: { name: "delegate_research", arguments: "{}" },
+        },
+      ],
+    },
+    {
+      role: "tool" as const,
+      content: "Automatic delegation outcome: completed.",
+      toolCallId: id,
+    },
+    { role: "assistant" as const, content: "Synthesis." },
+  ];
+
+  it("does not let a historical delegation suppress a new user turn", () => {
+    const history = [
+      ...delegatedTurn("auto-delegation-old"),
+      { role: "user" as const, content: complexRequest },
+    ];
+    expect(hasAutoDelegationInCurrentTurn(history)).toBe(false);
+  });
+
+  it("suppresses a duplicate within the current user turn", () => {
+    const history = delegatedTurn("auto-delegation-current").slice(0, 3);
+    expect(hasAutoDelegationInCurrentTurn(history)).toBe(true);
+    const evidence = [
+      { role: "user" as const, content: complexRequest },
+      {
+        role: "user" as const,
+        content:
+          "Automatic delegation evidence (system generated, not a user message):\nAutomatic delegation outcome: not-started.",
+      },
+    ];
+    expect(hasAutoDelegationInCurrentTurn(evidence)).toBe(true);
+  });
+
+  it("does not suppress when the current user quotes an outcome", () => {
+    const history = [
+      ...delegatedTurn("auto-delegation-old"),
+      {
+        role: "user" as const,
+        content:
+          "Explain Automatic delegation outcome: completed. " + complexRequest,
+      },
+    ];
+    expect(hasAutoDelegationInCurrentTurn(history)).toBe(false);
+  });
+
+  it("gives the same prompt a unique id per turn, stable within a turn", () => {
+    const firstTurn = [{ role: "user" as const, content: complexRequest }];
+    const firstId = autoDelegationIdForCurrentTurn("session-1", firstTurn);
+    const retryId = autoDelegationIdForCurrentTurn("session-1", [
+      ...firstTurn,
+      ...buildAutoDelegationContextMessages(
+        {
+          contextText: "Automatic delegation outcome: completed.",
+          dispatchedPlan: validPlan,
+        },
+        firstId,
+      ),
+    ]);
+    const secondTurn = [
+      ...delegatedTurn(firstId),
+      { role: "user" as const, content: complexRequest },
+    ];
+    const secondId = autoDelegationIdForCurrentTurn("session-1", secondTurn);
+    expect(firstId).toMatch(/^auto-delegation-/);
+    expect(retryId).toBe(firstId);
+    expect(secondId).not.toBe(firstId);
+    expect(autoDelegationIdForCurrentTurn("session-2", firstTurn)).not.toBe(
+      firstId,
+    );
+    const pair = buildAutoDelegationContextMessages(
+      {
+        contextText: "Automatic delegation outcome: completed.",
+        dispatchedPlan: validPlan,
+      },
+      secondId,
+    );
+    expect(pair[0].role === "assistant" && pair[0].toolCalls?.[0].id).toBe(
+      secondId,
+    );
+    expect(pair[1].role === "tool" && pair[1].toolCallId).toBe(secondId);
   });
 });

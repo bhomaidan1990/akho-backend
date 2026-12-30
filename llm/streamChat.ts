@@ -15,10 +15,12 @@ import {
 import Ollama from "./llms/Ollama";
 import { describeAttachedImages } from "../tools/implementations/readImage";
 import {
+  autoDelegationIdForCurrentTurn,
   buildAutoDelegationContextMessages,
   buildPlannerPrompt,
   decideAutoDelegationAuthorization,
   evaluateAutoDelegationGate,
+  hasAutoDelegationInCurrentTurn,
   maybeAutoDelegate,
 } from "../subagents/autoDelegation";
 import { callTool } from "../tools/callTool";
@@ -27,18 +29,6 @@ import type { ContextItem } from "../internal/index";
 import { fetchwithRequestOptions } from "./openai-adapters/fetch";
 
 import { TTS } from "../util/tts";
-
-function stableAutoDelegationId(
-  sessionId: string,
-  requestText: string,
-): string {
-  let hash = 5381;
-  const input = `${sessionId}\n${requestText}`;
-  for (let i = 0; i < input.length; i++) {
-    hash = ((hash << 5) + hash + input.charCodeAt(i)) >>> 0;
-  }
-  return `auto-delegation-${hash.toString(16)}`;
-}
 
 const PLANNER_TIMEOUT_MS = 180000;
 
@@ -80,16 +70,11 @@ async function maybeRunAutoDelegation(args: {
     ),
     configuredTool: configuredDelegateTool,
   });
-  const alreadyDelegated = describedMessages.some((m) =>
-    typeof m.content === "string"
-      ? m.content.includes("Automatic delegation outcome:")
-      : m.content.some(
-          (part) =>
-            part.type === "text" &&
-            part.text.includes("Automatic delegation outcome:"),
-        ),
+  const alreadyDelegated = hasAutoDelegationInCurrentTurn(describedMessages);
+  const toolCallId = autoDelegationIdForCurrentTurn(
+    data.sessionId,
+    describedMessages,
   );
-  const toolCallId = stableAutoDelegationId(data.sessionId ?? "", requestText);
   if (
     gate.allowed &&
     configuredDelegateTool &&
