@@ -1,6 +1,7 @@
 import { expect, test } from "vitest";
 
 import MockLLM from "./llms/Mock";
+import { drainAbortedStream } from "./streamChat";
 
 test("streamChat attaches metrics to the usage chunk, no empty final chunk, returns PromptLog metrics", async () => {
   const llm = new MockLLM({
@@ -99,4 +100,42 @@ test("interrupted stream returns metrics and usage in PromptLog, no empty chunk"
     outputTokens: 5,
     throughputBasis: "decode",
   });
+});
+
+test("aborted drain is bounded when the provider ignores cancellation", async () => {
+  const fallback = { completion: "partial" } as any;
+  const hanging = {
+    next: () => new Promise(() => {}),
+    return: async (value: any) => ({ done: true, value }),
+  } as any;
+  await expect(
+    drainAbortedStream(hanging, hanging.next(), fallback, 25),
+  ).resolves.toBe(fallback);
+
+  let yields = 0;
+  const endless = {
+    next: async () => ({
+      done: false,
+      value: { role: "assistant", content: String(yields++) },
+    }),
+    return: async (value: any) => ({ done: true, value }),
+  } as any;
+  await expect(
+    drainAbortedStream(endless, endless.next(), fallback, 25),
+  ).resolves.toBe(fallback);
+});
+
+test("aborted drain returns the provider PromptLog when it settles in time", async () => {
+  const log = { completion: "partial", usage: { completionTokens: 5 } };
+  let calls = 0;
+  const gen = {
+    next: async () =>
+      calls++ === 0
+        ? { done: false, value: { role: "assistant", content: "x" } }
+        : { done: true, value: log },
+    return: async (value: any) => ({ done: true, value }),
+  } as any;
+  await expect(
+    drainAbortedStream(gen, gen.next(), { completion: "" } as any, 1000),
+  ).resolves.toBe(log);
 });

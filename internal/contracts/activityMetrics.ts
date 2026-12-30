@@ -85,16 +85,47 @@ function payloadBytes(body: unknown): number | undefined {
   return undefined;
 }
 
-function isRateLimitSignal(error: unknown): boolean {
-  if (!error) {
+const RATE_LIMIT_CODES = new Set([
+  "rate_limit",
+  "rate_limited",
+  "rate_limit_error",
+  "rate_limit_exceeded",
+  "too_many_requests",
+]);
+
+function isRateLimitSignal(error: unknown, depth = 0): boolean {
+  if (!error || typeof error !== "object" || depth > 3) {
     return false;
   }
-  const status = (error as { status?: unknown }).status;
-  if (status === 429) {
+  const fields = error as Record<string, unknown>;
+  if (
+    fields.status === 429 ||
+    fields.statusCode === 429 ||
+    fields.httpStatus === 429
+  ) {
     return true;
   }
-  const message = error instanceof Error ? error.message : String(error);
-  return /rate.?limit|\b429\b/i.test(message);
+  const response = fields.response;
+  if (
+    response &&
+    typeof response === "object" &&
+    (response as Record<string, unknown>).status === 429
+  ) {
+    return true;
+  }
+  for (const key of ["code", "type", "errorCode"]) {
+    const value = fields[key];
+    if (
+      typeof value === "string" &&
+      RATE_LIMIT_CODES.has(value.toLowerCase().replace(/-/g, "_"))
+    ) {
+      return true;
+    }
+  }
+  return (
+    isRateLimitSignal(fields.cause, depth + 1) ||
+    isRateLimitSignal(fields.error, depth + 1)
+  );
 }
 
 export interface WebActivityTracker {

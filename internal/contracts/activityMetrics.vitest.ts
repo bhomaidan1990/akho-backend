@@ -106,11 +106,52 @@ describe("createWebActivityTracker", () => {
     });
   });
 
-  test("reports provider rate-limit signal without a fetch response", () => {
-    const tracker = createWebActivityTracker(async () => new Response(""));
-    expect(tracker.finish(new Error("Upstream rate limited"))).toEqual({
-      state: "rate-limited",
+  test("reports structured provider rate-limit signals without a fetch response", () => {
+    const byStatus = createWebActivityTracker(async () => new Response(""));
+    expect(
+      byStatus.finish(
+        Object.assign(new Error("Upstream limited"), { status: 429 }),
+      ),
+    ).toEqual({ state: "rate-limited" });
+    const byCode = createWebActivityTracker(async () => new Response(""));
+    expect(
+      byCode.finish(
+        Object.assign(new Error("Upstream limited"), {
+          code: "rate_limit_exceeded",
+        }),
+      ),
+    ).toEqual({ state: "rate-limited" });
+    const byResponse = createWebActivityTracker(async () => new Response(""));
+    expect(
+      byResponse.finish(
+        Object.assign(new Error("Upstream limited"), {
+          response: { status: 429 },
+        }),
+      ),
+    ).toEqual({ state: "rate-limited" });
+  });
+
+  test("does not classify unrelated errors mentioning 429 or rate limits", () => {
+    for (const error of [
+      new Error("downloaded 429 bytes, then parsing failed"),
+      new Error("rate limit documentation page returned 404"),
+      Object.assign(new Error("upstream said 429 earlier"), { status: 500 }),
+      "429",
+    ]) {
+      const tracker = createWebActivityTracker(async () => new Response(""));
+      expect(tracker.finish(error)).toEqual({ state: "error" });
+    }
+  });
+
+  test("fetch throwing a structured 429 is rate-limited", async () => {
+    const tracker = createWebActivityTracker(async () => {
+      throw Object.assign(new Error("limited"), { statusCode: 429 });
     });
+    await expect(tracker.fetch("https://example.test/")).rejects.toThrow(
+      "limited",
+    );
+    await tracker.settled();
+    expect(tracker.finish()).toEqual({ state: "rate-limited", bytesOut: 0 });
   });
 
   test("reports fetch failure as error and omits unknown bytesIn", async () => {

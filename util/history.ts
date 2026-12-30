@@ -35,9 +35,59 @@ export function sanitizeSessionMarkers(session: Session): Session {
     }
     return content;
   };
+  const isEmptyAssistant = (item: Session["history"][number]): boolean => {
+    if (item.message?.role !== "assistant") return false;
+    if (item.toolCallStates?.length || item.contextItems?.length) return false;
+    if (item.reasoning?.text) return false;
+    const message = item.message as {
+      content?: unknown;
+      toolCalls?: unknown[];
+    };
+    if (message.toolCalls?.length) return false;
+    if (typeof message.content === "string") {
+      return message.content.trim() === "";
+    }
+    if (Array.isArray(message.content)) {
+      return message.content.every(
+        (part) =>
+          part &&
+          typeof part === "object" &&
+          part.type === "text" &&
+          String(part.text ?? "").trim() === "",
+      );
+    }
+    return !message.content;
+  };
+  const history: Session["history"] = [];
+  for (const item of session.history ?? []) {
+    if (!isEmptyAssistant(item)) {
+      history.push({ ...item });
+      continue;
+    }
+    const last = history[history.length - 1];
+    const previous = last?.message?.role === "assistant" ? last : undefined;
+    if (previous) {
+      const message = item.message as { usage?: unknown; metrics?: unknown };
+      if (message.usage !== undefined || message.metrics !== undefined) {
+        previous.message = {
+          ...previous.message,
+          ...(message.usage !== undefined ? { usage: message.usage } : {}),
+          ...(message.metrics !== undefined
+            ? { metrics: message.metrics }
+            : {}),
+        } as Session["history"][number]["message"];
+      }
+      if (item.promptLogs?.length) {
+        previous.promptLogs = [
+          ...(previous.promptLogs ?? []),
+          ...item.promptLogs,
+        ];
+      }
+    }
+  }
   return {
     ...session,
-    history: (session.history ?? []).map((item) => {
+    history: history.map((item) => {
       const role = item.message?.role;
       const message =
         role === "assistant" || role === "thinking"

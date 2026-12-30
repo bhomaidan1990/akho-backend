@@ -17,6 +17,47 @@ import { describeAttachedImages } from "../tools/implementations/readImage";
 
 import { TTS } from "../util/tts";
 
+const ABORT_DRAIN_TIMEOUT_MS = 5000;
+
+export async function drainAbortedStream(
+  gen: AsyncGenerator<ChatMessage, PromptLog>,
+  pending: Promise<IteratorResult<ChatMessage, PromptLog>>,
+  fallback: PromptLog,
+  timeoutMs: number = ABORT_DRAIN_TIMEOUT_MS,
+): Promise<PromptLog> {
+  const deadline = Date.now() + timeoutMs;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const withinDeadline = (
+    next: Promise<IteratorResult<ChatMessage, PromptLog>>,
+  ) => {
+    if (Date.now() >= deadline) {
+      return Promise.reject(new Error("abort drain timed out"));
+    }
+    return Promise.race([
+      next,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error("abort drain timed out")),
+          Math.max(0, deadline - Date.now()),
+        );
+      }),
+    ]).finally(() => clearTimeout(timer));
+  };
+  try {
+    let next = await withinDeadline(pending);
+    while (!next.done) {
+      next = await withinDeadline(gen.next());
+    }
+    return next.value;
+  } catch (error) {
+    if (error instanceof Error && error.message === "abort drain timed out") {
+      void gen.return(fallback).catch(() => undefined);
+      return fallback;
+    }
+    throw error;
+  }
+}
+
 export async function* llmStreamChat(
   configHandler: ConfigHandler,
   abortController: AbortController,
@@ -107,39 +148,61 @@ export async function* llmStreamChat(
         ? { precompiled: false, contextPlanId: model.saveChatWindow(window) }
         : messageOptions,
     );
-    let next = await gen.next();
-    while (!next.done) {
-      if (abortController.signal.aborted) {
-        // Drain instead of gen.return(errorPromptLog): BaseLLM turns the
-        // abort into a PromptLog carrying partial completion, usage and
-        // metrics, which is what history persistence stores.
-        while (!next.done) {
-          next = await gen.next();
+    let partialCompletion = "";
+    let pending = gen.next();
+    let promptLog: PromptLog;
+    while (true) {
+      const aborted = Symbol("aborted");
+      let onAbort: (() => void) | undefined;
+      const next = abortController.signal.aborted
+        ? aborted
+        : await Promise.race([
+            pending,
+            new Promise<typeof aborted>((resolve) => {
+              onAbort = () => resolve(aborted);
+              abortController.signal.addEventListener("abort", onAbort, {
+                once: true,
+              });
+            }),
+          ]).finally(() => {
+            if (onAbort) {
+              abortController.signal.removeEventListener("abort", onAbort);
+            }
+          });
+      if (next === aborted || (!next.done && abortController.signal.aborted)) {
+        if (next !== aborted && !next.done && next.value.role === "assistant") {
+          if (typeof next.value.content === "string") {
+            partialCompletion += next.value.content;
+          }
+          pending = gen.next();
         }
+        promptLog = await drainAbortedStream(gen, pending, {
+          ...errorPromptLog,
+          completion: partialCompletion,
+        });
         break;
       }
-
-      const chunk = next.value;
-
-      yield chunk;
-      next = await gen.next();
+      if (next.done) {
+        promptLog = next.value;
+        break;
+      }
+      if (
+        next.value.role === "assistant" &&
+        typeof next.value.content === "string"
+      ) {
+        partialCompletion += next.value.content;
+      }
+      yield next.value;
+      pending = gen.next();
     }
-    if (
-      config.experimental?.readResponseTTS &&
-      "completion" in next.value &&
-      next.value.completion?.trim()
-    ) {
-      void TTS.read(next.value?.completion);
-    }
-
-    if (!next.done) {
-      throw new Error("Will never happen");
+    if (config.experimental?.readResponseTTS && promptLog.completion?.trim()) {
+      void TTS.read(promptLog.completion);
     }
 
     const skills = preloadedSkills(messages);
     return skills.length
-      ? { ...next.value, preloadedSkills: skills }
-      : next.value;
+      ? { ...promptLog, preloadedSkills: skills }
+      : promptLog;
   } catch (error) {
     // Moved error handling that was here to GUI, keeping try/catch for clean diff
     throw error;
