@@ -110,7 +110,12 @@ export async function* llmStreamChat(
     let next = await gen.next();
     while (!next.done) {
       if (abortController.signal.aborted) {
-        next = await gen.return(errorPromptLog);
+        // Drain instead of gen.return(errorPromptLog): BaseLLM turns the
+        // abort into a PromptLog carrying partial completion, usage and
+        // metrics, which is what history persistence stores.
+        while (!next.done) {
+          next = await gen.next();
+        }
         break;
       }
 

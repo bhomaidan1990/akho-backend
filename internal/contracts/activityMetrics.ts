@@ -55,7 +55,7 @@ export function buildResponseMetrics(
     metrics.decodeMs = decodeMs;
   }
   const basisMs = decodeMs ?? positive(metrics.durationMs);
-  if (metrics.outputTokens && basisMs) {
+  if (metrics.outputTokens !== undefined && basisMs) {
     metrics.throughputTokensPerSecond =
       metrics.outputTokens / (basisMs / 1000);
     metrics.throughputBasis = decodeMs ? "decode" : "total";
@@ -115,17 +115,68 @@ export function createWebActivityTracker(
   let bytesOutKnown = true;
   let sawFetch = false;
   let sawRateLimit = false;
-  const pending: Promise<void>[] = [];
+  let activeFetches = 0;
+  let countingBodies = 0;
+  let waiters: Array<() => void> = [];
 
-  const snapshot = (): WebActivityMetrics => ({
+  const notify = () => {
+    const pending = waiters;
+    waiters = [];
+    pending.forEach((resolve) => resolve());
+  };
+  const snapshot = (final = false): WebActivityMetrics => ({
     state,
-    ...(sawFetch && bytesInKnown ? { bytesIn } : {}),
+    ...(sawFetch &&
+    bytesInKnown &&
+    (!final || (activeFetches === 0 && countingBodies === 0))
+      ? { bytesIn }
+      : {}),
     ...(sawFetch && bytesOutKnown ? { bytesOut } : {}),
   });
   const emit = () => onUpdate?.(snapshot());
 
+  const countBody = async (response: any, signal?: AbortSignal) => {
+    countingBodies += 1;
+    try {
+      if (typeof response?.clone === "function") {
+        const reading = response.clone().arrayBuffer();
+        const buffer = signal
+          ? await Promise.race([
+              reading,
+              new Promise<never>((_, reject) => {
+                if (signal.aborted) {
+                  reject(signal.reason);
+                } else {
+                  signal.addEventListener(
+                    "abort",
+                    () => reject(signal.reason),
+                    { once: true },
+                  );
+                }
+              }),
+            ])
+          : await reading;
+        bytesIn += buffer.byteLength;
+      } else {
+        const declared = Number(response?.headers?.get?.("content-length"));
+        if (Number.isFinite(declared) && declared >= 0) {
+          bytesIn += declared;
+        } else {
+          bytesInKnown = false;
+        }
+      }
+    } catch {
+      bytesInKnown = false;
+    } finally {
+      countingBodies -= 1;
+      emit();
+      notify();
+    }
+  };
+
   const fetch = async (url: string | URL, init?: any) => {
     sawFetch = true;
+    activeFetches += 1;
     const requestBytes = payloadBytes(init?.body);
     if (requestBytes === undefined) {
       bytesOutKnown = false;
@@ -141,41 +192,28 @@ export function createWebActivityTracker(
         sawRateLimit = true;
       }
       bytesInKnown = false;
+      activeFetches -= 1;
       emit();
+      notify();
       throw error;
     }
     if (response?.status === 429) {
       sawRateLimit = true;
     }
-    const counting = (async () => {
-      try {
-        if (typeof response?.clone === "function") {
-          bytesIn += (await response.clone().arrayBuffer()).byteLength;
-        } else {
-          const declared = Number(
-            response?.headers?.get?.("content-length"),
-          );
-          if (Number.isFinite(declared) && declared >= 0) {
-            bytesIn += declared;
-          } else {
-            bytesInKnown = false;
-          }
-        }
-      } catch {
-        bytesInKnown = false;
-      }
-      emit();
-    })();
-    pending.push(counting);
+    void countBody(response, init?.signal);
+    activeFetches -= 1;
     emit();
+    notify();
     return response;
   };
 
   return {
     fetch,
-    snapshot,
+    snapshot: () => snapshot(),
     settled: async () => {
-      await Promise.all(pending);
+      while (activeFetches > 0 || countingBodies > 0) {
+        await new Promise<void>((resolve) => waiters.push(resolve));
+      }
     },
     finish: (error?: unknown) => {
       state =
@@ -184,8 +222,8 @@ export function createWebActivityTracker(
           : error
             ? "error"
             : "ok";
-      const metrics = snapshot();
-      emit();
+      const metrics = snapshot(true);
+      onUpdate?.(metrics);
       return metrics;
     },
   };

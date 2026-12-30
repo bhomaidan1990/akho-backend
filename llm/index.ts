@@ -1170,6 +1170,7 @@ export abstract class BaseLLM implements ILLM {
   private processChatChunk(
     chunk: ChatMessage,
     interaction: ILLMInteractionLog | undefined,
+    startedAt?: number,
   ): {
     completion: string[];
     thinking: string[];
@@ -1193,6 +1194,12 @@ export abstract class BaseLLM implements ILLM {
 
     if (chunk.role === "assistant" && chunk.usage) {
       usage = chunk.usage;
+      if (startedAt !== undefined) {
+        chunk.metrics = buildResponseMetrics(
+          usage,
+          performance.now() - startedAt,
+        );
+      }
     }
 
     return {
@@ -1443,7 +1450,7 @@ export abstract class BaseLLM implements ILLM {
           }
 
           for await (const chunk of iterable) {
-            const result = this.processChatChunk(chunk, interaction);
+            const result = this.processChatChunk(chunk, interaction, startedAt);
             completion.push(...result.completion);
             thinking.push(...result.thinking);
             if (result.usage !== null) {
@@ -1470,7 +1477,7 @@ export abstract class BaseLLM implements ILLM {
             completionOptions,
             window,
           )) {
-            const result = this.processChatChunk(chunk, interaction);
+            const result = this.processChatChunk(chunk, interaction, startedAt);
             completion.push(...result.completion);
             thinking.push(...result.thinking);
             if (result.usage !== null) {
@@ -1500,11 +1507,6 @@ export abstract class BaseLLM implements ILLM {
         interaction,
         usage,
       );
-      yield {
-        role: "assistant",
-        content: "",
-        metrics: buildResponseMetrics(usage, performance.now() - startedAt),
-      };
     } catch (e) {
       if (isAbortError(e)) {
         // User cancellation (incl. DOMException / nested-cause aborts
@@ -1526,6 +1528,7 @@ export abstract class BaseLLM implements ILLM {
           modelProvider: this.underlyingProviderName,
           prompt,
           completion: completion.join(""),
+          ...(usage && { usage }),
           metrics: buildResponseMetrics(usage, performance.now() - startedAt),
         };
       }

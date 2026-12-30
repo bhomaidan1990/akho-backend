@@ -49,7 +49,20 @@ describe("buildResponseMetrics", () => {
     expect(metrics).toEqual({ durationMs: 123 });
   });
 
-  test("omits throughput for zero output or invalid timings", () => {
+  test("reports zero throughput for zero output with a known basis", () => {
+    expect(
+      buildResponseMetrics(
+        { promptTokens: 10, completionTokens: 0, decodeMs: 500 },
+        1000,
+      ),
+    ).toEqual({
+      inputTokens: 10,
+      outputTokens: 0,
+      durationMs: 1000,
+      decodeMs: 500,
+      throughputTokensPerSecond: 0,
+      throughputBasis: "decode",
+    });
     expect(
       buildResponseMetrics(
         { promptTokens: 10, completionTokens: 0, decodeMs: -5 },
@@ -112,6 +125,92 @@ describe("createWebActivityTracker", () => {
       state: "error",
       bytesOut: 3,
     });
+  });
+
+  test("concurrent fetches settle only after every body is counted", async () => {
+    let releaseSecond!: () => void;
+    const gate = new Promise<void>((resolve) => (releaseSecond = resolve));
+    let calls = 0;
+    const tracker = createWebActivityTracker(async () => {
+      calls += 1;
+      if (calls === 2) await gate;
+      return new Response(calls === 1 ? "aa" : "bbb", { status: 200 });
+    });
+    const first = tracker.fetch("https://example.test/1");
+    const second = tracker.fetch("https://example.test/2");
+    await first;
+    let settled = false;
+    const settling = tracker.settled().then(() => (settled = true));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(settled).toBe(false);
+    releaseSecond();
+    await second;
+    await settling;
+    expect(tracker.finish()).toEqual({
+      state: "ok",
+      bytesIn: 5,
+      bytesOut: 0,
+    });
+  });
+
+  test("aborted body read settles and omits unknown bytesIn", async () => {
+    const controller = new AbortController();
+    const tracker = createWebActivityTracker(
+      async () =>
+        ({
+          status: 200,
+          clone: () => ({ arrayBuffer: () => new Promise(() => {}) }),
+          headers: { get: () => null },
+        }) as any,
+    );
+    await tracker.fetch("https://example.test/slow", {
+      signal: controller.signal,
+    });
+    controller.abort();
+    await Promise.race([
+      tracker.settled(),
+      new Promise((_, reject) =>
+        setTimeout(() => reject(new Error("settled hung")), 1000),
+      ),
+    ]);
+    const metrics = tracker.finish(
+      new DOMException("The operation was aborted", "AbortError"),
+    );
+    expect(metrics.state).toBe("error");
+    expect(metrics).not.toHaveProperty("bytesIn");
+  });
+
+  test("body-read failure omits bytesIn but keeps state and bytesOut", async () => {
+    const tracker = createWebActivityTracker(
+      async () =>
+        ({
+          status: 200,
+          clone: () => ({
+            arrayBuffer: async () => {
+              throw new Error("body disturbed");
+            },
+          }),
+          headers: { get: () => null },
+        }) as any,
+    );
+    await tracker.fetch("https://example.test/", { body: "abc" });
+    await tracker.settled();
+    expect(tracker.finish()).toEqual({ state: "ok", bytesOut: 3 });
+  });
+
+  test("finish before counting completes omits incomplete bytesIn", async () => {
+    const tracker = createWebActivityTracker(
+      async () =>
+        ({
+          status: 200,
+          clone: () => ({ arrayBuffer: () => new Promise(() => {}) }),
+          headers: { get: () => null },
+        }) as any,
+    );
+    await tracker.fetch("https://example.test/slow");
+    const metrics = tracker.finish();
+    expect(metrics.state).toBe("ok");
+    expect(metrics).not.toHaveProperty("bytesIn");
   });
 
   test("omits bytesOut when request payload is not measurable", async () => {
