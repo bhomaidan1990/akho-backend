@@ -47,8 +47,8 @@ export function evaluateTerminalCommandSecurity(
     return basePolicy;
   }
 
-  // Normalize command for analysis
-  const normalizedCommand = command.trim();
+  // Unicode spaces separate words in some shells, so analyze them as spaces.
+  const normalizedCommand = command.replace(/[\p{Zs}\uFEFF]/gu, " ").trim();
   if (normalizedCommand === "") {
     return basePolicy;
   }
@@ -200,8 +200,9 @@ function evaluateTokens(
 
     // Skip comments - they don't affect execution
     if (isComment(token)) {
-      const start = originalCommand.length - token.comment.length - 1;
-      if (!/(^|[^\\][\s;&|()<>])$/.test(originalCommand.slice(0, start))) {
+      // Locate the comment (not always last) and re-check only a glued "#".
+      const start = originalCommand.lastIndexOf(`#${token.comment}`);
+      if (start > 0 && /[^\s;&|()<>\\'"]/.test(originalCommand[start - 1])) {
         mostRestrictivePolicy = getMostRestrictive(
           mostRestrictivePolicy,
           evaluateTerminalCommandSecurity(

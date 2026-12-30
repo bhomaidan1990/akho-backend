@@ -82,6 +82,15 @@ describe("DurableAuditLog", () => {
     ).rejects.toThrow();
   });
 
+  it("accepts tool-mode-deny audit entries", async () => {
+    const log = new DurableAuditLog(file);
+    const appended = await log.append(
+      entry({ reason: "tool-mode-deny", outcome: "denied" }),
+    );
+    expect(appended.seq).toBe(1);
+    expect((await log.list(10)).entries[0].reason).toBe("tool-mode-deny");
+  });
+
   it("appends hash-chained entries that survive a new instance", async () => {
     const log = new DurableAuditLog(file);
     const a = await log.append(entry());

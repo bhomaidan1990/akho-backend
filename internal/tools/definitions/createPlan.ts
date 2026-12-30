@@ -7,7 +7,7 @@ export const createPlanTool: Tool = {
   wouldLikeTo: "create an implementation plan",
   isCurrently: "creating an implementation plan",
   hasAlready: "created an implementation plan",
-  readonly: true,
+  readonly: false,
   group: BUILT_IN_GROUP_NAME,
   defaultToolPolicy: "allowedWithoutPermission",
   function: {

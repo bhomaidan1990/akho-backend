@@ -62,6 +62,11 @@ describe("autonomy audit gate (deny paths)", () => {
     expect(
       resolveAutonomySettings({ mode: "autonomous", autonomousOptedIn: true }),
     ).toEqual({ mode: "autonomous", autonomousOptedIn: true });
+    // Selecting Autonomous is the opt-in; a stale per-session flag from
+    // an earlier session must not reintroduce approval prompts.
+    expect(
+      resolveAutonomySettings({ mode: "autonomous", autonomousOptedIn: false }),
+    ).toEqual({ mode: "autonomous", autonomousOptedIn: true });
   });
 });
 

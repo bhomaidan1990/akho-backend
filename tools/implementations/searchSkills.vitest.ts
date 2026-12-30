@@ -1,4 +1,3 @@
-import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 import type { FileType, IDE } from "../..";
@@ -34,19 +33,27 @@ const skills = [
 ];
 
 describe("rankSkills", () => {
-  it("searches and reads the shipped LFM3 skill for an image/file task", async () => {
+  it("searches and reads a skill for an image/file task", async () => {
     const files: Record<string, string> = {
-      "file:///ws/.continue/skills/lfm3/SKILL.md": readFileSync(
-        new URL("../../skills/lfm3/SKILL.md", import.meta.url),
-        "utf8",
-      ),
-      "file:///ws/.continue/skills/chrome-devtools/SKILL.md": readFileSync(
-        new URL(
-          "../../skills/chrome-devtools/SKILL.md",
-          import.meta.url,
-        ),
-        "utf8",
-      ),
+      "file:///ws/.continue/skills/lfm3/SKILL.md": `---
+name: lfm3
+description: Rename images and handle file tasks using vision, one file at a time.
+---
+
+# Image and file tasks
+
+Use read_image to inspect each image, then rename_file for the rename.
+Make one tool call at a time and verify each result before moving on.
+`,
+      "file:///ws/.continue/skills/chrome-devtools/SKILL.md": `---
+name: chrome-devtools
+description: Debug web apps with browser developer tools, console and network.
+---
+
+# Browser debugging
+
+Inspect pages, console messages and network requests.
+`,
     };
     const ide = {
       getWorkspaceDirs: async () => ["file:///ws"],

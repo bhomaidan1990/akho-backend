@@ -1,13 +1,22 @@
-// Permission modes: Manual, Smart, Autonomous session opt-in.
+// Permission modes: Manual, Smart, Autonomous.
 
 import type { ToolPolicy } from "../terminalSecurity";
 import { BuiltInToolNames } from "../builtIn";
 import { KNOWN_SECRET_FORMATS } from "../../util/errorReport";
+import {
+  isToolAvailableInMode,
+  modeAccess,
+  TOOL_MODES,
+  toolRisk,
+  toolSetting,
+  type ToolLike,
+  type ToolModeAccessOverrides,
+  type ToolRisk,
+} from "../toolSettings";
+
+export type { ToolRisk } from "../toolSettings";
 
 export type PermissionMode = "manual" | "smart" | "autonomous";
-
-export type ToolRisk =
-  "read" | "write" | "shell" | "network" | "sensitive" | "unknown";
 
 export interface McpPermissionScope {
   serverId: string;
@@ -147,11 +156,14 @@ export type PermissionReason =
   | "invalid-policy-deny"
   | "plan-mode-deny"
   | "chat-mode-deny"
+  | "tool-mode-deny"
   | "unknown-tool-deny"
   | "invalid-arguments-deny"
   | "dynamic-policy-ask"
   | "dynamic-policy-deny"
   | "audit-unavailable"
+  | "approval-required"
+  | "user-approved"
   | "web-search";
 
 export const PERMISSION_REASONS: readonly PermissionReason[] = [
@@ -171,11 +183,14 @@ export const PERMISSION_REASONS: readonly PermissionReason[] = [
   "invalid-policy-deny",
   "plan-mode-deny",
   "chat-mode-deny",
+  "tool-mode-deny",
   "unknown-tool-deny",
   "invalid-arguments-deny",
   "dynamic-policy-ask",
   "dynamic-policy-deny",
   "audit-unavailable",
+  "approval-required",
+  "user-approved",
   "web-search",
 ];
 
@@ -192,6 +207,7 @@ export interface PermissionInput {
   /** True only after explicit opt-in for the current session. */
   autonomousOptedIn: boolean;
   toolName: string;
+  ruleToolName?: string;
   args?: Record<string, unknown>;
   /** Per-tool policy after MCP trust/pinning checks have been applied. */
   basePolicy: ToolPolicy;
@@ -210,93 +226,14 @@ export interface PermissionInput {
   readonly?: boolean;
 }
 
-const READ_TOOLS = new Set<string>([
-  BuiltInToolNames.ReadFile,
-  BuiltInToolNames.ReadFileRange,
-  BuiltInToolNames.ReadCurrentlyOpenFile,
-  BuiltInToolNames.GrepSearch,
-  BuiltInToolNames.FileGlobSearch,
-  BuiltInToolNames.LSTool,
-  BuiltInToolNames.ViewDiff,
-  BuiltInToolNames.ViewRepoMap,
-  BuiltInToolNames.ViewSubdirectory,
-  BuiltInToolNames.CodebaseTool,
-  BuiltInToolNames.ReadSkill,
-  BuiltInToolNames.SearchMcpTools,
-  BuiltInToolNames.CreatePlan,
-  BuiltInToolNames.UpdatePlan,
-  BuiltInToolNames.BrowserListTabs,
-  BuiltInToolNames.BrowserReadPage,
-  BuiltInToolNames.BrowserReadCursor,
-  BuiltInToolNames.BrowserWait,
-  BuiltInToolNames.BrowserScroll,
-  BuiltInToolNames.BrowserReadConsole,
-]);
-
-const WRITE_TOOLS = new Set<string>([
-  BuiltInToolNames.EditExistingFile,
-  BuiltInToolNames.SingleFindAndReplace,
-  BuiltInToolNames.MultiEdit,
-  BuiltInToolNames.CreateNewFile,
-  BuiltInToolNames.RenameFile,
-  BuiltInToolNames.CreateRuleBlock,
-  BuiltInToolNames.RequestRule,
-  BuiltInToolNames.InstallSkill,
-  BuiltInToolNames.BrowserClick,
-  BuiltInToolNames.BrowserFill,
-  BuiltInToolNames.BrowserSelect,
-  BuiltInToolNames.BrowserSetChecked,
-  BuiltInToolNames.BrowserPressKey,
-  BuiltInToolNames.BrowserActionPlan,
-]);
-
-const NETWORK_TOOLS = new Set<string>([
-  BuiltInToolNames.SearchWeb,
-  BuiltInToolNames.FetchUrlContent,
-]);
-
-// Capturing the user's screen or loading a photo sends image contents to
-// the selected model (possibly a cloud provider). That is never a silent
-// "read": Smart mode must ask, matching these tools' allowedWithPermission
-// default, even though they are readonly.
-const SENSITIVE_TOOLS = new Set<string>([
-  BuiltInToolNames.ReadImage,
-  BuiltInToolNames.BrowserSubmitForm,
-  BuiltInToolNames.BrowserRunJavaScript,
-  // Mouse/keyboard takeover (issue #216) is at least as sensitive as a
-  // screenshot, and decidePermission carves it out of every auto-approval
-  // path below. The lease and per-action-class policy live in
-]);
-
 export function classifyToolRisk(
   toolName: string,
   opts: { isMcp?: boolean; readonly?: boolean } = {},
 ): ToolRisk {
-  // MCP annotations (readonly hints) are advisory, never a security boundary.
-  if (opts.isMcp) {
-    return "unknown";
-  }
-  if (
-    toolName === BuiltInToolNames.RunTerminalCommand ||
-    toolName === BuiltInToolNames.InteractiveTerminal
-  ) {
-    return "shell";
-  }
-  if (NETWORK_TOOLS.has(toolName)) {
-    return "network";
-  }
-  if (SENSITIVE_TOOLS.has(toolName)) {
-    return "sensitive";
-  }
-  if (WRITE_TOOLS.has(toolName)) {
-    return "write";
-  }
-  if (READ_TOOLS.has(toolName)) {
-    return "read";
-  }
-  // Unknown/custom tools: only a readonly declaration from a non-MCP source
-  // counts as read; anything else stays unknown and asks in Smart mode.
-  return opts.readonly === true ? "read" : "unknown";
+  const risk = toolRisk(toolName, opts);
+  return risk === "unknown" && opts.readonly === true && !opts.isMcp
+    ? "read"
+    : risk;
 }
 
 function shellCommand(args?: Record<string, unknown>): string {
@@ -480,7 +417,7 @@ export function decidePermission(input: PermissionInput): PermissionDecision {
   }
 
   const matching = rules.filter((rule) =>
-    ruleMatches(rule, input.toolName, input.args, {
+    ruleMatches(rule, input.ruleToolName ?? input.toolName, input.args, {
       argsFingerprint: input.argsFingerprint,
       mcpScope: input.mcpScope,
     }),
@@ -488,30 +425,20 @@ export function decidePermission(input: PermissionInput): PermissionDecision {
   if (matching.some((rule) => rule.decision === "deny")) {
     return decide("disabled", "remembered-deny");
   }
-  // Browser mutations and interactive terminal ask outside Autonomous. Session opt-in is the approval; remembered
-  const alwaysAsk = new Set<string>([
-    BuiltInToolNames.InteractiveTerminal,
-    BuiltInToolNames.InstallSkill,
-    BuiltInToolNames.BrowserClick,
-    BuiltInToolNames.BrowserFill,
-    BuiltInToolNames.BrowserSelect,
-    BuiltInToolNames.BrowserSetChecked,
-    BuiltInToolNames.BrowserPressKey,
-    BuiltInToolNames.BrowserActionPlan,
-    BuiltInToolNames.BrowserSubmitForm,
-    BuiltInToolNames.BrowserRunJavaScript,
-  ]);
-  const autonomousActive =
-    input.mode === "autonomous" && input.autonomousOptedIn;
+  const askOutsideAutonomous =
+    toolSetting(input.toolName)?.askOutsideAutonomous === true;
+  // Selecting Autonomous is the opt-in; authorization is the selected
+  // permission mode plus tool policy plus remembered rules only.
+  const autonomousActive = input.mode === "autonomous";
   if (
     autonomousActive &&
     (input.isMcp ||
-      alwaysAsk.has(input.toolName) ||
+      askOutsideAutonomous ||
       !matching.some((rule) => rule.decision === "allow"))
   ) {
     return decide("allowedWithoutPermission", "autonomous-auto");
   }
-  if (alwaysAsk.has(input.toolName)) {
+  if (askOutsideAutonomous) {
     return decide("allowedWithPermission", "dynamic-policy-ask");
   }
   if (matching.some((rule) => rule.decision === "allow")) {
@@ -541,22 +468,8 @@ export function decidePermission(input: PermissionInput): PermissionDecision {
   switch (input.mode) {
     case "manual":
       return decide("allowedWithPermission", "manual-ask");
-    case "autonomous": {
-      if (!input.autonomousOptedIn) {
-        // Fail closed: no opt-in for this session, behave like Smart.
-        if (explicitToolAsk) {
-          return decide("allowedWithPermission", "explicit-tool-ask");
-        }
-        if (risk === "read") {
-          return decide("allowedWithoutPermission", "smart-read-auto");
-        }
-        if (explicitToolAuto) {
-          return decide("allowedWithoutPermission", "explicit-tool-auto");
-        }
-        return decide("allowedWithPermission", "autonomous-not-opted-in");
-      }
+    case "autonomous":
       return decide("allowedWithoutPermission", "autonomous-auto");
-    }
     case "smart": {
       if (explicitToolAsk) {
         return decide("allowedWithPermission", "explicit-tool-ask");
@@ -573,6 +486,179 @@ export function decidePermission(input: PermissionInput): PermissionDecision {
       // Unknown/corrupt mode: fail closed to asking, never Smart.
       return decide("allowedWithPermission", "invalid-mode-ask");
   }
+}
+
+export interface ToolAuthorizationInput extends PermissionInput {
+  sessionMode?: string;
+  toolModeAccess?: ToolModeAccessOverrides;
+  uri?: string;
+  hasPlan?: boolean;
+  targetTool?: ToolLike;
+}
+
+export interface SessionToolAuthorization {
+  sessionMode?: string;
+  permissionMode: PermissionMode;
+  autonomousOptedIn: boolean;
+  toolModeAccess?: ToolModeAccessOverrides;
+  toolPolicies?: Record<string, ToolPolicy>;
+  delegateResearchPolicy?: ToolPolicy;
+  permissionRules?: PermissionRule[];
+  hasPlan?: boolean;
+  effectiveTools?: string[];
+}
+
+const sessionToolAuthorizations = new Map<string, SessionToolAuthorization>();
+
+export function bindSessionToolAuthorization(
+  sessionId: string | undefined,
+  authorization: SessionToolAuthorization,
+): void {
+  if (sessionId) {
+    sessionToolAuthorizations.set(sessionId, authorization);
+  }
+}
+
+export function getSessionToolAuthorization(
+  sessionId: string | undefined,
+): SessionToolAuthorization | undefined {
+  return sessionId ? sessionToolAuthorizations.get(sessionId) : undefined;
+}
+
+export interface ToolApproval {
+  sessionId: string;
+  toolCallId: string;
+  toolName: string;
+  argsFingerprint: string;
+}
+
+export const TOOL_APPROVAL_TTL_MS = 5 * 60 * 1000;
+
+const toolApprovals = new Map<string, ToolApproval & { expiresAt: number }>();
+
+function approvalKey(sessionId: string, toolCallId: string): string {
+  return JSON.stringify([sessionId, toolCallId]);
+}
+
+function validApproval(
+  approval: ToolApproval | undefined,
+): approval is ToolApproval {
+  return Boolean(
+    approval &&
+    approval.sessionId?.trim() &&
+    approval.toolCallId?.trim() &&
+    approval.toolName?.trim() &&
+    approval.argsFingerprint?.trim(),
+  );
+}
+
+export function registerToolApproval(
+  approval: ToolApproval,
+  now: number = Date.now(),
+): boolean {
+  if (!validApproval(approval)) {
+    return false;
+  }
+  for (const [key, stored] of toolApprovals) {
+    if (stored.expiresAt < now) {
+      toolApprovals.delete(key);
+    }
+  }
+  toolApprovals.set(approvalKey(approval.sessionId, approval.toolCallId), {
+    ...approval,
+    expiresAt: now + TOOL_APPROVAL_TTL_MS,
+  });
+  return true;
+}
+
+export function consumeToolApproval(
+  approval: ToolApproval | undefined,
+  now: number = Date.now(),
+): boolean {
+  if (!validApproval(approval)) {
+    return false;
+  }
+  const key = approvalKey(approval.sessionId, approval.toolCallId);
+  const stored = toolApprovals.get(key);
+  toolApprovals.delete(key);
+  return Boolean(
+    stored &&
+    stored.expiresAt >= now &&
+    stored.toolName === approval.toolName &&
+    stored.argsFingerprint === approval.argsFingerprint,
+  );
+}
+
+export function authorizeToolExecution(
+  decision: PermissionDecision,
+  approval?: ToolApproval,
+  now: number = Date.now(),
+): { allowed: boolean; reason: PermissionReason } {
+  const approved = consumeToolApproval(approval, now);
+  if (decision.policy === "disabled") {
+    return { allowed: false, reason: decision.reason };
+  }
+  if (decision.policy === "allowedWithoutPermission") {
+    return { allowed: true, reason: decision.reason };
+  }
+  return approved
+    ? { allowed: true, reason: "user-approved" }
+    : { allowed: false, reason: "approval-required" };
+}
+
+export function forgetSessionToolAuthorization(sessionId?: string): void {
+  if (sessionId) {
+    sessionToolAuthorizations.delete(sessionId);
+    for (const key of toolApprovals.keys()) {
+      if (key.startsWith(JSON.stringify([sessionId]).slice(0, -1) + ",")) {
+        toolApprovals.delete(key);
+      }
+    }
+  } else {
+    sessionToolAuthorizations.clear();
+    toolApprovals.clear();
+  }
+}
+
+export function decideToolAuthorization(
+  input: ToolAuthorizationInput,
+): PermissionDecision {
+  const tool = {
+    function: { name: input.toolName },
+    readonly: input.readonly,
+    uri: input.uri,
+  };
+  const trustedMode =
+    input.sessionMode &&
+    (TOOL_MODES as readonly string[]).includes(input.sessionMode)
+      ? input.sessionMode
+      : undefined;
+  const unknownTransport =
+    toolSetting(input.toolName)?.transport === true &&
+    !input.targetTool &&
+    !modeAccess(trustedMode ?? "chat", input.toolModeAccess).includes("write");
+  const modeDenied = trustedMode
+    ? !isToolAvailableInMode(tool, trustedMode, input.toolModeAccess, {
+        hasPlan: input.hasPlan ?? true,
+        targetTool: input.targetTool,
+      })
+    : Boolean(input.sessionMode) ||
+      !isToolAvailableInMode(tool, "chat", undefined, {
+        hasPlan: false,
+        targetTool: input.targetTool,
+      });
+  if (unknownTransport || modeDenied) {
+    return {
+      policy: "disabled",
+      risk: classifyToolRisk(input.toolName, {
+        isMcp: input.isMcp,
+        readonly: input.readonly,
+      }),
+      reason: "tool-mode-deny",
+      autoApproved: false,
+    };
+  }
+  return decidePermission(input);
 }
 
 export function makeAuditEntry(

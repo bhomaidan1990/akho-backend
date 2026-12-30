@@ -97,6 +97,7 @@ describe("delegate_research decomposition plan path", () => {
     parallel?: boolean,
     phaseC = false,
     idSuffix = "",
+    toolsSeen: string[][] = [],
   ) {
     const llm = {
       title: "Fake",
@@ -107,7 +108,14 @@ describe("delegate_research decomposition plan path", () => {
       capabilities: { tools: true, uploadImage: false },
       getConfigurationStatus: () => LLMConfigurationStatuses.VALID,
       countTokens: (text: string) => Math.ceil(text.length / 4),
-      async *streamChat() {
+      async *streamChat(
+        _messages: unknown,
+        _signal: unknown,
+        options?: { tools?: { function: { name: string } }[] },
+      ) {
+        toolsSeen.push(
+          (options?.tools ?? []).map((tool) => tool.function.name),
+        );
         yield {
           role: "assistant",
           content: "",
@@ -227,6 +235,48 @@ describe("delegate_research decomposition plan path", () => {
     expect(b.waitingReason).toContain("dependency a ended as blocked");
     expect(JSON.stringify(partials)).toContain("Waiting for dependency a");
   });
+  it("seed-sized plan budgets still offer read tools before submit", async () => {
+    const { delegateResearchImpl } = await import("./delegateResearch");
+    const toolsSeen: string[][] = [];
+    const seedPlan = {
+      schemaVersion: 1,
+      objective: "Audit worker state display and budget bounds",
+      subtasks: ["a", "b"].map((id) => ({
+        id,
+        objective: "Audit area " + id + " with exact file and line evidence",
+        context: "Plan context and constraints. ".repeat(220),
+        files: ["frontend-pr8/"],
+        acceptanceCriteria: [
+          "Verified facts with exact file paths and line numbers",
+          "Inference separated from verified facts",
+          "Severity rated risks with a concrete trigger each",
+        ],
+        dependencies: [],
+        requiredReadCapabilities: [
+          "ls",
+          "grep_search",
+          "file_glob_search",
+          "read_file",
+          "read_file_range",
+        ],
+        risk: "normal",
+        budget: { contextTokens: 1888, toolCalls: 8, timeSeconds: 180 },
+      })),
+    };
+    const items = await delegateResearchImpl(
+      { plan: seedPlan },
+      extras(true, [], "Deny", false, false, "-seed-budget", toolsSeen),
+    );
+    const parsed = JSON.parse(items[0].content);
+    expect(parsed.workers.map((worker: any) => worker.workerId)).toEqual([
+      "a",
+      "b",
+    ]);
+    expect(toolsSeen.length).toBeGreaterThan(0);
+    expect(toolsSeen[0]).toContain("read_file");
+    expect(toolsSeen[0]).toContain("grep_search");
+  });
+
   it("parallel read-only is safe-default off with per-worker scheduling state visible", async () => {
     const { delegateResearchImpl } = await import("./delegateResearch");
     const items = await delegateResearchImpl({ plan }, extras(true));

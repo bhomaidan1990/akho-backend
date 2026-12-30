@@ -45,6 +45,7 @@ import {
   PhaseASubtaskModelAssignment,
 } from "../../subagents/sequentialExecutor";
 import { WorkerJournal } from "../../subagents/journal";
+import { allocateWorkerBudgets } from "../../subagents/autoDelegation";
 import {
   ReservationManager,
   requirementFromSnapshot,
@@ -286,7 +287,29 @@ async function delegatePlanImpl(
     extras.config.experimental ?? {},
   );
   const enabled = availability.researchPlanDecomposition.active;
-  const validation = enabled ? validateDecompositionPlan(planInput) : undefined;
+  const initialValidation = enabled
+    ? validateDecompositionPlan(planInput)
+    : undefined;
+  // A caller budget can be only a seed estimate (prompt size plus a
+  // small margin). Without allocation the worker starts past the
+  // submit-only context threshold, is offered no read tools, and can
+  // only submit unverified evidence that deterministic checking then
+  // rejects, including on repair. Allocate the same scope-scaled
+  // budgets as automatic delegation, within aggregate limits and the
+  // live model context when known, preserving stable task ids.
+  const allocatedPlan =
+    initialValidation?.ok === true
+      ? allocateWorkerBudgets(initialValidation.plan, {
+          preserveTaskIdentity: true,
+          contextLimit:
+            extras.llm.effectiveContextLength ??
+            extras.llm.knownContextLength ??
+            extras.llm.contextLength,
+        })
+      : undefined;
+  const validation = allocatedPlan
+    ? validateDecompositionPlan(allocatedPlan)
+    : initialValidation;
   if (!enabled || !validation?.ok) {
     const notice = !enabled
       ? `${availability.researchPlanDecomposition.explanation} No workers started.`
@@ -695,7 +718,7 @@ async function delegatePlanImpl(
 
   const result = await executeSequentialPlan({
     enabled: true,
-    planInput,
+    planInput: validation.plan,
     runSubtask: runner,
     admission: {
       pools: [],
@@ -1323,10 +1346,15 @@ function coerceTaskList(candidate: unknown): WorkerTask[] {
     )
     .map((task) => {
       const workerId = (task as Record<string, unknown>).workerId;
+      const paths = (task as Record<string, unknown>).paths;
       return {
         title: task.title.slice(0, 80),
         prompt: task.prompt,
         ...(typeof workerId === "string" ? { workerId } : {}),
+        ...(Array.isArray(paths) &&
+        paths.every((value) => typeof value === "string")
+          ? { paths: paths as string[] }
+          : {}),
       };
     });
 }

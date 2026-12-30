@@ -26,7 +26,7 @@ export type ReadOnlyWorkerPromptResult =
     };
 
 const READ_ONLY_POLICY =
-  "Allowed read tools only: {capabilities}. Terminal, MCP, browser, web, screenshots, external reads, writes, and nested delegation are unavailable. If a needed tool or evidence is unavailable, submit a blocked result naming the blocker instead of guessing.";
+  "Allowed read tools only: {capabilities}. Terminal, MCP, browser, web, screenshots, external reads, writes, and nested delegation are unavailable. If a needed tool or evidence is unavailable, submit a blocked result naming the blocker instead of guessing. Blockers only for work that cannot be completed; other gaps belong in summary or findings.";
 
 function truncateOptionalSection(
   label: string,

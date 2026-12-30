@@ -1,4 +1,6 @@
 import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 
 import {
@@ -133,28 +135,32 @@ describe("assembleContextWithMemory", () => {
 });
 
 describe("skill preload", () => {
-  const shipped = (name: string) =>
-    readFileSync(
-      new URL(`../skills/${name}/SKILL.md`, import.meta.url),
-      "utf8",
-    );
+  const fixture = (name: string, description: string, body: string) =>
+    `---\nname: ${name}\ndescription: ${description}\nmetadata:\n  preload: "true"\n---\n\n${body}`;
   const files: Record<string, string> = {
-    "file:///ws/.continue/skills/lfm3/SKILL.md": shipped("lfm3"),
-    "file:///ws/.continue/skills/multi-step-plan/SKILL.md": `---
-name: multi-step-plan
-description: Break a task into ordered, verifiable steps and track completion.
-license: MIT
----
-
-# Multi-step planning
-
-Break the requested outcome into a small sequence of concrete steps.
-Identify dependencies, execute each step using available tools, and verify
-the result before moving on. Update the plan when evidence changes it.
-`,
-    "file:///ws/.continue/skills/random-pick/SKILL.md": shipped("random-pick"),
-    "file:///ws/.continue/skills/hit-miss-pick/SKILL.md":
-      shipped("hit-miss-pick"),
+    // Large body: small-context deferral depends on exceeding the budget.
+    "file:///ws/.continue/skills/lfm3/SKILL.md": fixture(
+      "lfm3",
+      "Guidance for vision and image file tasks with small local models.",
+      "# Image tasks\n\n" +
+        "Inspect one image at a time and verify the result.\n".repeat(140),
+    ),
+    "file:///ws/.continue/skills/multi-step-plan/SKILL.md": fixture(
+      "multi-step-plan",
+      "Break a task into ordered, verifiable steps and track completion.",
+      "# Multi-step planning\n\nBreak the outcome into concrete steps, " +
+        "execute each with tools, and verify before moving on.",
+    ),
+    "file:///ws/.continue/skills/random-pick/SKILL.md": fixture(
+      "random-pick",
+      "Pick one item at random from a set a tool reported.",
+      "# Random pick\n\nUse a real random number, never a guess.",
+    ),
+    "file:///ws/.continue/skills/hit-miss-pick/SKILL.md": fixture(
+      "hit-miss-pick",
+      "Pick items at random until one passes a check.",
+      "# Hit and miss\n\nCheck each candidate once, skip misses.",
+    ),
   };
   const ide = {
     getWorkspaceDirs: async () => ["file:///ws"],
@@ -277,10 +283,17 @@ the result before moving on. Update the plan when evidence changes it.
   });
 
   test("every shipped skill declares preload in its own frontmatter", () => {
-    const names = readdirSync(new URL("../skills", import.meta.url));
+    // Shipped skills come from pinned akho-plugins, fixture in a checkout.
+    const shippedDir = process.env.AKHO_PLUGINS_DIR
+      ? join(process.env.AKHO_PLUGINS_DIR, "skills")
+      : fileURLToPath(new URL("../plugins-fixture/skills", import.meta.url));
+    const names = readdirSync(shippedDir, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => entry.name);
     expect(names.length).toBeGreaterThan(0);
     for (const name of names) {
-      expect(shipped(name)).toContain('preload: "true"');
+      const content = readFileSync(join(shippedDir, name, "SKILL.md"), "utf8");
+      expect(content).toContain('preload: "true"');
     }
     // Renamed skill with metadata is eligible; familiar name without is not.
     expect(skillDeclaresPreload({ metadata: { preload: "true" } })).toBe(true);
