@@ -88,7 +88,7 @@ describe("createWebActivityTracker", () => {
     expect(tracker.finish()).toEqual({
       state: "ok",
       bytesIn: new TextEncoder().encode("héllo").byteLength,
-      bytesOut: new TextEncoder().encode("query=héllo").byteLength,
+      bytesOut: 7 + new TextEncoder().encode("query=héllo").byteLength,
     });
     expect(updates[0]).toMatchObject({ state: "active" });
   });
@@ -102,7 +102,7 @@ describe("createWebActivityTracker", () => {
     expect(tracker.finish(new Error("rate limit hit (429)"))).toEqual({
       state: "rate-limited",
       bytesIn: 9,
-      bytesOut: 0,
+      bytesOut: 7,
     });
   });
 
@@ -151,7 +151,7 @@ describe("createWebActivityTracker", () => {
       "limited",
     );
     await tracker.settled();
-    expect(tracker.finish()).toEqual({ state: "rate-limited", bytesOut: 0 });
+    expect(tracker.finish()).toEqual({ state: "rate-limited", bytesOut: 1 });
   });
 
   test("reports fetch failure as error and omits unknown bytesIn", async () => {
@@ -164,7 +164,7 @@ describe("createWebActivityTracker", () => {
     await tracker.settled();
     expect(tracker.finish(new Error("connection refused"))).toEqual({
       state: "error",
-      bytesOut: 3,
+      bytesOut: 4,
     });
   });
 
@@ -190,7 +190,7 @@ describe("createWebActivityTracker", () => {
     expect(tracker.finish()).toEqual({
       state: "ok",
       bytesIn: 5,
-      bytesOut: 0,
+      bytesOut: 4,
     });
   });
 
@@ -275,7 +275,7 @@ describe("createWebActivityTracker", () => {
     );
     await tracker.fetch("https://example.test/", { body: "abc" });
     await tracker.settled();
-    expect(tracker.finish()).toEqual({ state: "ok", bytesOut: 3 });
+    expect(tracker.finish()).toEqual({ state: "ok", bytesOut: 4 });
   });
 
   test("finish before counting completes omits incomplete bytesIn", async () => {
@@ -291,6 +291,22 @@ describe("createWebActivityTracker", () => {
     const metrics = tracker.finish();
     expect(metrics.state).toBe("ok");
     expect(metrics).not.toHaveProperty("bytesIn");
+  });
+
+  test("counts GET query and external subprocess bytes", async () => {
+    const tracker = createWebActivityTracker(
+      async () => new Response("result", { status: 200 }),
+    );
+    await tracker.fetch("https://example.test/search?q=akho");
+    tracker.record({ bytesOut: 4 });
+    expect(tracker.snapshot()).not.toHaveProperty("bytesIn");
+    tracker.record({ bytesIn: 12 });
+    await tracker.settled();
+    expect(tracker.finish()).toEqual({
+      state: "ok",
+      bytesIn: 18,
+      bytesOut: 18,
+    });
   });
 
   test("omits bytesOut when request payload is not measurable", async () => {

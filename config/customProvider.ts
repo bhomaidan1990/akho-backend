@@ -650,3 +650,21 @@ export function removeCustomProviderModel(
     ...(removedSecretNames.length ? { removedSecretNames } : {}),
   };
 }
+
+/** SSH model names are live discovery only: purge stored entries. */
+export function purgeSshProviderModels(originName?: string): number {
+  const loaded = loadPrimaryConfig();
+  const stale = loaded.models
+    .map((model, index) => ({ model, index }))
+    .filter(
+      ({ model }) =>
+        model?.origin === "ssh" &&
+        (!originName || String(model.originName ?? "") === originName),
+    );
+  for (const { index } of stale.reverse()) {
+    if (loaded.kind === "yaml") loaded.doc!.deleteIn(["models", index]);
+    else loaded.json.models.splice(index, 1);
+  }
+  if (stale.length) writeLoadedConfig(loaded);
+  return stale.length;
+}

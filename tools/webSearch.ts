@@ -96,6 +96,7 @@ export interface WebSearchOptions {
   connectedEngines?: ExperimentalConfig["webSearchConnectedEngines"];
   /** Called when fallback switches engines, for a gentle notification. */
   onFallback?: (message: string) => void;
+  onBytes?: (bytes: { bytesIn?: number; bytesOut?: number }) => void;
   /** "exa" (default) or "ddgs" (opt-in). Invalid values throw. */
   searchProvider?: string;
   /** DDGS engines: array or comma-separated string. */
@@ -535,6 +536,10 @@ async function fetchDdgsResults(
         "-nc",
         ...(config.region ? ["-r", config.region] : []),
       ];
+      options.onBytes?.({
+        bytesOut: new TextEncoder().encode(query).byteLength,
+      });
+      let countedBytesIn = false;
       try {
         const { stdout, stderr } = await runner(config.command, args, {
           cwd: dir,
@@ -569,6 +574,10 @@ async function fetchDdgsResults(
           }
           json = await readFile(output, "utf8");
         }
+        options.onBytes?.({
+          bytesIn: new TextEncoder().encode(json).byteLength,
+        });
+        countedBytesIn = true;
         const text = json.trim();
         if (
           /^\[\s*\]$/.test(text) ||
@@ -589,6 +598,7 @@ async function fetchDdgsResults(
         }
         return { items, error: undefined };
       } catch (e: any) {
+        if (!countedBytesIn) options.onBytes?.({ bytesIn: 0 });
         // ddgs errors embed the engine URL incl. the query; strip it.
         const detail = String(e?.message ?? e)
           .replace(/https?:\/\/\S+/g, "[engine-url]")

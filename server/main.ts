@@ -34,6 +34,7 @@ import { EngineManager, type EngineMessage } from "../host/main/engineManager";
 import { installBundledSkills } from "../host/main/bundledSkills";
 import { handleGitRequest, type GitRequest } from "../host/main/gitService";
 import { ShellRunManager, ShellServiceError } from "../host/main/shellService";
+import { purgeSshProviderModels } from "../config/customProvider";
 import { createWorkspaceFsPolicy } from "../host/security/workspaceFsPolicy";
 import {
   deleteAuthorized,
@@ -48,6 +49,7 @@ export interface WorkspaceEntry {
   id: string;
   path: string;
   hostPath?: string;
+  displayPath: string;
   name: string;
 }
 
@@ -62,6 +64,7 @@ export interface ServerOptions {
   workspaceRoot: string;
   hostRoot: string;
   hostPathPrefix: string;
+  hostWorkspacePath?: string;
   ollamaUrl: string;
   sshConfigPath: string;
   workspaces: string[];
@@ -165,6 +168,7 @@ export function loadOptions(
     workspaceRoot,
     hostRoot,
     hostPathPrefix,
+    hostWorkspacePath: env.AKHO_HOST_WORKSPACE || undefined,
     ollamaUrl,
     sshConfigPath,
     workspaces,
@@ -191,6 +195,7 @@ export class WorkspaceRegistry {
     dataDir: string,
     initial: string[],
     private hostPrefix: string = root,
+    private hostWorkspacePath?: string,
   ) {
     this.file = join(dataDir, "workspaces.json");
     if (existsSync(this.file)) {
@@ -333,14 +338,18 @@ export class WorkspaceRegistry {
       );
     }
     const hostPath = this.containerToHost(canonical);
+    const displayPath =
+      hostPath ??
+      (canonical === "/workspace" && this.hostWorkspacePath
+        ? this.hostWorkspacePath
+        : canonical);
     const entry: WorkspaceEntry = {
       id: workspaceIdForPath(canonical),
       path: canonical,
       ...(hostPath ? { hostPath } : {}),
+      displayPath,
       name:
-        (hostPath ?? canonical).split(sep).filter(Boolean).pop() ??
-        hostPath ??
-        canonical,
+        displayPath.split(sep).filter(Boolean).pop() ?? displayPath,
     };
     this.entries.set(entry.id, entry);
     if (persist) this.persist();
@@ -625,11 +634,21 @@ export function capabilities() {
 }
 
 export function createBackendServer(options: ServerOptions) {
+  process.env.CONTINUE_GLOBAL_DIR = join(options.dataDir, "global");
+  process.env.CONTINUE_APP_CONFIG_PATH = join(
+    options.dataDir,
+    "global",
+    "app-config.yaml",
+  );
+  try {
+    purgeSshProviderModels();
+  } catch {}
   const registry = new WorkspaceRegistry(
     options.hostRoot,
     options.dataDir,
     options.workspaces,
     options.hostPathPrefix,
+    options.hostWorkspacePath,
   );
   const secrets = new SecretStoreFile(options.dataDir, options.token);
   const sshTunnels = new Map<
@@ -891,6 +910,12 @@ export function createBackendServer(options: ServerOptions) {
         if (body?.disconnect) {
           sshTunnels.get(key)?.child.kill();
           sshTunnels.delete(key);
+          try {
+            purgeSshProviderModels(machine.host);
+          } catch {}
+          for (const manager of managers.values()) {
+            void manager.restart().catch(() => undefined);
+          }
           return sendJson(res, 200, {
             ok: true,
             ...machine,
@@ -998,7 +1023,16 @@ export function createBackendServer(options: ServerOptions) {
           });
         }
         sshTunnels.set(key, { child, localPort, models, machine });
-        child.on("exit", () => sshTunnels.delete(key));
+        child.on("exit", () => {
+          if (sshTunnels.get(key)?.child !== child) return;
+          sshTunnels.delete(key);
+          try {
+            purgeSshProviderModels(machine.host);
+          } catch {}
+          for (const manager of managers.values()) {
+            void manager.restart().catch(() => undefined);
+          }
+        });
         return sendJson(res, 200, {
           ok: true,
           ...machine,
@@ -1083,13 +1117,40 @@ export function createBackendServer(options: ServerOptions) {
           const body = JSON.parse((await readBody(req)) || "{}");
           const cols = Math.min(400, Math.max(20, Number(body.cols) || 80));
           const rows = Math.min(200, Math.max(5, Number(body.rows) || 24));
-          const proc = pty.spawn(process.env.SHELL || "bash", ["-i"], {
-            name: "xterm-256color",
-            cols,
-            rows,
-            cwd: entry.path,
-            env: { ...process.env, TERM: "xterm-256color" },
-          });
+          const rcPath = join(options.dataDir, "terminal-rc.sh");
+          writeFileSync(
+            rcPath,
+            [
+              "akho_host_pwd() {",
+              "  case \"$PWD\" in",
+              "    /workspace) echo \"$AKHO_DISPLAY_PATH\" ;;",
+              "    /workspace/*) echo \"$AKHO_DISPLAY_PATH${PWD#/workspace}\" ;;",
+              "    /host) echo \"${AKHO_HOST_PREFIX:-/}\" ;;",
+              "    /host/*) if [ \"$AKHO_HOST_PREFIX\" = \"/\" ]; then echo \"${PWD#/host}\"; else echo \"$AKHO_HOST_PREFIX${PWD#/host}\"; fi ;;",
+              "    *) echo \"$PWD\" ;;",
+              "  esac",
+              "}",
+              "pwd() { akho_host_pwd; }",
+              "PS1='\\[\\e[32m\\]akho\\[\\e[0m\\]:\\[\\e[34m\\]$(akho_host_pwd)\\[\\e[0m\\]$ '",
+              "",
+            ].join("\n"),
+          );
+          const proc = pty.spawn(
+            process.env.SHELL || "bash",
+            ["--rcfile", rcPath, "-i"],
+            {
+              name: "xterm-256color",
+              cols,
+              rows,
+              cwd: entry.path,
+              env: {
+                ...process.env,
+                TERM: "xterm-256color",
+                AKHO_DISPLAY_PATH: entry.displayPath,
+                AKHO_HOST_PREFIX: options.hostPathPrefix,
+              },
+            },
+          );
           const id = randomBytes(8).toString("hex");
           const session = { workspaceId: entry.id, proc, output: "", exited: undefined as number | undefined };
           terminals.set(id, session);

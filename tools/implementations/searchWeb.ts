@@ -12,9 +12,12 @@ export const searchWebImpl: ToolImpl = async (args, extras) => {
     query,
     5,
     extras.fetch,
-    webSearchOptions(extras.config, (message) => {
-      void extras.ide.showToast("warning", message);
-    }),
+    {
+      ...webSearchOptions(extras.config, (message) => {
+        void extras.ide.showToast("warning", message);
+      }),
+      onBytes: extras.recordWebBytes,
+    },
   );
 
   // Track truncated results

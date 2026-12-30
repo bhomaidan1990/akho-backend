@@ -1713,7 +1713,7 @@ export async function callTool(
         )
       : undefined;
   if (webTracker) {
-    extras = { ...extras, fetch: webTracker.fetch };
+    extras = { ...extras, fetch: webTracker.fetch, recordWebBytes: webTracker.record };
     extras.onWebActivity?.({
       toolCallId: toolCall.id,
       webActivity: webTracker.snapshot(),
