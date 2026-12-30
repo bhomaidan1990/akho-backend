@@ -956,7 +956,7 @@ async function delegateReplanImpl(
     state.blocked = {
       evidenceCheckIds: originatingCheckIds,
       nextAction:
-        "Enable the required research-plan capabilities in Settings > Experimental, or continue as a single agent.",
+        "Enable the required research-plan capabilities in Settings > Subagents, or continue as a single agent.",
     };
     return blockedItem(state.decisionReason);
   }
