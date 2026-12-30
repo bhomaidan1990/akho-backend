@@ -22,6 +22,7 @@ import {
   maybeAutoDelegate,
 } from "../subagents/autoDelegation";
 import { callTool } from "../tools/callTool";
+import { bindSessionToolAuthorization } from "../internal/tools/permissions/permissionModes";
 import type { ContextItem } from "../internal/index";
 import { fetchwithRequestOptions } from "./openai-adapters/fetch";
 
@@ -237,6 +238,19 @@ export async function* llmStreamChat(
   }
 
   const { completionOptions, messageOptions } = msg.data;
+  if (msg.data.toolAuthorization) {
+    bindSessionToolAuthorization(msg.data.sessionId, {
+      sessionMode: msg.data.mode,
+      permissionMode: msg.data.toolAuthorization.permissionMode,
+      autonomousOptedIn: msg.data.toolAuthorization.autonomousOptedIn,
+      toolModeAccess: msg.data.toolAuthorization.toolModeAccess,
+      toolPolicies: msg.data.toolAuthorization.toolPolicies,
+      delegateResearchPolicy: msg.data.toolAuthorization.delegateResearchPolicy,
+      permissionRules: msg.data.toolAuthorization.permissionRules,
+      hasPlan: msg.data.toolAuthorization.hasPlan,
+      effectiveTools: msg.data.toolAuthorization.effectiveTools,
+    });
+  }
 
   const routedSelection = await selectRoutedChatConfigWithApproval(
     config,

@@ -490,22 +490,67 @@ export interface ToolAuthorizationInput extends PermissionInput {
   targetTool?: ToolLike;
 }
 
+export interface SessionToolAuthorization {
+  sessionMode?: string;
+  permissionMode: PermissionMode;
+  autonomousOptedIn: boolean;
+  toolModeAccess?: ToolModeAccessOverrides;
+  toolPolicies?: Record<string, ToolPolicy>;
+  delegateResearchPolicy?: ToolPolicy;
+  permissionRules?: PermissionRule[];
+  hasPlan?: boolean;
+  effectiveTools?: string[];
+}
+
+const sessionToolAuthorizations = new Map<string, SessionToolAuthorization>();
+
+export function bindSessionToolAuthorization(
+  sessionId: string | undefined,
+  authorization: SessionToolAuthorization,
+): void {
+  if (sessionId) {
+    sessionToolAuthorizations.set(sessionId, authorization);
+  }
+}
+
+export function getSessionToolAuthorization(
+  sessionId: string | undefined,
+): SessionToolAuthorization | undefined {
+  return sessionId ? sessionToolAuthorizations.get(sessionId) : undefined;
+}
+
+export function forgetSessionToolAuthorization(sessionId?: string): void {
+  if (sessionId) {
+    sessionToolAuthorizations.delete(sessionId);
+  } else {
+    sessionToolAuthorizations.clear();
+  }
+}
+
 export function decideToolAuthorization(
   input: ToolAuthorizationInput,
 ): PermissionDecision {
-  if (
+  const tool = {
+    function: { name: input.toolName },
+    readonly: input.readonly,
+    uri: input.uri,
+  };
+  const trustedMode =
     input.sessionMode &&
-    (!(TOOL_MODES as readonly string[]).includes(input.sessionMode) ||
-      !isToolAvailableInMode(
-        {
-          function: { name: input.toolName },
-          readonly: input.readonly,
-          uri: input.uri,
-        },
-        input.sessionMode,
-        input.toolModeAccess,
-        { hasPlan: input.hasPlan ?? true, targetTool: input.targetTool },
-      ))
+    (TOOL_MODES as readonly string[]).includes(input.sessionMode)
+      ? input.sessionMode
+      : undefined;
+  if (
+    trustedMode
+      ? !isToolAvailableInMode(tool, trustedMode, input.toolModeAccess, {
+          hasPlan: input.hasPlan ?? true,
+          targetTool: input.targetTool,
+        })
+      : input.sessionMode ||
+        !isToolAvailableInMode(tool, "chat", undefined, {
+          hasPlan: false,
+          targetTool: input.targetTool,
+        })
   ) {
     return {
       policy: "disabled",

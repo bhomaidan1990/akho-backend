@@ -3,6 +3,9 @@ import {
   classifyToolRisk,
   decidePermission,
   decideToolAuthorization,
+  bindSessionToolAuthorization,
+  forgetSessionToolAuthorization,
+  getSessionToolAuthorization,
   PERMISSION_REASONS,
   makeAuditEntry,
   matchesArgPattern,
@@ -629,5 +632,92 @@ describe("install_skill", () => {
         rules: [rule({ toolName: "install_skill", decision: "deny" })],
       }).policy,
     ).toBe("disabled");
+  });
+});
+
+describe("Plan to Act trusted session authorization", () => {
+  const auth = (over: Record<string, unknown>) => ({
+    ...base({
+      toolName: "run_terminal_command",
+      args: { command: "ls" },
+      basePolicy: "allowedWithPermission",
+      defaultToolPolicy: "allowedWithPermission",
+    }),
+    mode: "autonomous" as const,
+    autonomousOptedIn: true,
+    ...over,
+  });
+  it("fails closed for mutating tools without a trusted session mode", () => {
+    expect(decideToolAuthorization(auth({})).policy).toBe("disabled");
+    expect(
+      decideToolAuthorization(
+        auth({ toolName: "edit_existing_file", sessionMode: undefined }),
+      ).reason,
+    ).toBe("tool-mode-deny");
+    expect(
+      decideToolAuthorization(auth({ toolName: "read_file" })).policy,
+    ).toBe("allowedWithoutPermission");
+  });
+  it("Plan denies write and shell by default, allows read and plan artifacts", () => {
+    for (const toolName of [
+      "edit_existing_file",
+      "run_terminal_command",
+      "delegate_write",
+    ]) {
+      expect(
+        decideToolAuthorization(auth({ toolName, sessionMode: "plan" })).policy,
+      ).toBe("disabled");
+    }
+    for (const toolName of ["read_file", "delegate_research", "create_plan"]) {
+      expect(
+        decideToolAuthorization(auth({ toolName, sessionMode: "plan" })).policy,
+      ).toBe("allowedWithoutPermission");
+    }
+    expect(
+      decideToolAuthorization(
+        auth({ toolName: "update_plan", sessionMode: "plan", hasPlan: true }),
+      ).policy,
+    ).toBe("allowedWithoutPermission");
+  });
+  it("explicit center override wins in both directions", () => {
+    expect(
+      decideToolAuthorization(
+        auth({
+          sessionMode: "plan",
+          toolModeAccess: { plan: ["read", "write"] },
+        }),
+      ).policy,
+    ).toBe("allowedWithoutPermission");
+    expect(
+      decideToolAuthorization(
+        auth({ sessionMode: "agent", toolModeAccess: { agent: ["read"] } }),
+      ).policy,
+    ).toBe("disabled");
+  });
+  it("bound Plan session stays denied after fresh Agent handover session binds", () => {
+    bindSessionToolAuthorization("plan-session", {
+      sessionMode: "plan",
+      permissionMode: "autonomous",
+      autonomousOptedIn: true,
+      hasPlan: true,
+    });
+    bindSessionToolAuthorization("agent-session", {
+      sessionMode: "agent",
+      permissionMode: "autonomous",
+      autonomousOptedIn: true,
+      hasPlan: true,
+    });
+    const plan = getSessionToolAuthorization("plan-session");
+    const agent = getSessionToolAuthorization("agent-session");
+    expect(plan?.sessionMode).toBe("plan");
+    expect(
+      decideToolAuthorization(auth({ sessionMode: plan?.sessionMode })).policy,
+    ).toBe("disabled");
+    expect(
+      decideToolAuthorization(auth({ sessionMode: agent?.sessionMode })).policy,
+    ).toBe("allowedWithoutPermission");
+    forgetSessionToolAuthorization("plan-session");
+    forgetSessionToolAuthorization("agent-session");
+    expect(getSessionToolAuthorization("plan-session")).toBeUndefined();
   });
 });

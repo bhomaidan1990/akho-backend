@@ -21,6 +21,7 @@ export interface ToolAuthorization {
   toolModeAccess?: ToolModeAccessOverrides;
   effectiveTools?: string[];
   toolPolicy?: ToolPolicy;
+  toolPolicies?: Record<string, ToolPolicy>;
   hasPlan?: boolean;
 }
 

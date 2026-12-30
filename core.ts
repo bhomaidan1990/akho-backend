@@ -47,6 +47,8 @@ import { classifyOperation } from "./internal/tools/operations";
 import {
   argsFingerprint,
   decideToolAuthorization,
+  forgetSessionToolAuthorization,
+  getSessionToolAuthorization,
 } from "./internal/tools/permissions/permissionModes";
 import type { InternalToolCallOptions } from "./internal/index";
 import { resolveWorkingDirectory } from "./tools/implementations/runTerminalCommand";
@@ -455,6 +457,7 @@ export class Core {
       mcpDuplicateGuard.clearSession(msg.data.id);
       deleteToolJournal(msg.data.id);
       forgetSessionMemory(msg.data.id);
+      forgetSessionToolAuthorization(msg.data.id);
     });
 
     on("history/load", (msg) => {
@@ -507,6 +510,7 @@ export class Core {
       mcpDuplicateGuard.clearAll();
       deleteToolJournal();
       forgetSessionMemory();
+      forgetSessionToolAuthorization();
     });
 
     on("history/search", (msg) => {
@@ -1921,14 +1925,11 @@ export class Core {
     const {
       toolCall,
       sessionId,
-      mode,
       modelKey,
       taskId,
       mcpSessionRecoveryApproved,
       mcpSessionRecoveryApprovalBinding,
       internalOptions,
-      autonomousOptedIn,
-      toolAuthorization,
     } = data;
     const loaded = await this.configHandler.loadConfig();
     if (!loaded.config) {
@@ -1944,11 +1945,29 @@ export class Core {
       return { contextItems: [], ...unavailableTool(toolCall.function.name) };
     }
 
+    const persisted = sessionId
+      ? (() => {
+          try {
+            return historyManager.load(sessionId);
+          } catch {
+            return undefined;
+          }
+        })()
+      : undefined;
+    const bound =
+      getSessionToolAuthorization(sessionId) ??
+      (persisted?.mode
+        ? {
+            sessionMode: persisted.mode,
+            permissionMode: "manual" as const,
+            autonomousOptedIn: false,
+            hasPlan: Boolean(persisted.plan),
+          }
+        : undefined);
     const resolvedAutonomousOptedIn =
-      toolAuthorization?.permissionMode === "autonomous" ||
-      toolAuthorization?.autonomousOptedIn === true ||
-      autonomousOptedIn === true;
-    if (mode || toolAuthorization) {
+      bound?.permissionMode === "autonomous" ||
+      bound?.autonomousOptedIn === true;
+    {
       let targetTool;
       let toolArgs: Record<string, unknown> | undefined;
       try {
@@ -1965,18 +1984,23 @@ export class Core {
         }
       } catch {}
       const decision = decideToolAuthorization({
-        sessionMode: mode,
-        toolModeAccess: toolAuthorization?.toolModeAccess,
-        hasPlan: toolAuthorization?.hasPlan,
+        sessionMode: bound?.sessionMode,
+        toolModeAccess: bound?.toolModeAccess,
+        hasPlan: bound?.hasPlan ?? Boolean(persisted?.plan),
         targetTool,
-        mode: toolAuthorization?.permissionMode ?? "manual",
+        mode: bound?.permissionMode ?? "manual",
         autonomousOptedIn: resolvedAutonomousOptedIn,
         toolName: tool.function.name,
         args: toolArgs,
         argsFingerprint: toolArgs ? argsFingerprint(toolArgs) : undefined,
-        basePolicy: toolAuthorization?.toolPolicy ?? "allowedWithPermission",
+        basePolicy:
+          bound?.toolPolicies?.[tool.function.name] ??
+          (tool.function.name === "delegate_research"
+            ? bound?.delegateResearchPolicy
+            : undefined) ??
+          "allowedWithPermission",
         defaultToolPolicy: tool.defaultToolPolicy,
-        rules: toolAuthorization?.permissionRules,
+        rules: bound?.permissionRules,
         readonly: tool.readonly,
         uri: tool.uri,
         isMcp: tool.uri?.startsWith("mcp://"),

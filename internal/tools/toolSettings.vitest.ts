@@ -25,7 +25,11 @@ describe("generated matrix", () => {
             undefined,
             { hasPlan: true },
           ),
-        ).toBe(DEFAULT_TOOL_MODE_ACCESS[mode].includes(setting.access));
+        ).toBe(
+          DEFAULT_TOOL_MODE_ACCESS[mode].includes(setting.access) ||
+            (setting.access === "artifact" &&
+              DEFAULT_TOOL_MODE_ACCESS[mode].includes("write")),
+        );
         expect(toolRisk(name)).toBe(setting.risk);
         expect(toolAccess(tool(name, setting.access === "read"))).toBe(
           setting.access,
@@ -36,7 +40,7 @@ describe("generated matrix", () => {
 });
 
 describe("defaults and overrides", () => {
-  it("chat is read only, plan agent background include write", () => {
+  it("chat is read only, plan is non-mutating, agent background include write", () => {
     expect(isToolAvailableInMode(tool("delegate_research", true), "chat")).toBe(
       true,
     );
@@ -48,7 +52,23 @@ describe("defaults and overrides", () => {
     expect(
       isToolAvailableInMode(tool("run_terminal_command", false), "chat"),
     ).toBe(false);
-    for (const mode of ["plan", "agent", "background"]) {
+    expect(DEFAULT_TOOL_MODE_ACCESS.plan).toEqual(["read", "artifact"]);
+    for (const name of [
+      "edit_existing_file",
+      "create_new_file",
+      "run_terminal_command",
+      "delegate_write",
+    ]) {
+      expect(isToolAvailableInMode(tool(name, false), "plan")).toBe(false);
+    }
+    for (const name of ["read_file", "delegate_research", "create_plan"]) {
+      expect(
+        isToolAvailableInMode(tool(name, false), "plan", undefined, {
+          hasPlan: true,
+        }),
+      ).toBe(true);
+    }
+    for (const mode of ["agent", "background"]) {
       expect(
         isToolAvailableInMode(tool("create_plan", false), mode, undefined, {
           hasPlan: true,
