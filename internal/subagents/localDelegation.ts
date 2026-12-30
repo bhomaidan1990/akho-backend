@@ -265,9 +265,11 @@ export class LocalDelegationAdapter {
       max_tokens: request.maxTokens ?? 1024,
       temperature: request.temperature ?? 0.2,
     });
+    const plainTaskId = textFromToolResult(result).trim();
     const externalTaskId =
       fieldFromToolResult(result, "task_id") ||
-      fieldFromToolResult(result, "id");
+      fieldFromToolResult(result, "id") ||
+      (/^[A-Za-z0-9_-]{1,200}$/.test(plainTaskId) ? plainTaskId : "");
     if (!externalTaskId) {
       this.hooks.onState?.(
         workerId,

@@ -86,6 +86,39 @@ describe("LocalDelegationAdapter", () => {
     expect(states).toContain("completed");
   });
 
+  it("accepts the plain text task id returned by local-swarm-mcp", async () => {
+    const callTool = vi.fn(async (tool: string) => {
+      if (tool === "spawn_task") {
+        return { content: [{ type: "text", text: "69c6d7046554f3a5" }] };
+      }
+      if (tool === "wait_task") {
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify({
+                id: "69c6d7046554f3a5",
+                status: "completed",
+                result: "done",
+              }),
+            },
+          ],
+        };
+      }
+      throw new Error(tool);
+    });
+    const adapter = new LocalDelegationAdapter(callTool);
+    const request = { kind: "summarization" as const, prompt: "sum" };
+    await expect(adapter.submit("w-plain", request)).resolves.toBe(
+      "69c6d7046554f3a5",
+    );
+    await expect(adapter.wait("w-plain", request)).resolves.toMatchObject({
+      ok: true,
+      text: "done",
+      externalTaskId: "69c6d7046554f3a5",
+    });
+  });
+
   it("cancellation updates Akho state first and propagates", async () => {
     const callTool = vi.fn(async (tool: string) => {
       if (tool === "spawn_task") return { task_id: "ext-2" };
