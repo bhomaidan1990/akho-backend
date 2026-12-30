@@ -175,6 +175,14 @@ export default async function doLoadConfig(options: {
   }
 
   newConfig.slashCommands.push(initSlashCommand);
+  const githubRepo = await githubRepoContext(ide);
+  if (githubRepo) {
+    newConfig.rules.unshift({
+      name: "Opened workspace GitHub repository",
+      rule: `The opened workspace GitHub repository is ${githubRepo.owner}/${githubRepo.repo}, derived from its git remote. Use it as the default owner and repo for GitHub MCP tools unless the user names another repository.`,
+      source: "default-agent",
+    });
+  }
 
   // Rectify model selections for each role
   newConfig = rectifySelectedModelsFromGlobalContext(newConfig, profileId);
@@ -370,4 +378,23 @@ export default async function doLoadConfig(options: {
     configLoadInterrupted: false,
     configName,
   };
+}
+
+export async function githubRepoContext(
+  ide: IDE,
+): Promise<{ owner: string; repo: string } | undefined> {
+  try {
+    const dirs = await ide.getWorkspaceDirs();
+    if (!dirs[0]) return undefined;
+    const config = await ide.readFile(
+      dirs[0].replace(/\/$/, "") + "/.git/config",
+    );
+    const url = config.match(/url\s*=\s*(\S+)/)?.[1] ?? "";
+    const match = url.match(
+      /github\.com[:/]([^/\s]+)\/([^/\s]+?)(?:\.git)?$/,
+    );
+    return match ? { owner: match[1], repo: match[2] } : undefined;
+  } catch {
+    return undefined;
+  }
 }

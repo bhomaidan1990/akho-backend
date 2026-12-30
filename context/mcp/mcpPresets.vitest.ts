@@ -37,13 +37,14 @@ import {
   setMcpServerDisabled,
 } from "./mcpDisabledStore";
 import { MCPManagerSingleton } from "./MCPManagerSingleton";
+import { bundledMcpServers, codeReviewCacheDir } from "./bundledMcp";
 
 describe("MCP presets", () => {
-  it("every preset is workspace-scoped and valid; only code-review-graph starts enabled", () => {
+  it("every preset is workspace-scoped and valid; bundled code-review and GitHub start enabled", () => {
     expect(MCP_PRESETS.length).toBeGreaterThan(0);
     for (const preset of MCP_PRESETS) {
       expect(preset.scope).toBe("workspace");
-      expect(preset.startDisabled).toBe(preset.id !== "code-review-graph");
+      expect(preset.startDisabled).toBe(!["code-review-graph", "github"].includes(preset.id));
       expect(preset.description.length).toBeGreaterThan(20);
       expect(preset.setupNote.length).toBeGreaterThan(20);
       expect(() => normalizeMcpServerInput(preset.server)).not.toThrow();
@@ -429,19 +430,21 @@ describe("Crawl4AI preset", () => {
 describe("GitHub preset", () => {
   const preset = findMcpPreset("github")!;
 
-  it("asks for read/write toolsets and holds a secret reference, never a token", () => {
-    expect(preset.title).toBe("GitHub (read/write)");
-    expect(preset.server.url).toBe(GITHUB_MCP_URL);
-    expect(preset.server.headers).toEqual({
-      Authorization: "Bearer ${{ secrets.GITHUB_MCP_TOKEN }}",
-      "X-MCP-Toolsets": GITHUB_MCP_TOOLSETS,
+  it("bundled pinned stdio, enabled, secret reference never a token", () => {
+    expect(preset.startDisabled).toBe(false);
+    expect(preset.server.command).toBe("github-mcp-server");
+    expect(preset.server.args).toEqual(["stdio", "--toolsets=all"]);
+    expect(preset.server.env).toEqual({
+      GITHUB_PERSONAL_ACCESS_TOKEN: "${{ secrets.GITHUB_MCP_TOKEN }}",
     });
     expect(GITHUB_MCP_TOOLSETS).toBe("all");
-    expect(preset.server.headers).not.toHaveProperty("X-MCP-Readonly");
-    expect(preset.server.headers).not.toHaveProperty("X-MCP-Tools");
+    expect(preset.setupNote).toMatch(/gh auth login/);
+    expect(preset.description).toMatch(/central permission policy/);
+    expect(preset.description).toMatch(/no hardcoded per-call approval/);
   });
 
   it("imposes no allowlist or output cap, only the untrusted notice", () => {
+    expect(mcpPresetToolPolicy({ command: "github-mcp-server" })?.id).toBe("github");
     for (const url of [
       GITHUB_MCP_URL,
       "https://api.githubcopilot.com./mcp/",
@@ -525,16 +528,12 @@ describe("code-review-graph preset", () => {
     ]);
   });
 
-  it("setup note covers install, graph build, gitignore, default-on and trust", () => {
-    expect(preset.setupNote).toMatch(/Python 3\.10/);
-    expect(preset.setupNote).not.toMatch(/Python 3\.11/);
-    expect(preset.setupNote).toMatch(
-      /uv tool install code-review-graph==2\.4\.0\.1/,
-    );
-    expect(preset.setupNote).toMatch(/code-review-graph build/);
-    expect(preset.setupNote).toMatch(/code-review-graph status/);
-    expect(preset.setupNote).toMatch(/\.code-review-graph\//);
-    expect(preset.setupNote).toMatch(/installs nothing/);
+  it("setup note covers bundled auto-index, default-on and trust", () => {
+    expect(preset.setupNote).toMatch(/Bundled pinned/);
+    expect(preset.setupNote).toMatch(/2\.4\.0\.1/);
+    expect(preset.setupNote).toMatch(/auto-indexes/);
+    expect(preset.setupNote).toMatch(/one keyed cache/);
+    expect(preset.setupNote).toMatch(/Problems and Logs/);
     expect(preset.setupNote).toMatch(/Enabled by default/);
     expect(preset.setupNote).toMatch(/workspace trust/);
     expect(preset.setupNote).toMatch(/never overridden by re-adding/);
@@ -775,5 +774,26 @@ describe("local-swarm-mcp preset", () => {
     expect(LOCAL_SWARM_ALLOWED_TOOLS).not.toContain("spawn_agent_task");
     const policy = mcpPresetToolPolicy({ url: LOCAL_SWARM_MCP_URL });
     expect(policy?.allowedTools).toEqual(LOCAL_SWARM_ALLOWED_TOOLS);
+  });
+});
+
+describe("bundled MCP servers", () => {
+  it("default activated in Docker with one keyed cache and secret ref", () => {
+    const env = { AKHO_BUNDLED_MCP: "1", AKHO_DATA_DIR: "/data" } as NodeJS.ProcessEnv;
+    const servers = bundledMcpServers(["file:///host/repo"], env);
+    expect(servers.map((s) => s.id)).toEqual(["code-review-graph", "github"]);
+    const crg = servers[0] as any;
+    expect(crg.env.CRG_DATA_DIR).toBe(codeReviewCacheDir("/host/repo", env));
+    expect(crg.env.CRG_DATA_DIR).toMatch(/^\/data\/code-review-graph\/[0-9a-f]{16}$/);
+    expect((servers[1] as any).env.GITHUB_PERSONAL_ACCESS_TOKEN).toBe("${{ secrets.GITHUB_MCP_TOKEN }}");
+    expect(bundledMcpServers(["file:///host/repo"], {} as NodeJS.ProcessEnv)).toEqual([]);
+  });
+  it("gh config token resolves only via secret lookup", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ghcfg-"));
+    try {
+      fs.writeFileSync(path.join(dir, "hosts.yml"), "github.com:\n    oauth_token: dummy-token\n    user: x\n");
+      const lookup = mcpSecretLookup(dir, { AKHO_GH_CONFIG_DIR: dir } as NodeJS.ProcessEnv);
+      expect(lookup("GITHUB_MCP_TOKEN")).toBe("dummy-token");
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });
 });
