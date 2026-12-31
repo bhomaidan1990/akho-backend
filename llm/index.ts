@@ -245,6 +245,7 @@ export abstract class BaseLLM implements ILLM {
     this.baseAgentSystemMessage = options.baseAgentSystemMessage;
     this.basePlanSystemMessage = options.basePlanSystemMessage;
     this.baseChatSystemMessage = options.baseChatSystemMessage;
+    this.routing = options.routing;
     this._contextLength = options.contextLength ?? llmInfo?.contextLength;
     this.maxStopWords = options.maxStopWords ?? this.maxStopWords;
     this.completionOptions = {
@@ -257,9 +258,12 @@ export abstract class BaseLLM implements ILLM {
               llmInfo.maxCompletionTokens,
               // Even if the model has a large maxTokens, we don't want to use that every time,
               // because it takes away from the context length
-              this.contextLength / 4,
+              (this.effectiveContextLength ?? DEFAULT_CONTEXT_LENGTH) / 4,
             )
-          : Math.min(DEFAULT_MAX_TOKENS, Math.floor(this.contextLength / 4))),
+          : Math.min(
+              DEFAULT_MAX_TOKENS,
+              Math.floor((this.effectiveContextLength ?? DEFAULT_CONTEXT_LENGTH) / 4),
+            )),
     };
     this.requestOptions = options.requestOptions;
     this.promptTemplates = {
@@ -310,7 +314,6 @@ export abstract class BaseLLM implements ILLM {
         ),
       ),
     };
-    this.routing = options.routing;
     this.roles = options.roles;
 
     this.deployment = options.deployment;
@@ -342,7 +345,7 @@ export abstract class BaseLLM implements ILLM {
 
   /** Explicit or provider-reported context; undefined stays unknown. */
   get knownContextLength(): number | undefined {
-    return this._contextLength;
+    return this.effectiveContextLength;
   }
 
   get trainedContextLength(): number | undefined {
@@ -358,7 +361,13 @@ export abstract class BaseLLM implements ILLM {
   }
 
   get effectiveContextLength(): number | undefined {
-    return this.knownContextLength;
+    const perSlot = this.routing?.contextPerSlot;
+    const validPerSlot =
+      Number.isSafeInteger(perSlot) && perSlot! > 0 ? perSlot : undefined;
+    if (this._contextLength === undefined) return validPerSlot;
+    return validPerSlot === undefined
+      ? this._contextLength
+      : Math.min(this._contextLength, validPerSlot);
   }
 
   getConfigurationStatus() {

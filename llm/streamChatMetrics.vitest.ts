@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 
 import MockLLM from "./llms/Mock";
-import { drainAbortedStream } from "./streamChat";
+import { drainAbortedStream, toolsForSmallContext } from "./streamChat";
 
 test("streamChat attaches metrics to the usage chunk, no empty final chunk, returns PromptLog metrics", async () => {
   const llm = new MockLLM({
@@ -202,4 +202,44 @@ test("aborted drain returns the provider PromptLog when it settles in time", asy
   await expect(
     drainAbortedStream(gen, gen.next(), { completion: "" } as any, 1000),
   ).resolves.toBe(log);
+});
+
+
+test("small-context Plan defers nonessential tool schemas", () => {
+  const tool = (name: string) =>
+    ({ type: "function", function: { name, parameters: {} } }) as never;
+  const tools = [
+    tool("create_plan"),
+    tool("read_file"),
+    tool("browser_click"),
+    tool("fleet_swarm_delegate_task"),
+    tool("load_tools"),
+  ];
+  const sent = toolsForSmallContext(tools, "plan", 4096, [
+    { role: "user", content: "plan" },
+  ])!;
+  expect(sent.map((t) => t.function.name)).toEqual([
+    "create_plan",
+    "read_file",
+    "load_tools",
+  ]);
+  expect(sent[2].function.description).toContain("browser_click");
+  const loaded = toolsForSmallContext(tools, "plan", 4096, [
+    {
+      role: "assistant",
+      content: "",
+      toolCalls: [
+        {
+          id: "1",
+          type: "function",
+          function: {
+            name: "load_tools",
+            arguments: JSON.stringify({ names: ["browser_click"] }),
+          },
+        },
+      ],
+    } as never,
+  ])!;
+  expect(loaded.map((t) => t.function.name)).toContain("browser_click");
+  expect(toolsForSmallContext(tools, "plan", 32768, [])).toBe(tools);
 });

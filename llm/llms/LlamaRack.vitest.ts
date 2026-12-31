@@ -11,6 +11,18 @@ describe("LlamaRack provider", () => {
     expect(new LlamaRack({ model: "slug" }).supportsFim()).toBe(false);
   });
 
+  it("uses routing contextPerSlot as the effective request context", () => {
+    const llm = new LlamaRack({
+      model: "slug",
+      contextLength: 16384,
+      routing: { parallelSlots: 4, contextPerSlot: 4096 },
+    });
+    expect(llm.configuredContextLength).toBe(16384);
+    expect(llm.knownContextLength).toBe(4096);
+    expect(llm.effectiveContextLength).toBe(4096);
+    expect(llm.completionOptions.maxTokens).toBe(1024);
+  });
+
   it("discovers Instance slugs from GET /v1/models with bearer auth", async () => {
     const llm = new LlamaRack({
       model: "placeholder-not-used",

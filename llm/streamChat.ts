@@ -25,7 +25,8 @@ import {
 } from "../subagents/autoDelegation";
 import { callTool } from "../tools/callTool";
 import { bindSessionToolAuthorization } from "../internal/tools/permissions/permissionModes";
-import type { ContextItem } from "../internal/index";
+import type { ContextItem, Tool, ToolCallDelta } from "../internal/index";
+import { loadToolsTool, normalizeLoadToolNames } from "../internal/tools/definitions/loadTools";
 import { fetchwithRequestOptions } from "./openai-adapters/fetch";
 
 import { TTS } from "../util/tts";
@@ -95,6 +96,51 @@ export async function drainAbortedStream(
     }
     throw error;
   }
+}
+
+const SMALL_CONTEXT_TOOLS: Record<string, ReadonlySet<string>> = {
+  plan: new Set(["create_plan", "update_plan", "read_file", "read_file_range", "ls", "grep_search", "load_tools"]),
+  chat: new Set(["read_file", "read_file_range", "ls", "grep_search", "load_tools"]),
+  agent: new Set(["create_plan", "update_plan", "delegate_research", "delegate_status", "read_file", "read_file_range", "ls", "grep_search", "create_new_file", "edit_existing_file", "run_terminal_command", "load_tools"]),
+};
+
+export function toolsForSmallContext(
+  tools: Tool[] | undefined,
+  mode: string | undefined,
+  effectiveContextLength: number | undefined,
+  messages: ChatMessage[],
+): Tool[] | undefined {
+  if (!tools?.length || !effectiveContextLength || effectiveContextLength > 8192) {
+    return tools;
+  }
+  const loaded = new Set<string>();
+  for (const message of messages) {
+    for (const call of (message as { toolCalls?: ToolCallDelta[] }).toolCalls ?? []) {
+      if (call.function?.name !== "load_tools") continue;
+      try {
+        const args = JSON.parse(call.function.arguments || "{}");
+        for (const name of normalizeLoadToolNames(args.names)) loaded.add(name);
+      } catch {}
+    }
+  }
+  const essential = SMALL_CONTEXT_TOOLS[mode ?? "agent"] ?? SMALL_CONTEXT_TOOLS.agent;
+  const kept = tools.filter(
+    (tool) => essential.has(tool.function.name) || loaded.has(tool.function.name),
+  );
+  const deferred = tools.filter((tool) => !kept.includes(tool));
+  if (!deferred.length) return tools;
+  const loader = kept.find((tool) => tool.function.name === "load_tools") ?? loadToolsTool;
+  const catalog = deferred.map((tool) => tool.function.name).join(", ");
+  return [
+    ...kept.filter((tool) => tool.function.name !== "load_tools"),
+    {
+      ...loader,
+      function: {
+        ...loader.function,
+        description: `${loader.function.description} Deferred for this small-context model, load by exact name when needed: ${catalog}`,
+      },
+    },
+  ];
 }
 
 const PLANNER_TIMEOUT_MS = 180000;
@@ -390,6 +436,12 @@ export async function* llmStreamChat(
     // Same assembly API as llm/compileChat; idempotent, so GUI
     // precompiled messages (already injected) are not injected twice,
     // while direct streamChat callers still get memory.
+    completionOptions.tools = toolsForSmallContext(
+      completionOptions.tools,
+      msg.data.mode,
+      model.effectiveContextLength ?? model.knownContextLength,
+      messages,
+    );
     const gen = model.streamChat(
       messages,
       abortController.signal,
