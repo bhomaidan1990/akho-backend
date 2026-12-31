@@ -627,12 +627,13 @@ export async function* llmStreamChat(
       model.effectiveContextLength ?? model.knownContextLength,
       messages,
     );
-    completionOptions.toolChoice ??= toolChoiceForSmallContext(
-      completionOptions.tools,
-      msg.data.mode,
-      model.effectiveContextLength ?? model.knownContextLength,
-      messages,
-    );
+    completionOptions.toolChoice =
+      toolChoiceForSmallContext(
+        completionOptions.tools,
+        msg.data.mode,
+        model.effectiveContextLength ?? model.knownContextLength,
+        messages,
+      ) ?? completionOptions.toolChoice;
     const effectiveContextLength =
       model.effectiveContextLength ?? model.knownContextLength;
     const sentMessages = compactSmallContextPlanMessages(
@@ -644,7 +645,16 @@ export async function* llmStreamChat(
       msg.data.mode === "plan" &&
       !!effectiveContextLength &&
       effectiveContextLength <= 8192 &&
-      completionOptions.toolChoice === "required";
+      !!completionOptions.tools?.some(
+        (tool) => tool.function.name === "create_plan",
+      ) &&
+      !messages.some((message) =>
+        ((message as { toolCalls?: ToolCallDelta[] }).toolCalls ?? []).some(
+          (call) =>
+            call.function?.name === "create_plan" &&
+            validCreatePlanArgs(call.function.arguments ?? ""),
+        ),
+      );
     const gen = model.streamChat(
       sentMessages,
       abortController.signal,
