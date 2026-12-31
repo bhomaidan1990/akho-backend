@@ -328,6 +328,45 @@ describe("call_mcp_tool", () => {
     expect(result.errorMessage).toContain("server_id");
   });
 
+  it("unknown server lists configured ids and clusters varying tools", async () => {
+    const configured = {
+      type: "function" as const,
+      function: { name: "github_status", description: "Status", parameters: {} },
+      displayTitle: "GitHub status",
+      readonly: true,
+      uri: encodeMCPToolUri("github", "status"),
+      group: "GitHub",
+    };
+    const callUnknown = (id: string, toolName: string) =>
+      callTool(
+        callMcpToolTool,
+        {
+          id,
+          type: "function",
+          function: {
+            name: "call_mcp_tool",
+            arguments: JSON.stringify({
+              server_id: "git",
+              tool_name: toolName,
+              arguments: {},
+            }),
+          },
+        } as any,
+        {
+          tool: callMcpToolTool,
+          sessionId: "unknown-server-cluster",
+          config: { tools: [configured] },
+        } as any,
+      );
+    const first = await callUnknown("unknown-1", "status");
+    expect(first.errorMessage).toContain('Unknown MCP server "git"');
+    expect(first.errorMessage).toContain("Configured server_id values: github");
+    expect(first.errorMessage).toContain("Run search_mcp_tools");
+    await callUnknown("unknown-2", "diff");
+    const third = await callUnknown("unknown-3", "log");
+    expect(third.errorMessage).toContain("Stopped MCP failure loop");
+  });
+
   it("returns needed fields when required MCP arguments are missing", async () => {
     const connection = {
       status: "connected",
