@@ -47,6 +47,7 @@ import {
 import { WorkerJournal } from "../../subagents/journal";
 import {
   createLocalDelegationSubtaskRunner,
+  findLocalSwarmEndpoint,
   findLocalSwarmToolCaller,
   isLocalDelegationEligible,
 } from "../../subagents/localDelegationRunner";
@@ -728,6 +729,7 @@ async function delegatePlanImpl(
   const runner = createLocalDelegationSubtaskRunner({
     nativeRunner,
     resolveCallTool: resolveLocalSwarmCallTool,
+    resolveEndpoint: (kind, endpointId) => findLocalSwarmEndpoint(localWorkspaceDirs, kind, endpointId),
     journal,
     runId,
   });

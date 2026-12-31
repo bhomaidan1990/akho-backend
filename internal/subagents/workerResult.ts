@@ -150,6 +150,8 @@ export const workerResultSchema = z.object({
       source: z.literal("local-swarm-mcp"),
       externalTaskId: z.string().min(1).max(200).optional(),
       kind: z.string().min(1).max(80),
+      endpointId: z.string().min(1).max(300).optional(),
+      deviceId: z.string().min(1).max(200).optional(),
     })
     .strict()
     .optional(),

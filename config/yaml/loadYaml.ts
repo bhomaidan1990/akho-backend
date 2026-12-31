@@ -38,6 +38,8 @@ import { getAllDotContinueDefinitionFiles } from "../loadLocalAssistants";
 import { unrollLocalYamlBlocks } from "./loadLocalYamlBlocks";
 import { LocalPlatformClient } from "./LocalPlatformClient";
 import { llmsFromModelConfig } from "./models";
+import { snapshotProviderModels } from "../../internal/subagents/multiMachineInference";
+import { modelSelectionKey } from "../../internal/llm/modelSelection";
 import {
   convertYamlMcpConfigToInternalMcpOptions,
   convertYamlRuleToContinueRule,
@@ -304,6 +306,13 @@ export async function configYamlToContinueConfig(options: {
       new TransformersJsEmbeddingsProvider(),
     );
   }
+
+  snapshotProviderModels(
+    Object.values(continueConfig.modelsByRole).flat() as never[],
+    undefined,
+    Date.now(),
+    (model) => modelSelectionKey(model as never),
+  );
 
   // Trigger MCP server refreshes (Config is reloaded again once connected!)
   const mcpManager = MCPManagerSingleton.getInstance();

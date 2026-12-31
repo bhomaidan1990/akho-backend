@@ -77,6 +77,8 @@ import {
 } from "./openaiTypeConverters.js";
 import { applyToolOverrides } from "../internal/tools/applyToolOverrides";
 import { localInferenceScheduler } from "../internal/subagents/localDelegation";
+import { globalInferenceRegistry, providerEndpointId } from "../internal/subagents/multiMachineInference";
+import { modelSelectionKey } from "../internal/llm/modelSelection";
 
 export class LLMError extends Error {
   constructor(
@@ -700,8 +702,30 @@ export abstract class BaseLLM implements ILLM {
   private async acquireLocalInference(
     signal?: AbortSignal,
   ): Promise<(() => boolean) | undefined> {
-    if (this.underlyingProviderName !== "llamarack") return undefined;
-    return localInferenceScheduler.acquire("interactive", signal);
+    const endpointId = providerEndpointId(this as never);
+    const route = globalInferenceRegistry.route({
+      priority: "interactive", idempotent: true,
+      selectionId: modelSelectionKey(this),
+    });
+    const pools = [
+      ...(route?.endpoint.capacity ? [{ poolKey: `inference-endpoint:${route.endpoint.id}`, capacity: route.endpoint.capacity }] : []),
+      ...(route?.device?.capacity ? [{ poolKey: `inference-device:${route.endpoint.id}:${route.device.id}`, capacity: route.device.capacity }] : []),
+      ...(route?.model.parallelSlots ? [{ poolKey: `inference-model:${route.endpoint.id}:${route.model.id}`, capacity: route.model.parallelSlots }] : []),
+    ];
+    const releaseScheduler = this.underlyingProviderName === "llamarack" || pools.length
+      ? await localInferenceScheduler.acquire("interactive", signal, pools, modelSelectionKey(this))
+      : undefined;
+    if (!route && !releaseScheduler) return undefined;
+    const deviceId = route?.endpoint.id === endpointId ? route.device?.id : undefined;
+    const started = Date.now();
+    globalInferenceRegistry.recordStart(endpointId, deviceId, this.model);
+    let released = false;
+    return () => {
+      if (released) return false;
+      released = true;
+      globalInferenceRegistry.recordEnd(endpointId, Date.now() - started, !this.unavailable, deviceId, this.model);
+      return releaseScheduler?.() ?? true;
+    };
   }
 
   async *streamFim(

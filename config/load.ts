@@ -59,6 +59,8 @@ import {
   serializePromptTemplates,
 } from "./util";
 import { validateConfig } from "./validation.js";
+import { snapshotProviderModels } from "../internal/subagents/multiMachineInference";
+import { modelSelectionKey } from "../internal/llm/modelSelection";
 
 export function resolveSerializedConfig(
   filepath: string,
@@ -410,6 +412,13 @@ async function intermediateToFinalConfig({
       source: "json-systemMessage",
     });
   }
+
+  snapshotProviderModels(
+    Object.values(continueConfig.modelsByRole).flat() as never[],
+    undefined,
+    Date.now(),
+    (model) => modelSelectionKey(model as never),
+  );
 
   // Trigger MCP server refreshes (Config is reloaded again once connected!)
   const mcpManager = MCPManagerSingleton.getInstance();

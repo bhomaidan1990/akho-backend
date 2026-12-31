@@ -26,6 +26,7 @@ export interface RoutableModel {
     asOf?: string;
   };
   healthy?: boolean;
+  inferenceScore?: number;
 }
 
 export type RoutingTaskType = "simple" | "standard" | "complex";
@@ -643,6 +644,9 @@ export function routeModel(input: RoutingInput): RoutingDecision {
     const oa = originRank(a);
     const ob = originRank(b);
     if (oa !== ob) return oa - ob;
+    const ia = a.inferenceScore ?? Number.POSITIVE_INFINITY;
+    const ib = b.inferenceScore ?? Number.POSITIVE_INFINITY;
+    if (ia !== ib) return ia - ib;
     const ca = estimatedCost(a, r) ?? Number.POSITIVE_INFINITY;
     const cb = estimatedCost(b, r) ?? Number.POSITIVE_INFINITY;
     if (ca !== cb) return ca - cb;

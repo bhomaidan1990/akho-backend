@@ -3,11 +3,13 @@ import { deriveOrchestrationAvailability } from "../../internal/subagents/orches
 import { reconcileJournal, WorkerJournal } from "../../subagents/journal";
 import { asyncRunRegistry } from "../../subagents/registry";
 import {
+  findLocalSwarmEndpoint,
   findLocalSwarmToolCaller,
   recoverLocalDelegations,
 } from "../../subagents/localDelegationRunner";
 
 import { ToolImpl } from ".";
+import { globalInferenceRegistry } from "../../internal/subagents/multiMachineInference";
 
 let restoredFromJournal = false;
 let localRecoveryInflight: Promise<void> | undefined;
@@ -56,6 +58,8 @@ export const delegateStatusImpl: ToolImpl = async (args, extras) => {
       await recoverLocalDelegations({
         journal: new WorkerJournal(),
         callTool,
+        resolveCallToolForEndpoint: (endpointId) =>
+          findLocalSwarmEndpoint(workspaceDirs, "summarization", endpointId)?.callTool,
       });
       restoredFromJournal = false;
       ensureRestoredFromJournal();
@@ -75,7 +79,7 @@ export const delegateStatusImpl: ToolImpl = async (args, extras) => {
   const journalHealth = new WorkerJournal().health();
   let payload: unknown;
   if (!runRef || action === "list") {
-    payload = { runs: asyncRunRegistry.list(), journalHealth };
+    payload = { runs: asyncRunRegistry.list(), journalHealth, inference: globalInferenceRegistry.snapshot() };
   } else if (action === "cancel") {
     payload = {
       cancelled: asyncRunRegistry.cancel(runRef, workerId),

@@ -1224,6 +1224,10 @@ export interface BaseCompletionOptions {
 /** Generic routing metadata supplied in model config, never inferred from names. */
 export interface ModelRoutingMetadata {
   tier?: "fast" | "balanced" | "strong";
+  parallelSlots?: number;
+  deviceIds?: string[];
+  vramPerSlotMiB?: number;
+  contextPerSlot?: number;
   pricing?: {
     inputPerMillion?: number;
     outputPerMillion?: number;

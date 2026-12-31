@@ -312,4 +312,20 @@ describe("local delegation journal recovery", () => {
     expect(callTool).toHaveBeenCalledTimes(1);
     expect(callTool).not.toHaveBeenCalledWith("spawn_task", expect.anything());
   });
+
+  it("journals selected endpoint and device provenance", async () => {
+    const events: any[] = [];
+    const runner = createLocalDelegationSubtaskRunner({
+      nativeRunner: vi.fn(async () => { throw new Error("native should not run"); }),
+      resolveEndpoint: () => ({
+        endpointId: "mcp:swarm-a", deviceId: "gpu1",
+        callTool: async (tool: string) => tool === "spawn_task" ? { task_id: "ext-fleet" } : { state: "completed", result: "Fleet summary" },
+      }),
+      journal: { append: (event: any) => { events.push({ ...event, seq: events.length + 1 }); return events[events.length - 1]; }, readAll: () => events } as any,
+      runId: "run-fleet",
+    });
+    const outcome = await runner({ subtask: subtask(), prompt: "prompt", attempt: 1, signal: new AbortController().signal });
+    expect(outcome.result.provenance).toMatchObject({ endpointId: "mcp:swarm-a", deviceId: "gpu1", externalTaskId: "ext-fleet" });
+    expect(events.every((e) => e.payload.endpointId === "mcp:swarm-a" && e.payload.deviceId === "gpu1")).toBe(true);
+  });
 });

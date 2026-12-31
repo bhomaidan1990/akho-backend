@@ -203,6 +203,8 @@ export interface DelegatedResult {
   reason: string;
   provenance: "local-swarm-mcp";
   externalTaskId?: string;
+  endpointId?: string;
+  deviceId?: string;
   state?: AkhoWorkerState;
 }
 
@@ -311,6 +313,8 @@ export interface DelegationHooks {
 
 export interface DelegationDurableState {
   externalTaskId?: string;
+  endpointId?: string;
+  deviceId?: string;
   state?: AkhoWorkerState;
   uncertain?: boolean;
 }
@@ -878,22 +882,26 @@ export class LocalDelegationGate {
   private readonly activePriorities = new Map<DelegationPriority, number>();
   private queue: Array<{
     priority: DelegationPriority;
+    pools?: Array<{ poolKey: string; capacity: number }>;
+    fairnessKey?: string;
+    enqueuedAt: number;
     resolve: (release: () => boolean) => void;
     reject: (error: Error) => void;
     signal?: AbortSignal;
     onAbort?: () => void;
   }> = [];
   private sequence = 0;
-  private readonly capacity: number;
+  private readonly capacity?: number;
+  private readonly served = new Map<string, number>();
 
   constructor(
     private readonly reservations: ReservationManager = globalAdmissionManager,
-    maxConcurrent = 1,
+    maxConcurrent?: number,
   ) {
     this.capacity =
-      Number.isInteger(maxConcurrent) && maxConcurrent >= 1
-        ? Math.min(maxConcurrent, 64)
-        : 1;
+      Number.isInteger(maxConcurrent) && maxConcurrent! >= 1
+        ? Math.min(maxConcurrent!, 64)
+        : undefined;
     this.reservations.onRelease(() => this.pump());
   }
 
@@ -902,7 +910,7 @@ export class LocalDelegationGate {
     activePriority?: DelegationPriority;
     queuedInteractive: number;
     queuedBackground: number;
-    maxConcurrent: number;
+    maxConcurrent?: number;
   } {
     return {
       active: this.active,
@@ -921,19 +929,23 @@ export class LocalDelegationGate {
     };
   }
 
-  private grant(priority: DelegationPriority): (() => boolean) | undefined {
-    if (this.active >= this.capacity) return undefined;
-    const result = this.reservations.tryAcquire(
-      `local-delegation-${++this.sequence}`,
-      [
-        {
-          poolKey: "local-delegation:local-swarm-mcp",
-          capacity: this.capacity,
-        },
-      ],
-    );
+  private grant(
+    priority: DelegationPriority,
+    pools?: Array<{ poolKey: string; capacity: number }>,
+    fairnessKey?: string,
+  ): (() => boolean) | undefined {
+    if (this.capacity !== undefined && this.active >= this.capacity) return undefined;
+    const requirements = pools?.length
+      ? pools
+      : this.capacity
+        ? [{ poolKey: "local-delegation:local-swarm-mcp", capacity: this.capacity }]
+        : [];
+    const result = requirements.length
+      ? this.reservations.tryAcquire(`local-delegation-${++this.sequence}`, requirements)
+      : { ok: true as const, reservation: { release: () => true } };
     if (!result.ok) return undefined;
     this.active++;
+    if (fairnessKey) this.served.set(fairnessKey, (this.served.get(fairnessKey) ?? 0) + 1);
     this.activePriorities.set(
       priority,
       (this.activePriorities.get(priority) ?? 0) + 1,
@@ -954,11 +966,13 @@ export class LocalDelegationGate {
   }
 
   private pump(): void {
-    while (this.active < this.capacity && this.queue.length > 0) {
-      const index = this.queue.findIndex(
-        (entry) => entry.priority === "interactive",
-      );
-      const entry = this.queue[index >= 0 ? index : 0];
+    while ((this.capacity === undefined || this.active < this.capacity) && this.queue.length > 0) {
+      const interactive = this.queue.filter((entry) => entry.priority === "interactive");
+      const candidates = interactive.length ? interactive : this.queue;
+      const entry = [...candidates].sort((a, b) =>
+        (this.served.get(a.fairnessKey ?? "") ?? 0) - (this.served.get(b.fairnessKey ?? "") ?? 0) ||
+        a.enqueuedAt - b.enqueuedAt,
+      )[0];
       if (entry.signal?.aborted) {
         this.queue.splice(this.queue.indexOf(entry), 1);
         if (entry.onAbort) {
@@ -967,7 +981,7 @@ export class LocalDelegationGate {
         entry.reject(new Error("Local inference admission cancelled."));
         continue;
       }
-      const release = this.grant(entry.priority);
+      const release = this.grant(entry.priority, entry.pools, entry.fairnessKey);
       if (!release) return;
       this.queue.splice(this.queue.indexOf(entry), 1);
       if (entry.signal && entry.onAbort) {
@@ -980,6 +994,8 @@ export class LocalDelegationGate {
   acquire(
     priority: DelegationPriority,
     signal?: AbortSignal,
+    pools?: Array<{ poolKey: string; capacity: number }>,
+    fairnessKey?: string,
   ): Promise<() => boolean> {
     if (signal?.aborted) {
       return Promise.reject(new Error("Local inference admission cancelled."));
@@ -987,6 +1003,9 @@ export class LocalDelegationGate {
     return new Promise((resolve, reject) => {
       const entry = {
         priority,
+        pools,
+        fairnessKey,
+        enqueuedAt: Date.now(),
         resolve,
         reject,
         signal,
@@ -1006,7 +1025,11 @@ export class LocalDelegationGate {
     });
   }
 
-  tryAdmit(priority: DelegationPriority): DelegationAdmission {
+  tryAdmit(
+    priority: DelegationPriority,
+    pools?: Array<{ poolKey: string; capacity: number }>,
+    fairnessKey?: string,
+  ): DelegationAdmission {
     if (this.queue.length > 0) {
       return {
         admitted: false,
@@ -1014,7 +1037,7 @@ export class LocalDelegationGate {
         release: () => false,
       };
     }
-    const release = this.grant(priority);
+    const release = this.grant(priority, pools, fairnessKey);
     if (!release) {
       return {
         admitted: false,
@@ -1030,10 +1053,7 @@ export class LocalDelegationGate {
   }
 }
 
-export const localInferenceScheduler = new LocalDelegationGate(
-  globalAdmissionManager,
-  1,
-);
+export const localInferenceScheduler = new LocalDelegationGate(globalAdmissionManager);
 
 export interface RecoveryDecision {
   state: AkhoWorkerState;

@@ -24,63 +24,86 @@ import {
 } from "../internal/subagents/workerResult";
 
 import type { WorkerJournal } from "./journal";
+import { globalInferenceRegistry } from "../internal/subagents/multiMachineInference";
 import type { SubtaskRunner } from "./sequentialExecutor";
 
 
+export interface LocalSwarmEndpoint {
+  endpointId: string;
+  deviceId?: string;
+  callTool: McpToolCaller;
+}
+const DELEGATION_CAPABILITIES = ["summarization", "formatting", "structured-extraction", "classification", "text-transformation"];
+function localSwarmConnections(workspaceDirs: string[] = []) {
+  const disabled = new Set(readDisabledMcpServers());
+  const found = [];
+  for (const connection of MCPManagerSingleton.getInstance().getAdapters().values()) {
+    const policy = mcpPresetToolPolicy(connection.options ?? {});
+    const tools = new Set(connection.tools.map((tool) => tool.name));
+    if (
+      policy?.id !== "local-swarm-mcp" ||
+      connection.status !== "connected" ||
+      disabled.has(connection.options.id) ||
+      getMcpTrustState(connection.options, workspaceDirs) === "untrusted" ||
+      !tools.has("spawn_task") || !tools.has("wait_task") || !tools.has("cancel_task") ||
+      tools.has("spawn_agent_task") || tools.has("list_available_agent_tools")
+    ) continue;
+    found.push({ connection, tools, endpointId: `mcp:${connection.options.id}` });
+  }
+  globalInferenceRegistry.replaceSource("local-swarm-discovery", found.map(({ connection, endpointId }) => ({
+    id: endpointId, kind: "local-swarm" as const, connected: true, healthy: true,
+    models: [{ id: "local-swarm", capabilities: DELEGATION_CAPABILITIES }],
+    capacity: (connection.options as any).inferenceCapacity, active: 0,
+    latencyMs: (connection.options as any).inferenceLatencyMs,
+    devices: (connection.options as any).inferenceDevices,
+    observedAt: Date.now(), providerId: "local-swarm-mcp",
+  })));
+  return found;
+}
+export function findLocalSwarmEndpoint(
+  workspaceDirs: string[] = [],
+  kind = "summarization",
+  endpointId?: string,
+): LocalSwarmEndpoint | undefined {
+  const connections = localSwarmConnections(workspaceDirs);
+  if (!connections.length) return undefined;
+  const route = globalInferenceRegistry.route({
+    priority: "background", idempotent: true, kind: "local-swarm", capability: kind,
+  });
+  const selectedId = endpointId ?? route?.endpoint.id ?? connections[0].endpointId;
+  if (!connections.some((c) => c.endpointId === selectedId)) return undefined;
+  const callTool: McpToolCaller = async (tool, args) => {
+    const current = localSwarmConnections(workspaceDirs).find((c) => c.endpointId === selectedId);
+    if (!current) {
+      globalInferenceRegistry.disconnect(selectedId);
+      throw new Error("Local delegation MCP server is no longer trusted, enabled and connected with the required allowlisted tools.");
+    }
+    if (!(LOCAL_SWARM_ALLOWED_TOOLS as readonly string[]).includes(tool) || !current.tools.has(tool)) {
+      throw new Error(`Local delegation tool ${tool} is not allowlisted.`);
+    }
+    const started = Date.now();
+    globalInferenceRegistry.recordStart(selectedId, route?.device?.id);
+    try {
+      const result = await current.connection.callTool(tool, args);
+      globalInferenceRegistry.recordEnd(selectedId, Date.now() - started, !result.isError, route?.device?.id);
+      if (result.isError) {
+        const text = Array.isArray(result.content)
+          ? result.content.map((part: any) => part?.type === "text" ? String(part.text ?? "") : "").join("\n")
+          : "";
+        throw new Error(text || `Local delegation tool ${tool} failed.`);
+      }
+      return result.structuredContent ?? result;
+    } catch (error) {
+      globalInferenceRegistry.recordEnd(selectedId, Date.now() - started, false, route?.device?.id);
+      throw error;
+    }
+  };
+  return { endpointId: selectedId, deviceId: route?.endpoint.id === selectedId ? route.device?.id : undefined, callTool };
+}
 export function findLocalSwarmToolCaller(
   workspaceDirs: string[] = [],
 ): McpToolCaller | undefined {
-  const findConnection = () => {
-    const disabled = new Set(readDisabledMcpServers());
-    for (const connection of MCPManagerSingleton.getInstance()
-      .getAdapters()
-      .values()) {
-      const policy = mcpPresetToolPolicy(connection.options ?? {});
-      const tools = new Set(connection.tools.map((tool) => tool.name));
-      if (
-        policy?.id !== "local-swarm-mcp" ||
-        connection.status !== "connected" ||
-        disabled.has(connection.options.id) ||
-        getMcpTrustState(connection.options, workspaceDirs) === "untrusted" ||
-        !tools.has("spawn_task") ||
-        !tools.has("wait_task") ||
-        !tools.has("cancel_task") ||
-        tools.has("spawn_agent_task") ||
-        tools.has("list_available_agent_tools")
-      ) {
-        continue;
-      }
-      return { connection, tools };
-    }
-    return undefined;
-  };
-  if (!findConnection()) return undefined;
-  return async (tool, args) => {
-    const current = findConnection();
-    if (!current) {
-      throw new Error(
-        "Local delegation MCP server is no longer trusted, enabled and connected with the required allowlisted tools.",
-      );
-    }
-    if (
-      !(LOCAL_SWARM_ALLOWED_TOOLS as readonly string[]).includes(tool) ||
-      !current.tools.has(tool)
-    ) {
-      throw new Error(`Local delegation tool ${tool} is not allowlisted.`);
-    }
-    const result = await current.connection.callTool(tool, args);
-    if (result.isError) {
-      const text = Array.isArray(result.content)
-        ? result.content
-            .map((part: any) =>
-              part?.type === "text" ? String(part.text ?? "") : "",
-            )
-            .join("\n")
-        : "";
-      throw new Error(text || `Local delegation tool ${tool} failed.`);
-    }
-    return result.structuredContent ?? result;
-  };
+  return findLocalSwarmEndpoint(workspaceDirs)?.callTool;
 }
 
 function externalStateFromToolResult(result: unknown): string {
@@ -124,6 +147,7 @@ function externalStateFromToolResult(result: unknown): string {
 export async function recoverLocalDelegations(deps: {
   journal: WorkerJournal;
   callTool: McpToolCaller;
+  resolveCallToolForEndpoint?: (endpointId?: string) => McpToolCaller | undefined;
 }): Promise<
   Array<{
     runId: string;
@@ -176,7 +200,7 @@ export async function recoverLocalDelegations(deps: {
     let rawState = "";
     try {
       rawState = externalStateFromToolResult(
-        await deps.callTool("task_status", { task_id: externalTaskId }),
+        await (deps.resolveCallToolForEndpoint?.(event.payload.endpointId) ?? deps.callTool)("task_status", { task_id: externalTaskId }),
       );
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -194,6 +218,8 @@ export async function recoverLocalDelegations(deps: {
             status: "running",
             detail: `Recovery pending after reconnect failure: ${message.slice(0, 400)}`,
             provenance: "local-swarm-mcp",
+            endpointId: event.payload.endpointId,
+            deviceId: event.payload.deviceId,
             externalTaskId,
             kind: event.payload.kind,
             recovery: true,
@@ -221,6 +247,8 @@ export async function recoverLocalDelegations(deps: {
         payload: {
           status: decision.state,
           provenance: "local-swarm-mcp",
+          endpointId: event.payload.endpointId,
+          deviceId: event.payload.deviceId,
           externalTaskId,
           kind: event.payload.kind,
           accepted: false,
@@ -247,6 +275,8 @@ export async function recoverLocalDelegations(deps: {
           status: "running",
           detail: "Recovery pending, external task state missing.",
           provenance: "local-swarm-mcp",
+          endpointId: event.payload.endpointId,
+          deviceId: event.payload.deviceId,
           externalTaskId,
           kind: event.payload.kind,
           recovery: true,
@@ -273,6 +303,8 @@ export async function recoverLocalDelegations(deps: {
           status: state,
           detail: "Recovery pending, external task is not settled.",
           provenance: "local-swarm-mcp",
+          endpointId: event.payload.endpointId,
+          deviceId: event.payload.deviceId,
           externalTaskId,
           kind: event.payload.kind,
           recovery: true,
@@ -298,7 +330,7 @@ export async function recoverLocalDelegations(deps: {
     let finalState = decision.state;
     if (state === "completed") {
       const adapter = new LocalDelegationAdapter(
-        deps.callTool,
+        deps.resolveCallToolForEndpoint?.(event.payload.endpointId) ?? deps.callTool,
         {},
         {
           scopeId: `${event.runId}:${event.attempt}`,
@@ -407,6 +439,8 @@ function durableDelegationState(
   let externalTaskId: string | undefined;
   let state: DelegationDurableState["state"];
   let claimSeq: number | undefined;
+  let endpointId: string | undefined;
+  let deviceId: string | undefined;
   let hasClaim = false;
   let terminal = false;
   for (const event of journal.readAll()) {
@@ -421,6 +455,8 @@ function durableDelegationState(
     if (typeof event.payload.externalTaskId === "string") {
       externalTaskId = event.payload.externalTaskId;
     }
+    if (typeof event.payload.endpointId === "string") endpointId = event.payload.endpointId;
+    if (typeof event.payload.deviceId === "string") deviceId = event.payload.deviceId;
     if (typeof event.payload.submissionClaim === "string") {
       hasClaim = true;
       claimSeq ??= event.seq;
@@ -443,6 +479,8 @@ function durableDelegationState(
   }
   return {
     externalTaskId,
+    endpointId,
+    deviceId,
     state,
     claimSeq,
     uncertain: !externalTaskId && hasClaim && !terminal,
@@ -455,6 +493,7 @@ function claimDelegationSubmission(
   workerId: string,
   attempt: number,
   kind: string,
+  endpoint?: LocalSwarmEndpoint,
 ): DelegationDurableState {
   const existing = durableDelegationState(journal, runId, workerId, attempt);
   if (!journal || existing.externalTaskId || existing.uncertain) return existing;
@@ -467,6 +506,8 @@ function claimDelegationSubmission(
       status: "pending",
       provenance: "local-swarm-mcp",
       submissionClaim: `${runId}:${attempt}:${workerId}`,
+      endpointId: endpoint?.endpointId,
+      deviceId: endpoint?.deviceId,
       kind,
     },
   });
@@ -481,15 +522,23 @@ export function createLocalDelegationSubtaskRunner(deps: {
   nativeRunner: SubtaskRunner;
   callTool?: McpToolCaller;
   resolveCallTool?: () => McpToolCaller | undefined;
+  resolveEndpoint?: (kind: string, endpointId?: string) => LocalSwarmEndpoint | undefined;
+  endpointId?: string;
+  deviceId?: string;
   journal?: WorkerJournal;
   runId: string;
   scheduler?: LocalDelegationGate;
 }): SubtaskRunner {
   return async (args) => {
     const request = localDelegationRequestForSubtask(args.subtask, args.prompt);
-    const callTool = deps.resolveCallTool
-      ? deps.resolveCallTool()
-      : deps.callTool;
+    const prior = request ? durableDelegationState(deps.journal, deps.runId, args.subtask.id, args.attempt) : undefined;
+    const endpoint = request
+      ? deps.resolveEndpoint?.(request.kind, prior?.endpointId) ??
+        (deps.resolveCallTool || deps.callTool
+          ? { endpointId: prior?.endpointId ?? deps.endpointId ?? "local-swarm-mcp", deviceId: prior?.deviceId ?? deps.deviceId, callTool: (deps.resolveCallTool ? deps.resolveCallTool() : deps.callTool)! }
+          : undefined)
+      : undefined;
+    const callTool = endpoint?.callTool;
     if (
       !request ||
       !callTool ||
@@ -505,6 +554,7 @@ export function createLocalDelegationSubtaskRunner(deps: {
         args.subtask.id,
         args.attempt,
         request.kind,
+        endpoint,
       );
     } catch {
       return deps.nativeRunner(args);
@@ -521,7 +571,7 @@ export function createLocalDelegationSubtaskRunner(deps: {
       runId: deps.runId,
       title: args.subtask.objective.slice(0, 80),
       status,
-      modelTitle: "local-swarm-mcp",
+      modelTitle: endpoint?.endpointId ?? "local-swarm-mcp",
       modelLocation: "local",
       startedAt,
       endedAt: status === "running" ? undefined : Date.now(),
@@ -545,6 +595,8 @@ export function createLocalDelegationSubtaskRunner(deps: {
           payload: {
             status: "running",
             provenance: "local-swarm-mcp",
+            endpointId: endpoint?.endpointId,
+            deviceId: endpoint?.deviceId,
             externalTaskId,
             kind: request.kind,
             idempotent: true,
@@ -564,6 +616,8 @@ export function createLocalDelegationSubtaskRunner(deps: {
             status: state,
             detail: detail.slice(0, 500),
             provenance: "local-swarm-mcp",
+            endpointId: endpoint?.endpointId,
+            deviceId: endpoint?.deviceId,
             externalTaskId: adapter.externalTaskId(workerId),
             kind: request.kind,
           },
@@ -575,9 +629,18 @@ export function createLocalDelegationSubtaskRunner(deps: {
     });
     let delegated;
     try {
+      const route = globalInferenceRegistry.route({
+        priority: "background", idempotent: true, kind: "local-swarm",
+        capability: request.kind, fairnessKey: deps.runId,
+      });
+      const pools = [
+        ...(route?.endpoint.capacity ? [{ poolKey: `inference-endpoint:${route.endpoint.id}`, capacity: route.endpoint.capacity }] : []),
+        ...(route?.device?.capacity ? [{ poolKey: `inference-device:${route.endpoint.id}:${route.device.id}`, capacity: route.device.capacity }] : []),
+        ...(route?.model.parallelSlots ? [{ poolKey: `inference-model:${route.endpoint.id}:${route.model.id}`, capacity: route.model.parallelSlots }] : []),
+      ];
       const release = await (
         deps.scheduler ?? localInferenceScheduler
-      ).acquire("background", args.signal);
+      ).acquire("background", args.signal, pools, deps.runId);
       try {
         delegated = await adapter.execute(workerId, request, {
           timeoutMs: Math.max(1000, args.subtask.budget.timeSeconds * 1000),
@@ -619,6 +682,8 @@ export function createLocalDelegationSubtaskRunner(deps: {
         payload: {
           status,
           provenance: "local-swarm-mcp",
+          endpointId: endpoint?.endpointId,
+          deviceId: endpoint?.deviceId,
           externalTaskId: delegated.externalTaskId,
           kind: request.kind,
           accepted: delegated.ok,
@@ -635,6 +700,8 @@ export function createLocalDelegationSubtaskRunner(deps: {
       source: "local-swarm-mcp",
       externalTaskId: delegated.externalTaskId,
       kind: request.kind,
+      endpointId: endpoint?.endpointId,
+      deviceId: endpoint?.deviceId,
     });
     const worker = snapshot(effectiveStatus === "blocked" ? "blocked" : effectiveStatus, result);
     args.onWorkerSnapshot?.(worker);
