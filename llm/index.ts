@@ -712,7 +712,7 @@ export abstract class BaseLLM implements ILLM {
       const fleet = await globalFleetScheduler.acquire({
         priority: "interactive", idempotent: true, endpointId,
         selectionId: modelSelectionKey(this), sessionId: affinitySessionId,
-        fairnessKey: modelSelectionKey(this), wait: true,
+        fairnessKey: modelSelectionKey(this), wait: true, queueTimeoutMs: 120_000,
       }, `interactive:${modelSelectionKey(this)}`, signal).finally(() => {
         if (touch) clearInterval(touch);
       });
@@ -730,12 +730,12 @@ export abstract class BaseLLM implements ILLM {
       "interactive", signal, [], modelSelectionKey(this),
     );
     const started = Date.now();
-    globalInferenceRegistry.recordStart(endpointId, undefined, this.model);
+    globalInferenceRegistry.recordStart(endpointId, undefined, this.model, undefined);
     let released = false;
     return () => {
       if (released) return false;
       released = true;
-      globalInferenceRegistry.recordEnd(endpointId, Date.now() - started, !this.unavailable, undefined, this.model);
+      globalInferenceRegistry.recordEnd(endpointId, Date.now() - started, !this.unavailable, undefined, this.model, undefined);
       return releaseScheduler();
     };
   }

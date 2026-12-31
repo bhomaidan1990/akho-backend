@@ -364,7 +364,13 @@ function normalizeInferenceSetting(
       return { id: item.id.trim(), name: item.name as string | undefined, capacity: count(item, "capacity"), parallelSlots: count(item, "parallelSlots"), vramFreeMiB: vram("vramFreeMiB", false), vramTotalMiB: vram("vramTotalMiB", true) };
     });
   }
-  return { kind: "local-swarm", endpointId: text("endpointId", 300), deviceId: text("deviceId", 200), instanceId: text("instanceId", 200), modelId: text("modelId", 300), capacity: count(record, "capacity"), parallelSlots: count(record, "parallelSlots"), devices };
+  const deviceId = text("deviceId", 200);
+  if (devices) {
+    const ids = devices.map((device) => device.id);
+    if (new Set(ids).size !== ids.length) throw bad();
+    if (deviceId && !ids.includes(deviceId)) throw bad();
+  }
+  return { kind: "local-swarm", endpointId: text("endpointId", 300), deviceId, instanceId: text("instanceId", 200), modelId: text("modelId", 300), capacity: count(record, "capacity"), parallelSlots: count(record, "parallelSlots"), devices };
 }
 
 function normalizeSessionRecoverySetting(
