@@ -415,10 +415,10 @@ export class ConversationAffinityStore {
     record.lastUsedAt = now;
     if (record.state === "pinned") record.expiresAt = now + this.ttl(ttlMs);
   }
-  migrate(sessionId: string, route: InferenceRoute, opts: { ttlMs?: number; now?: number; scope?: string } = {}): { migrated: boolean; reason: string; record?: AffinityRecord } {
+  migrate(sessionId: string, route: InferenceRoute, opts: { ttlMs?: number; scratch?: Record<string, string>; now?: number; scope?: string } = {}): { migrated: boolean; reason: string; record?: AffinityRecord } {
     const record = this.records.get(this.key(sessionId, opts.scope));
     if (record && record.activeRequests > 0) return { migrated: false, reason: "active request, migration refused" };
-    return { migrated: true, reason: "idle, migrated", record: this.pin(sessionId, route, opts) };
+    return { migrated: true, reason: "idle, migrated", record: this.pin(sessionId, route, { ...opts, scope: opts.scope ?? record?.scope }) };
   }
   prune(now = Date.now()): number {
     let removed = 0;
@@ -604,7 +604,7 @@ export class FleetScheduler {
         if (sessionId) {
           const pin = this.affinity.get(sessionId, this.now(), affinityScope);
           if (!pin || pin.state !== "pinned" || pin.endpointId !== route.endpoint.id || pin.deviceId !== route.device?.id || pin.instanceId !== route.instanceId || pin.modelId !== route.model.id) {
-            const moved = this.affinity.migrate(sessionId, route, { ttlMs: entry.request.affinityTtlMs, now: this.now(), scope: affinityScope });
+            const moved = this.affinity.migrate(sessionId, route, { ttlMs: entry.request.affinityTtlMs, scratch: entry.request.scratch, now: this.now(), scope: affinityScope });
             if (!moved.migrated) { acquired.reservation.release(); this.settle(entry, new Error(moved.reason)); return; }
           } else if (entry.request.scratch) {
             this.affinity.pin(sessionId, route, { ttlMs: entry.request.affinityTtlMs, scratch: entry.request.scratch, now: this.now(), scope: affinityScope });

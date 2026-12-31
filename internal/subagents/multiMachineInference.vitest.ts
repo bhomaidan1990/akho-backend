@@ -148,6 +148,72 @@ describe("MultiMachineInferenceRegistry", () => {
     expect(affinity.get("s0")).toMatchObject({ endpointId: "far", state: "pinned", scratch: { scratchRef: "scratch-0" } });
     expect(affinity.get("s0", Date.now() + 60_000)?.state).toBe("expired");
   });
+  it("affinity TTL renewal expiry, idle migration, shared pinned sessions and device contention", async () => {
+    const base = Date.now();
+    let clock = base;
+    const r = new MultiMachineInferenceRegistry();
+    const endpoint = (id: string, latencyMs: number) => ({
+      id, kind: "llamarack" as const, connected: true, healthy: true, capacity: 4, active: 0, latencyMs, observedAt: base,
+      devices: [{ id: "gpu0", resourceId: `${id}:gpu0`, capacity: 2, parallelSlots: 2, active: 0, vramFreeMiB: 16000 }],
+      models: [
+        { id: "shared", instanceId: "inst-a", deviceIds: ["gpu0"], parallelSlots: 2 },
+        { id: "other", instanceId: "inst-b", deviceIds: ["gpu0"], parallelSlots: 2 },
+      ],
+    });
+    r.upsert(endpoint("near", 100));
+    r.upsert(endpoint("far", 10));
+    const affinity = new ConversationAffinityStore(1000);
+    const scheduler = new FleetScheduler(r, new ReservationManager(), affinity, { now: () => clock });
+    const gates = [0, 1].map(() => {
+      let release!: () => void;
+      const promise = new Promise<void>((resolve) => { release = resolve; });
+      return { promise, release };
+    });
+    let started = 0;
+    const sessions = ["s1", "s2"].map((sessionId, i) => scheduler.schedule(
+      { priority: "background", idempotent: true, endpointId: "near", modelId: "shared", sessionId, scratch: { ref: sessionId } },
+      `pinned-${i}`,
+      async (route) => { started++; await gates[i].promise; return route.provenance; },
+    ));
+    await vi.waitFor(() => expect(started).toBe(2));
+    expect(affinity.get("s1", clock)).toMatchObject({ endpointId: "near", deviceId: "gpu0", instanceId: "inst-a", activeRequests: 1 });
+    expect(affinity.get("s2", clock)).toMatchObject({ endpointId: "near", deviceId: "gpu0", instanceId: "inst-a", activeRequests: 1 });
+    expect(affinity.migrate("s1", r.route({ priority: "background", idempotent: true, endpointId: "far", modelId: "shared" }, clock)!, { now: clock }).migrated).toBe(false);
+    await expect(scheduler.requestUnload({ endpointId: "near", deviceId: "gpu0", instanceId: "inst-a", modelId: "shared" }, () => {})).resolves.toMatchObject({ unloaded: false });
+    let otherStarted = false;
+    const other = scheduler.schedule(
+      { priority: "background", idempotent: true, endpointId: "near", modelId: "other", sessionId: "s3" },
+      "other-model",
+      async (route) => { otherStarted = true; return route.provenance; },
+    );
+    await vi.waitFor(() => expect(scheduler.snapshot().queued.map((q) => q.holderId)).toContain("other-model"));
+    expect(otherStarted).toBe(false);
+    gates[0].release();
+    await expect(other).resolves.toMatchObject({ result: { endpointId: "near", deviceId: "gpu0", instanceId: "inst-b", modelId: "other" } });
+    gates[1].release();
+    await Promise.all(sessions);
+    await expect(scheduler.requestUnload({ endpointId: "near", deviceId: "gpu0", instanceId: "inst-a", modelId: "shared" }, () => {})).resolves.toMatchObject({ unloaded: true });
+    const farRoute = r.route({ priority: "background", idempotent: true, endpointId: "far", modelId: "shared" }, clock)!;
+    expect(affinity.migrate("s1", farRoute, { now: clock })).toMatchObject({ migrated: true, record: { endpointId: "far", scratch: { ref: "s1" } } });
+    clock = base + 500;
+    await scheduler.schedule(
+      { priority: "interactive", idempotent: true, endpointId: "near", modelId: "shared", sessionId: "s2" },
+      "renew-s2",
+      async (route) => route.provenance,
+    );
+    expect(affinity.get("s2", base + 1400)?.state).toBe("pinned");
+    expect(affinity.get("s2", base + 1600)?.state).toBe("expired");
+    clock = base + 1600;
+    r.upsert(endpoint("near", 1000));
+    r.upsert(endpoint("far", 0));
+    const repinned = await scheduler.schedule(
+      { priority: "interactive", idempotent: true, modelId: "shared", sessionId: "s2" },
+      "repinned-s2",
+      async (route) => route.provenance,
+    );
+    expect(repinned.result.endpointId).toBe("far");
+    expect(affinity.get("s2", clock)).toMatchObject({ endpointId: "far", state: "pinned", scratch: { ref: "s2" } });
+  });
   it("fleet failover excludes failed device instance, submitted work never fails over", async () => {
     const r = new MultiMachineInferenceRegistry();
     r.upsert({
