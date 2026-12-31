@@ -8,6 +8,7 @@ import {
   clampMaxWorkers,
   emptyWorkerResult,
   extractJsonObject,
+  normalizeProseWorkerResult,
   parseWorkerResult,
   SUBAGENT_PHASE_A_LIMITS,
   TERMINAL_WORKER_STATUSES,
@@ -1133,6 +1134,27 @@ export class SubagentOrchestrator {
           }
           worker.validationFailures++;
           if (repairTurns >= 1) {
+            const normalized = normalizeProseWorkerResult(
+              turn.text,
+              [...filesRead],
+            );
+            if (normalized) {
+              const validated = await this.validateEvidence(
+                state,
+                normalized,
+                accessedPaths,
+                filesRead,
+              );
+              if (state.controller.signal.aborted) {
+                throw new WorkerAborted();
+              }
+              await this.deps.onWorkerCompleted?.(worker);
+              if (state.controller.signal.aborted) {
+                throw new WorkerAborted();
+              }
+              this.finish(state, snapshot, validated.status, validated);
+              return;
+            }
             this.finish(
               state,
               snapshot,

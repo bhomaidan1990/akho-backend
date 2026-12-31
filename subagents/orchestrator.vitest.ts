@@ -484,6 +484,23 @@ describe("SubagentOrchestrator", () => {
     expect(worker.error).toContain("not a JSON object");
   });
 
+  it("normalizes substantive prose after one failed repair", async () => {
+    const { orchestrator } = makeOrchestrator([
+      { text: "Shared GPU contention is high because parallel agents can exhaust VRAM." },
+      {
+        text: "Shared GPU contention is high because parallel agents can exhaust VRAM and queue interactive work.\nStale affinity is medium because restart recovery can re-pin idle sessions safely.",
+      },
+    ]);
+    const snapshot = await orchestrator.startRun([
+      { title: "Classify", prompt: "classify risks" },
+    ]);
+    const worker = snapshot.workers[0];
+    expect(worker.status).toBe("completed");
+    expect(worker.validationFailures).toBe(2);
+    expect(worker.result?.findings).toHaveLength(2);
+    expect(worker.result?.blockers[0]).toContain("normalized");
+  });
+
   it("repairs prose into a submit-only self-contained result", async () => {
     const offered: string[][] = [];
     const prompts: string[] = [];

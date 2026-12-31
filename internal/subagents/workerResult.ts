@@ -160,6 +160,38 @@ export const workerResultSchema = z.object({
 });
 export type WorkerResult = z.infer<typeof workerResultSchema>;
 
+export function normalizeProseWorkerResult(
+  text: string,
+  filesRead: string[] = [],
+): WorkerResult | undefined {
+  const clean = text.replace(/\s+/g, " ").trim();
+  if (
+    clean.length < 80 ||
+    /^(error|failed|i (cannot|can't|am unable)|unable to)\b/i.test(clean)
+  ) {
+    return undefined;
+  }
+  const parts = text
+    .split(/\n+/)
+    .map((part) => part.replace(/^\s*(?:[-*]|\d+[.)])\s*/, "").trim())
+    .filter((part) => part.length >= 12);
+  const claims = (parts.length > 1 ? parts : clean.split(/(?<=[.!?])\s+/))
+    .map((part) => part.trim())
+    .filter((part) => part.length >= 12)
+    .slice(0, RESULT_CAPS.maxFindings);
+  if (claims.length === 0) return undefined;
+  return capWorkerResult({
+    schemaVersion: WORKER_RESULT_SCHEMA_VERSION,
+    status: "completed",
+    summary: claims[0],
+    findings: claims.map((claim) => ({ claim, evidence: [] })),
+    filesRead,
+    blockers: [
+      "Worker returned prose after repair; orchestrator normalized it into a typed result.",
+    ],
+  });
+}
+
 export function emptyWorkerResult(
   status: WorkerResultStatus,
   summary: string,
