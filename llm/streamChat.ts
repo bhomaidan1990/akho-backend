@@ -124,9 +124,49 @@ export function toolsForSmallContext(
     }
   }
   const essential = SMALL_CONTEXT_TOOLS[mode ?? "agent"] ?? SMALL_CONTEXT_TOOLS.agent;
-  const kept = tools.filter(
-    (tool) => essential.has(tool.function.name) || loaded.has(tool.function.name),
-  );
+  const kept = tools
+    .filter(
+      (tool) => essential.has(tool.function.name) || loaded.has(tool.function.name),
+    )
+    .map((tool) =>
+      mode === "plan" && tool.function.name === "create_plan"
+        ? {
+            ...tool,
+            function: {
+              ...tool.function,
+              description:
+                "Create the structured plan now. Include title, objective, summary, and 3 to 6 tasks. Every task needs a short title and description. Never send empty tasks.",
+              parameters: {
+                type: "object",
+                required: ["title", "objective", "summary", "tasks"],
+                properties: {
+                  title: { type: "string" },
+                  objective: { type: "string" },
+                  summary: { type: "string" },
+                  tasks: {
+                    type: "array",
+                    minItems: 3,
+                    maxItems: 6,
+                    items: {
+                      type: "object",
+                      required: ["title", "description"],
+                      properties: {
+                        title: { type: "string" },
+                        description: { type: "string" },
+                      },
+                    },
+                  },
+                  risks: { type: "array", items: { type: "string" } },
+                  test_strategy: {
+                    type: "array",
+                    items: { type: "string" },
+                  },
+                },
+              },
+            },
+          }
+        : tool,
+    );
   const deferred = tools.filter((tool) => !kept.includes(tool));
   if (!deferred.length) return tools;
   const loader = kept.find((tool) => tool.function.name === "load_tools") ?? loadToolsTool;

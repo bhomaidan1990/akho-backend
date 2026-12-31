@@ -227,6 +227,10 @@ test("small-context Plan defers nonessential tool schemas", () => {
     "load_tools",
   ]);
   expect(sent[1].function.description).toContain("browser_click");
+  expect(
+    (sent[0].function.parameters as { properties: { tasks: { minItems: number } } })
+      .properties.tasks.minItems,
+  ).toBe(3);
   expect(toolChoiceForSmallContext(sent, "plan", 4096, [])).toEqual({
     type: "function",
     function: { name: "create_plan" },
