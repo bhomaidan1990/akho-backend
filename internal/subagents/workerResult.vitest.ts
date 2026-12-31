@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  allocateWorkerFleetContext,
   capTotalResults,
+  measuredContextSlots,
   capWorkerResult,
   canTransitionWorker,
   clampMaxWorkers,
@@ -367,5 +369,89 @@ describe("fleet provenance and tailscale blockers in snapshots", () => {
     });
     expect(snapshot?.blockers).toHaveLength(1);
     expect(snapshot?.blockers?.[0].machine).toBe("gpu-box");
+  });
+});
+
+describe("worker fleet context allocation", () => {
+  const base = {
+    endpointId: "ep",
+    deviceId: "gpu0",
+    instanceId: "inst",
+    modelId: "m",
+    runId: "run",
+    provider: "ollama",
+    trainedContextTokens: 128000,
+    loadedContextTokens: 8192,
+    effectiveContextTokens: 8192,
+    requirement: {
+      systemTokens: 500,
+      toolTokens: 700,
+      taskTokens: 300,
+      evidenceTokens: 4096,
+      outputReserveTokens: 4096,
+      safetyTokens: 1024,
+    },
+  };
+  it("requests the 32K floor past a loaded 8192 window when trained supports it", () => {
+    const ctx = allocateWorkerFleetContext({ ...base, workerId: "a" });
+    expect(ctx.allocatedTokens).toBe(32768);
+    expect(ctx.requestedTokens).toBe(32768);
+    expect(ctx.budgetTokens).toBe(32768);
+    expect(ctx.requirement.requiredTokens).toBe(10716);
+    expect(ctx.fallbackReason).toBeUndefined();
+    expect(ctx.evidence?.loadedContextTokens).toBe(8192);
+  });
+  it("isolates session and allocation key per worker on one model", () => {
+    const a = allocateWorkerFleetContext({ ...base, workerId: "a" });
+    const b = allocateWorkerFleetContext({ ...base, workerId: "b" });
+    expect(a.sessionId).not.toBe(b.sessionId);
+    expect(a.allocationKey).not.toBe(b.allocationKey);
+    expect(a.isolation).toBe("worker");
+  });
+  it("falls back only at a trained hard limit with exact evidence", () => {
+    const ctx = allocateWorkerFleetContext({
+      ...base,
+      workerId: "a",
+      trainedContextTokens: 8192,
+    });
+    expect(ctx.allocatedTokens).toBe(8192);
+    expect(ctx.fallbackReason).toContain("model hard limit is 8192");
+    expect(ctx.fallbackReason).toContain("trained 8192");
+  });
+  it("measures slots from weights, KV per token, and live VRAM", () => {
+    const strong = measuredContextSlots({
+      requestedTokens: 32768,
+      vramTotalMiB: 20480,
+      vramFreeMiB: 12288,
+      modelWeightsMiB: 5000,
+      kvCacheBytesPerToken: 131072,
+      activeSlots: 1,
+    });
+    expect(strong.kvCacheMiBPerSlot).toBe(4096);
+    expect(strong.measuredSlots).toBe(3);
+    const weak = measuredContextSlots({
+      requestedTokens: 32768,
+      vramTotalMiB: 8192,
+      vramFreeMiB: 5192,
+      modelWeightsMiB: 3000,
+      kvCacheBytesPerToken: 131072,
+      activeSlots: 0,
+    });
+    expect(weak.measuredSlots).toBe(1);
+  });
+  it("queues excess at full allocation instead of shrinking context", () => {
+    const ctx = allocateWorkerFleetContext({
+      ...base,
+      workerId: "b",
+      vramTotalMiB: 8192,
+      vramFreeMiB: 1096,
+      modelWeightsMiB: 3000,
+      kvCacheBytesPerToken: 131072,
+      activeSlots: 1,
+    });
+    expect(ctx.allocatedTokens).toBe(32768);
+    expect(ctx.queued).toBe(true);
+    expect(ctx.queueReason).toContain("1 measured slots");
+    expect(ctx.evidence?.measuredSlots).toBe(1);
   });
 });

@@ -4,6 +4,7 @@ import * as path from "node:path";
 
 import type { ChatMessage, ILLM, Tool, ToolCallDelta } from "../internal/index";
 import {
+  allocateWorkerFleetContext,
   capTotalResults,
   clampMaxWorkers,
   emptyWorkerResult,
@@ -23,7 +24,10 @@ import type { CapacitySnapshot } from "../internal/subagents/capacityTelemetry";
 import { resolveModelOrigin } from "../internal/llm/modelOrigin";
 import { redactSecrets } from "../internal/util/errorReport";
 
-import { providerEndpointId } from "../internal/subagents/multiMachineInference";
+import {
+  globalInferenceRegistry,
+  providerEndpointId,
+} from "../internal/subagents/multiMachineInference";
 import { getContinueGlobalPath } from "../util/paths";
 import { readFleetBlockers } from "./fleetBlockers";
 import { makeCheckpoint, WorkerJournal } from "./journal";
@@ -111,6 +115,8 @@ export interface WorkerTask {
   capacitySnapshot?: CapacitySnapshot;
   /** Stable worker identity; retry attempts preserve original ids. */
   workerId?: string;
+  /** Task context budget; allocation may exceed it up to live support. */
+  budgetTokens?: number;
   /** Exclusive claimed paths for a fleet write worker. */
   paths?: string[];
 }
@@ -155,6 +161,7 @@ export interface OrchestratorDeps {
   systemPrompt?: string;
   submitAfterToolSteps?: number;
   maxContextTokens?: number;
+  minContextTokens?: number;
   /** Attach diff summary before a completed worker is finished. */
   onWorkerCompleted?: (worker: WorkerSnapshot) => Promise<void>;
   /**
@@ -177,6 +184,8 @@ interface WorkerState {
   cancelRequested: boolean;
   timedOut: boolean;
   sessionId?: string;
+  inputTokens: number;
+  outputTokens: number;
   runSnapshot?: WorkerRunSnapshot;
   /** First abort reason wins; timeout and cancel stay distinguishable. */
   abortReason?: "cancelled" | "timed_out";
@@ -215,10 +224,10 @@ export function raceAbort<T>(
 }
 
 type WorkerModelOriginInput = {
-  /** Accepted for compatibility, but never used to infer execution origin. */
   providerName?: string;
   apiBase?: string;
   origin?: string;
+  originName?: string;
 };
 
 export function isLocalModel(llm: WorkerModelOriginInput): boolean {
@@ -231,7 +240,7 @@ export function modelLocation(llm: WorkerModelOriginInput): string {
     case "local":
       return "Local";
     case "ssh":
-      return "SSH";
+      return llm.originName?.trim() ? `SSH ${llm.originName.trim()}` : "SSH";
     case "remote":
       return "Remote self-hosted";
     case "cloud":
@@ -275,6 +284,7 @@ function shouldSubmitOnly(args: {
   submitAfter: number;
   contextTokens: number;
   maxContextTokens?: number;
+  minContextTokens?: number;
   step: number;
   maxSteps: number;
 }): boolean {
@@ -336,6 +346,8 @@ interface CollectedTurn {
   text: string;
   toolCalls: { id: string; name: string; arguments: string }[];
   usageTokens: number;
+  inputTokens?: number;
+  outputTokens?: number;
 }
 
 async function collectTurn(
@@ -343,9 +355,12 @@ async function collectTurn(
   messages: ChatMessage[],
   tools: Tool[],
   signal: AbortSignal,
+  workerContext?: { sessionId: string; allocatedTokens: number },
 ): Promise<CollectedTurn> {
   let text = "";
   let usageTokens = 0;
+  let inputTokens: number | undefined;
+  let outputTokens: number | undefined;
   const calls = new Map<
     string,
     { id: string; name: string; arguments: string }
@@ -354,6 +369,14 @@ async function collectTurn(
 
   const gen = llm.streamChat(messages, signal, {
     tools,
+    ...(workerContext
+      ? {
+          affinitySessionId: workerContext.sessionId,
+          ...(workerContext.allocatedTokens > 0
+            ? { contextLength: workerContext.allocatedTokens }
+            : {}),
+        }
+      : {}),
     maxTokens:
       tools.length === 1 && tools[0].function.name === SUBMIT_RESULT_TOOL_NAME
         ? Math.min(workerMaxOutputTokens(llm), 512)
@@ -393,6 +416,12 @@ async function collectTurn(
         }
       ).usage;
       if (usage) {
+        if (usage.promptTokens !== undefined) {
+          inputTokens = Math.max(inputTokens ?? 0, usage.promptTokens);
+        }
+        if (usage.completionTokens !== undefined) {
+          outputTokens = Math.max(outputTokens ?? 0, usage.completionTokens);
+        }
         usageTokens = Math.max(
           usageTokens,
           (usage.promptTokens ?? 0) + (usage.completionTokens ?? 0),
@@ -407,6 +436,8 @@ async function collectTurn(
     text,
     toolCalls: order.map((id) => calls.get(id)!).filter((call) => call.name),
     usageTokens,
+    inputTokens,
+    outputTokens,
   };
 }
 
@@ -435,6 +466,79 @@ function parseToolArgs(raw: string): Record<string, unknown> {
   return parsed !== null && typeof parsed === "object"
     ? (parsed as Record<string, unknown>)
     : {};
+}
+
+
+export function fleetContextForModel(args: {
+  llm: ILLM;
+  workerId: string;
+  runId?: string;
+  attempt?: number;
+  budgetTokens?: number;
+  minContextTokens?: number;
+  requirement?: Parameters<typeof allocateWorkerFleetContext>[0]["requirement"];
+  activeSlots?: number;
+  endpointId?: string;
+  deviceId?: string;
+  instanceId?: string;
+}) {
+  const llm = args.llm;
+  const endpointId = args.endpointId ?? providerEndpointId(llm as never);
+  const instanceId = args.instanceId ?? llm.routing?.instanceId;
+  const endpoint = globalInferenceRegistry
+    .list()
+    .find((entry) => entry.id === endpointId);
+  const model = endpoint?.models.find(
+    (entry) =>
+      entry.id === llm.model &&
+      (instanceId === undefined || entry.instanceId === instanceId),
+  );
+  const deviceId =
+    args.deviceId ??
+    llm.routing?.deviceIds?.[0] ??
+    llm.routing?.devices?.[0]?.id ??
+    model?.deviceIds?.[0];
+  const device = endpoint?.devices?.find((entry) => entry.id === deviceId);
+  const routingDevice = llm.routing?.devices?.find(
+    (entry) => entry.id === deviceId,
+  );
+  return allocateWorkerFleetContext({
+    endpointId,
+    deviceId,
+    instanceId: instanceId ?? model?.instanceId,
+    modelId: llm.model,
+    workerId: args.workerId,
+    runId: args.runId,
+    attempt: args.attempt,
+    budgetTokens: args.budgetTokens,
+    minContextTokens: args.minContextTokens,
+    requirement: args.requirement,
+    trainedContextTokens:
+      llm.trainedContextLength ?? model?.trainedContextTokens,
+    loadedContextTokens: llm.loadedContextLength ?? model?.loadedContextTokens,
+    configuredContextTokens:
+      llm.configuredContextLength ?? model?.configuredContextTokens,
+    effectiveContextTokens:
+      llm.effectiveContextLength ?? model?.effectiveContextTokens,
+    modelContextTokens: llm.knownContextLength ?? model?.contextTokens,
+    contextPerSlot: llm.routing?.contextPerSlot ?? model?.contextPerSlot,
+    parallelSlots:
+      llm.routing?.parallelSlots ?? model?.parallelSlots ?? device?.parallelSlots,
+    activeSlots:
+      args.activeSlots ?? model?.active ?? device?.active ?? endpoint?.active,
+    vramFreeMiB:
+      device?.vramFreeMiB ?? routingDevice?.vramFreeMiB ?? endpoint?.vramFreeMiB,
+    vramTotalMiB:
+      device?.vramTotalMiB ??
+      routingDevice?.vramTotalMiB ??
+      endpoint?.vramTotalMiB,
+    vramPerSlotMiB: llm.routing?.vramPerSlotMiB ?? model?.vramPerSlotMiB,
+    modelWeightsMiB: llm.modelWeightsMiB ?? model?.modelWeightsMiB,
+    kvCacheBytesPerToken:
+      llm.kvCacheBytesPerToken ?? model?.kvCacheBytesPerToken,
+    provider: llm.providerName,
+    observedAt: endpoint?.observedAt,
+  });
 }
 
 export class SubagentOrchestrator {
@@ -633,6 +737,12 @@ export class SubagentOrchestrator {
         result: worker.result,
         waitingReason: worker.waitingReason,
         error: worker.error,
+        context: worker.fleet.context
+          ? {
+              ...worker.fleet.context,
+              usedTokens: worker.contextTokens,
+            }
+          : undefined,
       });
     }
     this.persist({ ...snapshot, blockers: undefined });
@@ -807,6 +917,18 @@ export class SubagentOrchestrator {
       SUBMIT_RESULT_TOOL_NAME,
     ].slice(0, maxTools);
 
+    const seenWorkerIds = new Set<string>();
+    const workerIds = accepted.map((task, index) => {
+      const base = task.workerId ?? `w${index + 1}`;
+      let workerId = base;
+      let suffix = index + 1;
+      while (seenWorkerIds.has(workerId)) {
+        workerId = `${base}-${suffix++}`;
+      }
+      seenWorkerIds.add(workerId);
+      return workerId;
+    });
+    const assignedByScope = new Map<string, number>();
     const snapshot: WorkerRunSnapshot = {
       runId,
       sessionId: context.sessionId,
@@ -815,8 +937,45 @@ export class SubagentOrchestrator {
       workers: accepted.map((task, index) => {
         const llm = task.llm ?? this.deps.llm;
         const capacity = task.capacitySnapshot ?? this.deps.capacitySnapshot;
+        const workerId = workerIds[index];
+        const scopeKey = [
+          providerEndpointId(llm as never),
+          llm.routing?.deviceIds?.[0] ?? llm.routing?.devices?.[0]?.id ?? "",
+          llm.routing?.instanceId ?? "",
+          llm.model,
+        ].join("/");
+        const activeSlots = assignedByScope.get(scopeKey) ?? 0;
+        assignedByScope.set(scopeKey, activeSlots + 1);
+        const systemTokens = this.countTokens(
+          llm,
+          this.deps.systemPrompt ?? WORKER_SYSTEM_PROMPT,
+        );
+        const toolTokens = this.countTokens(
+          llm,
+          JSON.stringify([...this.deps.tools, submitResultTool]),
+        );
+        const taskTokens = this.countTokens(
+          llm,
+          `${task.title}\n${task.prompt}`,
+        );
+        const evidenceTokens = Math.max(
+          4096,
+          Math.ceil((task.budgetTokens ?? 0) / 2),
+        );
+        const outputReserveTokens = WORKER_MAX_OUTPUT_TOKENS;
+        const safetyTokens = Math.max(
+          1024,
+          Math.ceil(
+            (systemTokens +
+              toolTokens +
+              taskTokens +
+              evidenceTokens +
+              outputReserveTokens) *
+              0.1,
+          ),
+        );
         return {
-          workerId: task.workerId ?? `w${index + 1}`,
+          workerId,
           title: task.title.slice(0, 80) || `Worker ${index + 1}`,
           status: "queued" as WorkerStatus,
           modelTitle: llm.title ?? llm.model,
@@ -844,7 +1003,7 @@ export class SubagentOrchestrator {
               }
             : {}),
           fleet: workerFleetProvenance({
-            agentId: task.workerId ?? `w${index + 1}`,
+            agentId: workerId,
             task: task.title,
             status: "queued",
             machine:
@@ -858,6 +1017,23 @@ export class SubagentOrchestrator {
             instanceId: llm.routing?.instanceId,
             modelId: llm.model,
             modelTitle: llm.title ?? llm.model,
+            context: fleetContextForModel({
+              llm,
+              workerId,
+              runId,
+              attempt: this.deps.attempt,
+              budgetTokens: task.budgetTokens,
+              minContextTokens: this.deps.minContextTokens,
+              activeSlots,
+              requirement: {
+                systemTokens,
+                toolTokens,
+                taskTokens,
+                evidenceTokens,
+                outputReserveTokens,
+                safetyTokens,
+              },
+            }),
           }),
           mode: this.deps.mode ?? "read",
           ...(this.deps.mode === "write"
@@ -877,6 +1053,8 @@ export class SubagentOrchestrator {
         cancelRequested: false,
         timedOut: false,
         sessionId: context.sessionId,
+        inputTokens: 0,
+        outputTokens: 0,
         runSnapshot: snapshot,
       };
       this.workers.set(`${runId}:${state.snapshot.workerId}`, state);
@@ -915,17 +1093,42 @@ export class SubagentOrchestrator {
           providerEndpointId(state.llm as never);
         pools.set(poolKey, [...(pools.get(poolKey) ?? []), state]);
       }
-      const poolLanes = [...pools.values()].map((queue) => ({
-        queue,
-        lanes: Math.min(
-          queue.length,
-          providerConcurrency(
-            queue[0].llm,
-            maxWorkers,
-            queue[0].capacitySnapshot,
+      const poolLanes = [...pools.values()].map((queue) => {
+        const measured = queue
+          .map(
+            (state) =>
+              state.snapshot.fleet?.context?.evidence?.measuredSlots,
+          )
+          .filter(
+            (value): value is number => value !== undefined && value > 0,
+          );
+        const lanes = Math.max(
+          1,
+          Math.min(
+            queue.length,
+            providerConcurrency(
+              queue[0].llm,
+              maxWorkers,
+              queue[0].capacitySnapshot,
+            ),
+            ...(measured.length ? [Math.min(...measured)] : []),
           ),
-        ),
-      }));
+        );
+        queue.forEach((state, index) => {
+          const ctx = state.snapshot.fleet?.context;
+          if (ctx && index >= lanes) {
+            ctx.queued = true;
+            ctx.queueReason =
+              ctx.queueReason ??
+              `Queued for a ${ctx.allocatedTokens} token slot: ${lanes} measured lane(s) for this endpoint/device/model, ${queue.length} workers assigned; ` +
+                `measuredSlots ${ctx.evidence?.measuredSlots ?? "unknown"}, VRAM free ${ctx.evidence?.vramFreeMiB ?? "unknown"}/${ctx.evidence?.vramTotalMiB ?? "unknown"} MiB, ` +
+                `weights ${ctx.evidence?.modelWeightsMiB ?? "unknown"} MiB, KV ${ctx.evidence?.kvCacheBytesPerToken ?? "unknown"} bytes/token.`;
+            state.snapshot.waitingReason = ctx.queueReason;
+          }
+        });
+        return { queue, lanes };
+      });
+      this.emit(snapshot);
       let laneBudget = maxWorkers;
       const lanes: Promise<void>[] = [];
       for (const pool of poolLanes) {
@@ -1029,6 +1232,11 @@ export class SubagentOrchestrator {
       return;
     }
     worker.startedAt = this.now();
+    worker.waitingReason = undefined;
+    if (worker.fleet?.context) {
+      worker.fleet.context.queued = undefined;
+      worker.fleet.context.queueReason = undefined;
+    }
     this.setStatus(state, "running");
     this.emit(snapshot);
 
@@ -1073,11 +1281,18 @@ export class SubagentOrchestrator {
         // bounded number of tool steps, or near the step budget end,
         // the only tool offered is submit_result, so the worker must
         // finish typed with the evidence it already gathered.
+        const allocatedTokens = worker.fleet?.context?.allocatedTokens ?? 0;
         const submitOnly = shouldSubmitOnly({
           toolSteps,
           submitAfter,
           contextTokens: worker.contextTokens,
-          maxContextTokens: this.deps.maxContextTokens,
+          maxContextTokens:
+            allocatedTokens > 0
+              ? Math.min(
+                  this.deps.maxContextTokens ?? allocatedTokens,
+                  allocatedTokens,
+                )
+              : this.deps.maxContextTokens,
           step,
           maxSteps,
         });
@@ -1099,6 +1314,12 @@ export class SubagentOrchestrator {
             messages,
             submitOnly ? [submitResultTool] : tools,
             state.controller.signal,
+            worker.fleet?.context
+              ? {
+                  sessionId: worker.fleet.context.sessionId,
+                  allocatedTokens: worker.fleet.context.allocatedTokens,
+                }
+              : undefined,
           );
         } catch (error) {
           const message =
@@ -1128,13 +1349,19 @@ export class SubagentOrchestrator {
           }
           throw error;
         }
-        worker.tokensUsed +=
-          turn.usageTokens ||
+        const estimatedOutput =
           this.countTokens(state.llm, turn.text) +
-            turn.toolCalls.reduce(
-              (sum, call) => sum + this.countTokens(state.llm, call.arguments),
-              0,
-            );
+          turn.toolCalls.reduce(
+            (sum, call) => sum + this.countTokens(state.llm, call.arguments),
+            0,
+          );
+        state.inputTokens += turn.inputTokens ?? worker.contextTokens;
+        state.outputTokens += turn.outputTokens ?? estimatedOutput;
+        worker.tokensUsed = state.inputTokens + state.outputTokens;
+        if (worker.fleet?.context) {
+          worker.fleet.context.inputTokens = state.inputTokens;
+          worker.fleet.context.outputTokens = state.outputTokens;
+        }
         worker.elapsedMs = this.now() - (worker.startedAt ?? this.now());
         worker.contextTokens = Math.max(
           worker.contextTokens,
@@ -1145,6 +1372,10 @@ export class SubagentOrchestrator {
               .join("\n"),
           ),
         );
+        if (worker.fleet?.context) {
+          worker.fleet.context.usedTokens = worker.contextTokens;
+        }
+        this.emit(snapshot);
 
         if (state.controller.signal.aborted) {
           throw new WorkerAborted();

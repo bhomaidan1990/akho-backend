@@ -1480,3 +1480,106 @@ describe("canonical worker origin and capacity contract", () => {
     ).toBe(1);
   });
 });
+
+describe("worker context isolation and measured queue", () => {
+  it("queues excess at 32K, isolates history, session, and tokens", async () => {
+    const seen: Array<{
+      prompt: string;
+      affinity?: string;
+      contextLength?: number;
+    }> = [];
+    const snapshots: Array<{ workers: Array<Record<string, any>> }> = [];
+    const llm = {
+      title: "Fake",
+      model: "fake",
+      providerName: "ollama",
+      apiBase: "http://localhost:11434",
+      trainedContextLength: 128000,
+      loadedContextLength: 8192,
+      effectiveContextLength: 8192,
+      knownContextLength: 8192,
+      modelWeightsMiB: 3000,
+      kvCacheBytesPerToken: 131072,
+      routing: {
+        deviceIds: ["gpu0"],
+        devices: [
+          { id: "gpu0", vramFreeMiB: 5192, vramTotalMiB: 8192 },
+        ],
+      },
+      countTokens: (text: string) => Math.ceil(text.length / 4),
+      async *streamChat(messages: any[], _signal: unknown, options: any) {
+        seen.push({
+          prompt: JSON.stringify(messages),
+          affinity: options?.affinitySessionId,
+          contextLength: options?.contextLength,
+        });
+        yield {
+          role: "assistant",
+          content: "",
+          usage: { promptTokens: 100, completionTokens: 20 },
+          toolCalls: [
+            {
+              id: `call-${seen.length}`,
+              type: "function",
+              function: {
+                name: "submit_result",
+                arguments: JSON.stringify({
+                  summary: "done",
+                  findings: [{ claim: "done", evidence: [] }],
+                  filesRead: [],
+                  blockers: [],
+                }),
+              },
+            },
+          ],
+        };
+      },
+    } as never;
+    const orchestrator = new SubagentOrchestrator({
+      llm,
+      tools: [],
+      executeTool: async () => "ok",
+      recordDir: recordDir(),
+      maxWorkers: 3,
+      capacitySnapshot: {
+        schemaVersion: 1,
+        kind: "model-host",
+        poolKey: "model-host:local:local-host",
+        origin: "local",
+        capacity: 3,
+        status: "trusted",
+        reasons: [],
+        source: "test",
+        overrideMeasurementRef: "test",
+        explanation: "test",
+      } as never,
+      onSnapshot: (snapshot) =>
+        snapshots.push(structuredClone(snapshot) as never),
+    });
+    const snapshot = await orchestrator.startRun(
+      [
+        { workerId: "a", title: "A", prompt: "alpha only" },
+        { workerId: "b", title: "B", prompt: "beta only" },
+      ],
+      { sessionId: "parent", toolCallId: "t" },
+    );
+    expect(seen).toHaveLength(2);
+    expect(seen[0].prompt).toContain("alpha only");
+    expect(seen[0].prompt).not.toContain("beta only");
+    expect(seen[1].prompt).toContain("beta only");
+    expect(seen[0].affinity).not.toBe(seen[1].affinity);
+    expect(seen.map((entry) => entry.contextLength)).toEqual([32768, 32768]);
+    for (const worker of snapshot.workers) {
+      expect(worker.fleet?.context?.allocatedTokens).toBe(32768);
+      expect(worker.fleet?.context?.inputTokens).toBe(100);
+      expect(worker.fleet?.context?.outputTokens).toBe(20);
+      expect(worker.fleet?.context?.evidence?.measuredSlots).toBe(1);
+      expect(worker.modelLocation).toBe("Local");
+    }
+    const queued = snapshots.flatMap((entry) => entry.workers).find(
+      (worker) => worker.workerId === "b" && worker.waitingReason,
+    );
+    expect(queued?.waitingReason).toContain("32768 token slot");
+    expect(queued?.fleet?.context?.queued).toBe(true);
+  });
+});

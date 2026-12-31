@@ -505,14 +505,27 @@ export class AsyncRunRegistry {
             status: (TERMINAL_WORKER_STATUSES.has(worker.status as never)
               ? worker.status
               : "interrupted") as never,
-            modelTitle: "unknown (restored)",
-            modelLocation: "unknown",
-            elapsedMs: 0,
-            tokensUsed: 0,
-            contextTokens: 0,
+            modelTitle:
+              worker.modelTitle ??
+              worker.fleet?.modelTitle ??
+              "unknown (restored)",
+            modelLocation:
+              worker.modelLocation ??
+              (worker.fleet
+                ? worker.fleet.origin === "ssh"
+                  ? `SSH ${worker.fleet.machine}`
+                  : worker.fleet.machine
+                : "unknown"),
+            elapsedMs: worker.elapsedMs ?? 0,
+            tokensUsed: worker.tokensUsed ?? 0,
+            contextTokens: worker.contextTokens ?? 0,
             toolsAllowed: [],
             toolsCalled: [],
             validationFailures: 0,
+            waitingReason: worker.waitingReason,
+            scheduling: worker.scheduling,
+            routing: worker.routing,
+            fleet: worker.fleet,
             error: run.settled
               ? undefined
               : `Interrupted: restored from journal after restart. ${run.reason}`,

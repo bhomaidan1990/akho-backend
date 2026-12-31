@@ -1133,3 +1133,58 @@ describe("chooseFleetModel placement discipline", () => {
     expect(picks.filter((pick) => pick === "local").length).toBeGreaterThanOrEqual(1);
   });
 });
+
+describe("measured fleet placement majority", () => {
+  it("gives the stronger measured device the majority at 32K", async () => {
+    const { chooseFleetModel, fleetMachineForModel } =
+      await import("./delegateResearch");
+    const base = {
+      providerName: "ollama",
+      capabilities: { tools: true, uploadImage: false },
+      getConfigurationStatus: () => LLMConfigurationStatuses.VALID,
+      countTokens: (text: string) => Math.ceil(text.length / 4),
+      trainedContextLength: 128000,
+      loadedContextLength: 8192,
+      effectiveContextLength: 8192,
+      modelWeightsMiB: 5000,
+      kvCacheBytesPerToken: 131072,
+    };
+    const weak = {
+      ...base,
+      title: "weak",
+      model: "m-weak",
+      apiBase: "http://localhost:11434",
+      routing: {
+        devices: [{ id: "gpu0", vramFreeMiB: 7192, vramTotalMiB: 12288 }],
+      },
+    };
+    const strong = {
+      ...base,
+      title: "strong",
+      model: "m-strong",
+      apiBase: "http://127.0.0.1:18100",
+      origin: "ssh",
+      originName: "remote-box",
+      routing: {
+        devices: [{ id: "gpu0", vramFreeMiB: 15480, vramTotalMiB: 20480 }],
+      },
+    };
+    const assigned = new Map<string, number>();
+    const picks: string[] = [];
+    for (let i = 0; i < 4; i++) {
+      const picked = chooseFleetModel({
+        task: { budget: { contextTokens: 32768 } },
+        models: [weak, strong] as never,
+        selected: weak as never,
+        assignedByMachine: assigned,
+        capacityForMachine: () => 1,
+        workerCount: 4,
+      });
+      const machine = fleetMachineForModel(picked);
+      picks.push(machine);
+      assigned.set(machine, (assigned.get(machine) ?? 0) + 1);
+    }
+    expect(picks.filter((pick) => pick === "remote-box").length).toBe(3);
+    expect(picks.filter((pick) => pick === "local").length).toBe(1);
+  });
+});

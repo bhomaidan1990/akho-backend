@@ -384,7 +384,7 @@ describe("local delegation journal recovery", () => {
     });
     expect(events.some((event) => event.payload.unsubmitted && event.payload.endpointId === "machine-a:swarm")).toBe(true);
     expect([...new Set(events.map((event) => event.payload.externalTaskId).filter(Boolean))]).toEqual(["ext-b"]);
-    expect(affinity.get("session-failover")).toMatchObject({ endpointId: "machine-b:swarm", deviceId: "machine-b:gpu0", instanceId: "inst-b", modelId: "model-b", state: "pinned" });
+    expect(affinity.get("worker:run-failover:sum:1")).toMatchObject({ endpointId: "machine-b:swarm", deviceId: "machine-b:gpu0", instanceId: "inst-b", modelId: "model-b", state: "pinned" });
   });
 
   it("recovery resolves endpoint with journaled kind, no hardcoded capability", async () => {

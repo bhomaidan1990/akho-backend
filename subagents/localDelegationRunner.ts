@@ -18,6 +18,7 @@ import {
   mcpPresetToolPolicy,
 } from "../internal/context/mcp/mcpPresets";
 import {
+  allocateWorkerFleetContext,
   emptyWorkerResult,
   workerFleetProvenance,
   WorkerResult,
@@ -663,6 +664,7 @@ export function createLocalDelegationSubtaskRunner(deps: {
   sessionId?: string;
   scheduler?: LocalDelegationGate;
   fleetScheduler?: FleetScheduler;
+  minContextTokens?: number;
 }): SubtaskRunner {
   return async (args) => {
     const request = localDelegationRequestForSubtask(args.subtask, args.prompt);
@@ -710,6 +712,18 @@ export function createLocalDelegationSubtaskRunner(deps: {
             modelId: prior.modelId ?? prior.endpointId ?? "local-swarm",
             modelTitle: prior.modelId ?? prior.endpointId ?? "local-swarm",
             result,
+            context: allocateWorkerFleetContext({
+              endpointId: prior.endpointId,
+              deviceId: prior.deviceId,
+              instanceId: prior.instanceId,
+              modelId: prior.modelId ?? prior.endpointId ?? "local-swarm",
+              workerId: args.subtask.id,
+              runId: deps.runId,
+              attempt: args.attempt,
+              budgetTokens: args.subtask.budget.contextTokens,
+              minContextTokens: deps.minContextTokens,
+              provider: "local-swarm",
+            }),
           }),
           result, mode: "read",
         };
@@ -722,6 +736,53 @@ export function createLocalDelegationSubtaskRunner(deps: {
     const startedAt = Date.now();
     const workerId = args.subtask.id;
     let endpoint: LocalSwarmEndpoint = probe;
+    const workerSessionId = `worker:${encodeURIComponent(deps.runId)}:${encodeURIComponent(workerId)}:${args.attempt}`;
+    const contextFor = (selected: LocalSwarmEndpoint) => {
+      const registryEndpoint = globalInferenceRegistry
+        .list()
+        .find((entry) => entry.id === selected.endpointId);
+      const model = registryEndpoint?.models.find(
+        (entry) =>
+          entry.id === (selected.modelId ?? entry.id) &&
+          (selected.instanceId === undefined ||
+            entry.instanceId === selected.instanceId),
+      );
+      const device = registryEndpoint?.devices?.find(
+        (entry) => entry.id === (selected.deviceId ?? model?.deviceIds?.[0]),
+      );
+      return allocateWorkerFleetContext({
+        endpointId: selected.endpointId,
+        deviceId: selected.deviceId ?? device?.id,
+        instanceId: selected.instanceId ?? model?.instanceId,
+        modelId: selected.modelId ?? model?.id ?? selected.endpointId,
+        workerId,
+        runId: deps.runId,
+        attempt: args.attempt,
+        budgetTokens: args.subtask.budget.contextTokens,
+        minContextTokens: deps.minContextTokens,
+        requirement: {
+          taskTokens: Math.ceil(args.prompt.length / 4),
+          evidenceTokens: 4096,
+          outputReserveTokens: 4096,
+          safetyTokens: 1024,
+        },
+        trainedContextTokens: model?.trainedContextTokens,
+        loadedContextTokens: model?.loadedContextTokens,
+        configuredContextTokens: model?.configuredContextTokens,
+        effectiveContextTokens: model?.effectiveContextTokens,
+        modelContextTokens: model?.contextTokens,
+        contextPerSlot: model?.contextPerSlot,
+        parallelSlots: model?.parallelSlots ?? device?.parallelSlots,
+        activeSlots: model?.active ?? device?.active ?? registryEndpoint?.active,
+        vramFreeMiB: device?.vramFreeMiB ?? registryEndpoint?.vramFreeMiB,
+        vramTotalMiB: device?.vramTotalMiB ?? registryEndpoint?.vramTotalMiB,
+        vramPerSlotMiB: model?.vramPerSlotMiB,
+        modelWeightsMiB: model?.modelWeightsMiB,
+        kvCacheBytesPerToken: model?.kvCacheBytesPerToken,
+        provider: registryEndpoint?.kind ?? "local-swarm",
+        observedAt: registryEndpoint?.observedAt,
+      });
+    };
     const snapshot = (
       status: WorkerSnapshot["status"],
       result?: WorkerResult,
@@ -754,6 +815,7 @@ export function createLocalDelegationSubtaskRunner(deps: {
         modelId: endpoint.modelId ?? endpoint.endpointId,
         modelTitle: endpoint.modelId ?? endpoint.endpointId,
         result,
+        context: contextFor(endpoint),
       }),
       result,
       mode: "read",
@@ -850,7 +912,7 @@ export function createLocalDelegationSubtaskRunner(deps: {
           grant = await fleet.acquire({
             priority: "background", idempotent: true, kind: "local-swarm",
             capability: request.kind, fairnessKey: deps.runId,
-            sessionId: deps.sessionId, endpointId: prior.externalTaskId || prior.uncertain ? prior.endpointId : undefined,
+            sessionId: workerSessionId, minContextTokens: deps.minContextTokens ?? 32768, endpointId: prior.externalTaskId || prior.uncertain ? prior.endpointId : undefined,
             modelId: prior.externalTaskId || prior.uncertain ? prior.modelId : undefined,
             excludeRoutes, wait: true,
             queueTimeoutMs: Math.max(1000, args.subtask.budget.timeSeconds * 1000),

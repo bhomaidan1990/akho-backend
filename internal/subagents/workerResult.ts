@@ -617,6 +617,470 @@ export interface WorkerRoutingTrace {
 }
 
 
+export interface WorkerFleetContextEvidence {
+  provider?: string;
+  loadedContextTokens?: number;
+  configuredContextTokens?: number;
+  contextPerSlot?: number;
+  parallelSlots?: number;
+  activeSlots?: number;
+  vramFreeMiB?: number;
+  vramTotalMiB?: number;
+  vramPerSlotMiB?: number;
+  modelWeightsMiB?: number;
+  kvCacheBytesPerToken?: number;
+  kvCacheMiBPerSlot?: number;
+  requiredVramMiBPerSlot?: number;
+  measuredSlots?: number;
+  capacityScore?: number;
+  observedAt?: number;
+}
+
+export interface WorkerContextRequirement {
+  systemTokens: number;
+  toolTokens: number;
+  taskTokens: number;
+  evidenceTokens: number;
+  outputReserveTokens: number;
+  safetyTokens: number;
+  requiredTokens: number;
+}
+
+/** Per-worker context allocation, isolated from every other worker. */
+export interface WorkerFleetContext {
+  allocationKey: string;
+  sessionId: string;
+  allocatedTokens: number;
+  requestedTokens: number;
+  budgetTokens: number;
+  usedTokens: number;
+  inputTokens: number;
+  outputTokens: number;
+  modelContextTokens?: number;
+  effectiveContextTokens?: number;
+  requirement: WorkerContextRequirement;
+  source:
+    | "measured"
+    | "effective"
+    | "loaded"
+    | "configured"
+    | "context-per-slot"
+    | "model"
+    | "unknown";
+  isolation: "worker";
+  queued?: boolean;
+  queueReason?: string;
+  fallbackReason?: string;
+  evidence?: WorkerFleetContextEvidence;
+}
+
+export const WORKER_MIN_CONTEXT_TOKENS = 32768;
+
+const validTokens = (value: number | undefined): number | undefined =>
+  value !== undefined && Number.isSafeInteger(value) && value > 0
+    ? value
+    : undefined;
+const countTokens = (value: number | undefined): number =>
+  value !== undefined && Number.isFinite(value) && value > 0
+    ? Math.floor(value)
+    : 0;
+
+/**
+ * Measured parallel slots at one requested window. Weights are shared
+ * once per loaded instance, KV cache is per slot. Free VRAM bounds
+ * additional slots, total VRAM bounds all slots for the instance.
+ * Unknown inputs stay unknown, never a guessed slot count.
+ */
+export function measuredContextSlots(args: {
+  requestedTokens: number;
+  vramFreeMiB?: number;
+  vramTotalMiB?: number;
+  modelWeightsMiB?: number;
+  kvCacheBytesPerToken?: number;
+  vramPerSlotMiB?: number;
+  parallelSlots?: number;
+  activeSlots?: number;
+}): {
+  kvCacheMiBPerSlot?: number;
+  requiredVramMiBPerSlot?: number;
+  measuredSlots?: number;
+  capacityScore: number;
+} {
+  const kvBytes = validTokens(args.kvCacheBytesPerToken);
+  const kvCacheMiBPerSlot = kvBytes
+    ? Math.ceil((kvBytes * args.requestedTokens) / (1024 * 1024))
+    : undefined;
+  const requiredVramMiBPerSlot =
+    kvCacheMiBPerSlot ?? validTokens(args.vramPerSlotMiB);
+  const weights = countTokens(args.modelWeightsMiB);
+  const candidates: number[] = [];
+  if (validTokens(args.parallelSlots)) {
+    candidates.push(validTokens(args.parallelSlots)!);
+  }
+  if (requiredVramMiBPerSlot && args.vramTotalMiB !== undefined) {
+    candidates.push(
+      Math.max(
+        0,
+        Math.floor(
+          (Math.max(0, args.vramTotalMiB - weights) /
+            requiredVramMiBPerSlot),
+        ),
+      ),
+    );
+  }
+  if (requiredVramMiBPerSlot && args.vramFreeMiB !== undefined) {
+    candidates.push(
+      countTokens(args.activeSlots) +
+        Math.floor(Math.max(0, args.vramFreeMiB) / requiredVramMiBPerSlot),
+    );
+  }
+  const measuredSlots = candidates.length
+    ? Math.min(...candidates)
+    : undefined;
+  return {
+    ...(kvCacheMiBPerSlot ? { kvCacheMiBPerSlot } : {}),
+    ...(requiredVramMiBPerSlot ? { requiredVramMiBPerSlot } : {}),
+    ...(measuredSlots !== undefined ? { measuredSlots } : {}),
+    capacityScore:
+      (measuredSlots ?? 0) * 1_000_000 +
+      Math.min(999_999, countTokens(args.vramFreeMiB)),
+  };
+}
+
+/**
+ * Allocate one worker window: max(configured floor, task estimate),
+ * capped only by a model or provider hard limit. A loaded window
+ * below the floor is not a hard limit when trained context supports
+ * growth, the request asks the provider for the allocated window.
+ * Capacity shortfall queues the worker at the full allocation
+ * instead of shrinking it to a tiny context.
+ */
+export function allocateWorkerFleetContext(args: {
+  endpointId?: string;
+  deviceId?: string;
+  instanceId?: string;
+  modelId: string;
+  workerId: string;
+  runId?: string;
+  attempt?: number;
+  budgetTokens?: number;
+  minContextTokens?: number;
+  requirement?: Partial<Omit<WorkerContextRequirement, "requiredTokens">>;
+  trainedContextTokens?: number;
+  loadedContextTokens?: number;
+  configuredContextTokens?: number;
+  effectiveContextTokens?: number;
+  modelContextTokens?: number;
+  contextPerSlot?: number;
+  parallelSlots?: number;
+  activeSlots?: number;
+  vramFreeMiB?: number;
+  vramTotalMiB?: number;
+  vramPerSlotMiB?: number;
+  modelWeightsMiB?: number;
+  kvCacheBytesPerToken?: number;
+  provider?: string;
+  observedAt?: number;
+  usedTokens?: number;
+  inputTokens?: number;
+  outputTokens?: number;
+}): WorkerFleetContext {
+  const enc = (value: string | undefined) =>
+    encodeURIComponent(value?.trim() ?? "");
+  const attempt = validTokens(args.attempt) ?? 1;
+  const sessionId = `worker:${enc(args.runId ?? "run")}:${enc(args.workerId)}:${attempt}`;
+  const allocationKey = `fleet-context:${enc(args.endpointId)}/${enc(args.deviceId)}/${enc(args.instanceId)}/${enc(args.modelId)}/${sessionId}`;
+  const requirement: WorkerContextRequirement = {
+    systemTokens: countTokens(args.requirement?.systemTokens),
+    toolTokens: countTokens(args.requirement?.toolTokens),
+    taskTokens: countTokens(args.requirement?.taskTokens),
+    evidenceTokens: countTokens(args.requirement?.evidenceTokens),
+    outputReserveTokens: countTokens(args.requirement?.outputReserveTokens),
+    safetyTokens: countTokens(args.requirement?.safetyTokens),
+    requiredTokens: 0,
+  };
+  requirement.requiredTokens =
+    requirement.systemTokens +
+    requirement.toolTokens +
+    requirement.taskTokens +
+    requirement.evidenceTokens +
+    requirement.outputReserveTokens +
+    requirement.safetyTokens;
+  const floor = validTokens(args.minContextTokens) ?? WORKER_MIN_CONTEXT_TOKENS;
+  const budgetTokens = Math.max(
+    validTokens(args.budgetTokens) ?? 0,
+    requirement.requiredTokens,
+    floor,
+  );
+  const requestedTokens = Math.max(floor, budgetTokens);
+  const trained = validTokens(args.trainedContextTokens);
+  const loaded = validTokens(args.loadedContextTokens);
+  const configured = validTokens(args.configuredContextTokens);
+  const effective = validTokens(args.effectiveContextTokens);
+  const modelContext = validTokens(args.modelContextTokens) ?? trained;
+  const perSlot = validTokens(args.contextPerSlot);
+  const parallelSlots = validTokens(args.parallelSlots);
+  const activeSlots = countTokens(args.activeSlots);
+  const measured = measuredContextSlots({
+    requestedTokens,
+    vramFreeMiB: args.vramFreeMiB,
+    vramTotalMiB: args.vramTotalMiB,
+    modelWeightsMiB: args.modelWeightsMiB,
+    kvCacheBytesPerToken: args.kvCacheBytesPerToken,
+    vramPerSlotMiB: args.vramPerSlotMiB,
+    parallelSlots,
+    activeSlots,
+  });
+  // Hard caps only: trained max, explicit user window, per-slot window.
+  // Loaded or effective below the floor can grow on request when the
+  // trained max allows it, so they are evidence, not a cap.
+  const hardCaps: Array<{
+    value: number;
+    source: WorkerFleetContext["source"];
+  }> = [];
+  if (trained) hardCaps.push({ value: trained, source: "model" });
+  if (configured) hardCaps.push({ value: configured, source: "configured" });
+  if (perSlot) hardCaps.push({ value: perSlot, source: "context-per-slot" });
+  const hardCap = hardCaps.sort((a, b) => a.value - b.value)[0];
+  const knownWindow = effective ?? loaded ?? modelContext;
+  let allocatedTokens = hardCap
+    ? Math.min(requestedTokens, hardCap.value)
+    : knownWindow
+      ? Math.min(requestedTokens, Math.max(knownWindow, requestedTokens))
+      : 0;
+  if (!hardCap && knownWindow && knownWindow >= requestedTokens) {
+    allocatedTokens = requestedTokens;
+  }
+  const evidence: WorkerFleetContextEvidence = {
+    ...(args.provider?.trim()
+      ? { provider: args.provider.trim().slice(0, 128) }
+      : {}),
+    ...(loaded ? { loadedContextTokens: loaded } : {}),
+    ...(configured ? { configuredContextTokens: configured } : {}),
+    ...(perSlot ? { contextPerSlot: perSlot } : {}),
+    ...(parallelSlots ? { parallelSlots } : {}),
+    activeSlots,
+    ...(args.vramFreeMiB !== undefined && Number.isFinite(args.vramFreeMiB)
+      ? { vramFreeMiB: Math.max(0, Math.floor(args.vramFreeMiB)) }
+      : {}),
+    ...(validTokens(args.vramTotalMiB)
+      ? { vramTotalMiB: validTokens(args.vramTotalMiB) }
+      : {}),
+    ...(validTokens(args.vramPerSlotMiB)
+      ? { vramPerSlotMiB: validTokens(args.vramPerSlotMiB) }
+      : {}),
+    ...(validTokens(args.modelWeightsMiB)
+      ? { modelWeightsMiB: validTokens(args.modelWeightsMiB) }
+      : {}),
+    ...(validTokens(args.kvCacheBytesPerToken)
+      ? { kvCacheBytesPerToken: validTokens(args.kvCacheBytesPerToken) }
+      : {}),
+    ...(measured.kvCacheMiBPerSlot
+      ? { kvCacheMiBPerSlot: measured.kvCacheMiBPerSlot }
+      : {}),
+    ...(measured.requiredVramMiBPerSlot
+      ? { requiredVramMiBPerSlot: measured.requiredVramMiBPerSlot }
+      : {}),
+    ...(measured.measuredSlots !== undefined
+      ? { measuredSlots: measured.measuredSlots }
+      : {}),
+    capacityScore: measured.capacityScore,
+    ...(args.observedAt !== undefined &&
+    Number.isFinite(args.observedAt) &&
+    args.observedAt > 0
+      ? { observedAt: args.observedAt }
+      : {}),
+  };
+  const proof =
+    `trained ${trained ?? "unknown"}, loaded ${loaded ?? "unknown"}, ` +
+    `effective ${effective ?? "unknown"}, contextPerSlot ${perSlot ?? "unknown"}, ` +
+    `parallelSlots ${parallelSlots ?? "unknown"}, activeSlots ${activeSlots}, ` +
+    `measuredSlots ${measured.measuredSlots ?? "unknown"}, ` +
+    `weights ${evidence.modelWeightsMiB ?? "unknown"} MiB, ` +
+    `KV ${evidence.kvCacheBytesPerToken ?? "unknown"} bytes/token, ` +
+    `KV/slot ${measured.kvCacheMiBPerSlot ?? "unknown"} MiB, ` +
+    `VRAM free ${evidence.vramFreeMiB ?? "unknown"}/${evidence.vramTotalMiB ?? "unknown"} MiB, ` +
+    `provider ${evidence.provider ?? "unknown"}`;
+  let queued = false;
+  let queueReason: string | undefined;
+  let fallbackReason: string | undefined;
+  const kvBytes = validTokens(args.kvCacheBytesPerToken);
+  if (
+    allocatedTokens >= requestedTokens &&
+    measured.measuredSlots === 0 &&
+    kvBytes &&
+    args.vramTotalMiB !== undefined
+  ) {
+    const fitTokens = Math.floor(
+      (Math.max(0, args.vramTotalMiB - countTokens(args.modelWeightsMiB)) *
+        1024 *
+        1024) /
+        kvBytes,
+    );
+    if (fitTokens < requestedTokens) {
+      allocatedTokens = Math.max(0, fitTokens);
+      fallbackReason =
+        `Allocated ${allocatedTokens} of requested ${requestedTokens} tokens: ` +
+        `device VRAM hard limit fits ${fitTokens} tokens at this KV size; ${proof}.`;
+    }
+  }
+  if (allocatedTokens < requestedTokens && !fallbackReason) {
+    fallbackReason =
+      `Allocated ${allocatedTokens} of requested ${requestedTokens} tokens: ` +
+      `${hardCap ? `${hardCap.source} hard limit is ${hardCap.value}` : "no live model context was reported"}; ${proof}.`;
+  } else if (
+    measured.measuredSlots !== undefined &&
+    activeSlots >= measured.measuredSlots
+  ) {
+    queued = true;
+    queueReason =
+      `Queued for a ${allocatedTokens} token slot: ${activeSlots} active, ` +
+      `${measured.measuredSlots} measured slots at this window; ${proof}.`;
+  }
+  const source: WorkerFleetContext["source"] =
+    allocatedTokens >= requestedTokens &&
+    measured.measuredSlots !== undefined &&
+    measured.measuredSlots > 0
+      ? "measured"
+      : hardCap && allocatedTokens === hardCap.value
+        ? hardCap.source
+        : effective
+          ? "effective"
+          : loaded
+            ? "loaded"
+            : modelContext
+              ? "model"
+              : "unknown";
+  return {
+    allocationKey,
+    sessionId,
+    allocatedTokens,
+    requestedTokens,
+    budgetTokens,
+    usedTokens: countTokens(args.usedTokens),
+    inputTokens: countTokens(args.inputTokens),
+    outputTokens: countTokens(args.outputTokens),
+    ...(modelContext ? { modelContextTokens: modelContext } : {}),
+    ...(hardCap
+      ? { effectiveContextTokens: Math.min(hardCap.value, allocatedTokens || hardCap.value) }
+      : knownWindow
+        ? { effectiveContextTokens: knownWindow }
+        : {}),
+    requirement,
+    source,
+    isolation: "worker",
+    ...(queued ? { queued, queueReason } : {}),
+    ...(fallbackReason ? { fallbackReason } : {}),
+    evidence,
+  };
+}
+
+export function normalizeWorkerFleetContext(
+  value: WorkerFleetContext | undefined,
+): WorkerFleetContext | undefined {
+  if (!value || value.isolation !== "worker") return undefined;
+  const bounded = (text: string | undefined, max: number) => {
+    const trimmed = text?.trim().slice(0, max);
+    return trimmed ? trimmed : undefined;
+  };
+  const allocationKey = bounded(value.allocationKey, 1024);
+  const sessionId = bounded(value.sessionId, 512);
+  if (!allocationKey || !sessionId) return undefined;
+  const count = (n: number | undefined) =>
+    n !== undefined && Number.isFinite(n) && n > 0
+      ? Math.min(Math.floor(n), 10_000_000)
+      : 0;
+  const evidenceKeys = [
+    "loadedContextTokens",
+    "configuredContextTokens",
+    "contextPerSlot",
+    "parallelSlots",
+    "activeSlots",
+    "vramFreeMiB",
+    "vramTotalMiB",
+    "vramPerSlotMiB",
+    "modelWeightsMiB",
+    "kvCacheBytesPerToken",
+    "kvCacheMiBPerSlot",
+    "requiredVramMiBPerSlot",
+    "measuredSlots",
+    "capacityScore",
+    "observedAt",
+  ] as const;
+  const evidence = value.evidence
+    ? {
+        ...(bounded(value.evidence.provider, 128)
+          ? { provider: bounded(value.evidence.provider, 128) }
+          : {}),
+        ...Object.fromEntries(
+          evidenceKeys
+            .filter(
+              (key) =>
+                value.evidence![key] !== undefined &&
+                Number.isFinite(value.evidence![key]) &&
+                value.evidence![key]! >= 0,
+            )
+            .map((key) => [key, Math.floor(value.evidence![key]!)]),
+        ),
+      }
+    : undefined;
+  const req = value.requirement;
+  const requirement: WorkerContextRequirement = {
+    systemTokens: count(req?.systemTokens),
+    toolTokens: count(req?.toolTokens),
+    taskTokens: count(req?.taskTokens),
+    evidenceTokens: count(req?.evidenceTokens),
+    outputReserveTokens: count(req?.outputReserveTokens),
+    safetyTokens: count(req?.safetyTokens),
+    requiredTokens: 0,
+  };
+  requirement.requiredTokens =
+    count(req?.requiredTokens) ||
+    requirement.systemTokens +
+      requirement.toolTokens +
+      requirement.taskTokens +
+      requirement.evidenceTokens +
+      requirement.outputReserveTokens +
+      requirement.safetyTokens;
+  return {
+    allocationKey,
+    sessionId,
+    allocatedTokens: count(value.allocatedTokens),
+    requestedTokens: count(value.requestedTokens) || count(value.allocatedTokens),
+    budgetTokens: count(value.budgetTokens),
+    usedTokens: count(value.usedTokens),
+    inputTokens: count(value.inputTokens),
+    outputTokens: count(value.outputTokens),
+    ...(validTokens(value.modelContextTokens)
+      ? { modelContextTokens: validTokens(value.modelContextTokens) }
+      : {}),
+    ...(validTokens(value.effectiveContextTokens)
+      ? { effectiveContextTokens: validTokens(value.effectiveContextTokens) }
+      : {}),
+    requirement,
+    source: [
+      "measured",
+      "effective",
+      "loaded",
+      "configured",
+      "context-per-slot",
+      "model",
+      "unknown",
+    ].includes(value.source)
+      ? value.source
+      : "unknown",
+    isolation: "worker",
+    ...(value.queued ? { queued: true } : {}),
+    ...(bounded(value.queueReason, 1024)
+      ? { queueReason: bounded(value.queueReason, 1024) }
+      : {}),
+    ...(bounded(value.fallbackReason, 1024)
+      ? { fallbackReason: bounded(value.fallbackReason, 1024) }
+      : {}),
+    ...(evidence && Object.keys(evidence).length ? { evidence } : {}),
+  };
+}
+
 export interface WorkerFleetProvenance {
   agentId: string;
   machine: string;
@@ -630,6 +1094,7 @@ export interface WorkerFleetProvenance {
   status: WorkerStatus;
   resultSummary?: string;
   blocker?: string;
+  context?: WorkerFleetContext;
 }
 
 
@@ -647,6 +1112,7 @@ export function workerFleetProvenance(args: {
   result?: WorkerResult;
   waitingReason?: string;
   error?: string;
+  context?: WorkerFleetContext;
 }): WorkerFleetProvenance | undefined {
   const bounded = (value: string | undefined, max: number) => {
     const text = value?.trim().slice(0, max);
@@ -683,6 +1149,9 @@ export function workerFleetProvenance(args: {
       ? { resultSummary: bounded(args.result?.summary, 1200) }
       : {}),
     ...(blocker ? { blocker } : {}),
+    ...(normalizeWorkerFleetContext(args.context)
+      ? { context: normalizeWorkerFleetContext(args.context) }
+      : {}),
   };
 }
 
@@ -878,6 +1347,71 @@ export const workerSnapshotSchema = z.object({
       status: workerStatusSchema,
       resultSummary: z.string().max(1200).optional(),
       blocker: z.string().max(1024).optional(),
+      context: z
+        .object({
+          allocationKey: z.string().min(1).max(1024),
+          sessionId: z.string().min(1).max(512),
+          allocatedTokens: z.number().int().min(0).max(10_000_000),
+          requestedTokens: z.number().int().min(0).max(10_000_000),
+          budgetTokens: z.number().int().min(0).max(10_000_000),
+          usedTokens: z.number().int().min(0).max(10_000_000),
+          inputTokens: z.number().int().min(0).max(10_000_000),
+          outputTokens: z.number().int().min(0).max(10_000_000),
+          modelContextTokens: z.number().int().min(1).max(10_000_000).optional(),
+          effectiveContextTokens: z
+            .number()
+            .int()
+            .min(1)
+            .max(10_000_000)
+            .optional(),
+          requirement: z
+            .object({
+              systemTokens: z.number().int().min(0),
+              toolTokens: z.number().int().min(0),
+              taskTokens: z.number().int().min(0),
+              evidenceTokens: z.number().int().min(0),
+              outputReserveTokens: z.number().int().min(0),
+              safetyTokens: z.number().int().min(0),
+              requiredTokens: z.number().int().min(0),
+            })
+            .strict(),
+          source: z.enum([
+            "measured",
+            "effective",
+            "loaded",
+            "configured",
+            "context-per-slot",
+            "model",
+            "unknown",
+          ]),
+          isolation: z.literal("worker"),
+          queued: z.boolean().optional(),
+          queueReason: z.string().max(1024).optional(),
+          fallbackReason: z.string().max(1024).optional(),
+          evidence: z
+            .object({
+              provider: z.string().max(128).optional(),
+              loadedContextTokens: z.number().int().min(0).optional(),
+              configuredContextTokens: z.number().int().min(0).optional(),
+              contextPerSlot: z.number().int().min(0).optional(),
+              parallelSlots: z.number().int().min(0).optional(),
+              activeSlots: z.number().int().min(0).optional(),
+              vramFreeMiB: z.number().int().min(0).optional(),
+              vramTotalMiB: z.number().int().min(0).optional(),
+              vramPerSlotMiB: z.number().int().min(0).optional(),
+              modelWeightsMiB: z.number().int().min(0).optional(),
+              kvCacheBytesPerToken: z.number().int().min(0).optional(),
+              kvCacheMiBPerSlot: z.number().int().min(0).optional(),
+              requiredVramMiBPerSlot: z.number().int().min(0).optional(),
+              measuredSlots: z.number().int().min(0).optional(),
+              capacityScore: z.number().int().min(0).optional(),
+              observedAt: z.number().min(0).optional(),
+            })
+            .strict()
+            .optional(),
+        })
+        .strict()
+        .optional(),
     })
     .strict()
     .optional(),

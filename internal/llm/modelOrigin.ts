@@ -4,6 +4,7 @@ import type { ModelOrigin } from "./modelRouter";
 export interface ModelOriginMetadata {
   apiBase?: string | null;
   origin?: string | null;
+  originName?: string | null;
   providerName?: string | null;
   provider?: string | null;
 }
@@ -18,6 +19,7 @@ export function resolveModelOrigin(
     provider: metadata.providerName ?? metadata.provider,
     apiBase: metadata.apiBase,
     origin: metadata.origin,
+    originName: metadata.originName,
   });
   return kind === "unknown" ? "unknown" : (kind.split("/")[0] as ModelOrigin);
 }

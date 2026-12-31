@@ -1,4 +1,5 @@
 import { globalAdmissionManager, ReservationManager } from "./admission";
+import { measuredContextSlots } from "./workerResult";
 
 export type InferenceEndpointKind = "llamarack" | "ollama" | "cloud" | "local-swarm" | "other";
 export interface InferenceDevice {
@@ -8,8 +9,10 @@ export interface InferenceDevice {
 }
 export interface InferenceModel {
   id: string; selectionId?: string; instanceId?: string; contextTokens?: number; capabilities?: string[];
+  trainedContextTokens?: number; loadedContextTokens?: number; configuredContextTokens?: number; effectiveContextTokens?: number;
   deviceIds?: string[]; parallelSlots?: number; active?: number; idleSince?: number;
   vramPerSlotMiB?: number; contextPerSlot?: number;
+  modelWeightsMiB?: number; kvCacheBytesPerToken?: number;
 }
 export interface InferenceProvenance {
   endpointId: string; deviceId?: string; instanceId?: string; modelId: string; selectionId?: string;
@@ -217,7 +220,7 @@ export class MultiMachineInferenceRegistry {
         capacity: e.capacity, active: e.active, queueDepth: e.queueDepth ?? 0,
         latencyMs: e.latencyMs, vramFreeMiB: e.vramFreeMiB, vramTotalMiB: e.vramTotalMiB,
         observedAt: e.observedAt,
-        models: e.models.map((m) => ({ id: m.id, selectionId: m.selectionId, instanceId: m.instanceId, contextTokens: m.contextTokens, deviceIds: m.deviceIds, parallelSlots: m.parallelSlots, active: m.active ?? 0 })),
+        models: e.models.map((m) => ({ id: m.id, selectionId: m.selectionId, instanceId: m.instanceId, contextTokens: m.contextTokens, trainedContextTokens: m.trainedContextTokens, loadedContextTokens: m.loadedContextTokens, configuredContextTokens: m.configuredContextTokens, effectiveContextTokens: m.effectiveContextTokens, contextPerSlot: m.contextPerSlot, vramPerSlotMiB: m.vramPerSlotMiB, modelWeightsMiB: m.modelWeightsMiB, kvCacheBytesPerToken: m.kvCacheBytesPerToken, deviceIds: m.deviceIds, parallelSlots: m.parallelSlots, active: m.active ?? 0 })),
         devices: (e.devices ?? []).map((d) => ({ ...d })),
       })),
       lastRoutes: [...this.lastRoutes],
@@ -271,7 +274,8 @@ export class MultiMachineInferenceRegistry {
         if (request.selectionId && model.selectionId !== request.selectionId) continue;
         if (request.instanceId && model.instanceId !== request.instanceId) continue;
         if (request.capability && !(model.capabilities ?? []).includes(request.capability)) continue;
-        if (request.minContextTokens !== undefined && (model.contextTokens === undefined || model.contextTokens < request.minContextTokens)) continue;
+        const hardContext = model.trainedContextTokens ?? model.configuredContextTokens ?? model.contextPerSlot ?? model.contextTokens;
+        if (request.minContextTokens !== undefined && hardContext !== undefined && hardContext < request.minContextTokens) continue;
         const placed = model.deviceIds?.length
           ? (endpoint.devices ?? []).filter((d) => model.deviceIds!.includes(d.id))
           : endpoint.devices;
@@ -287,10 +291,19 @@ export class MultiMachineInferenceRegistry {
           const vramNeed = request.vramMiB ?? request.minVramFreeMiB ?? model.vramPerSlotMiB;
           if (vramNeed !== undefined && free !== undefined && free < vramNeed) continue;
           if ((request.minVramFreeMiB !== undefined || request.vramMiB !== undefined) && free === undefined) continue;
-          const contextNeed = request.contextTokens ?? request.minContextTokens ?? model.contextPerSlot;
-          const contextCapacity = model.contextTokens && contextNeed ? Math.floor(model.contextTokens / contextNeed) : undefined;
-          const vramCapacity = free !== undefined && model.vramPerSlotMiB ? Math.floor(free / model.vramPerSlotMiB) : undefined;
-          const instanceCapacities = [validCapacity(model.parallelSlots), contextCapacity, vramCapacity].filter((v): v is number => v !== undefined && v > 0);
+          const requestedContext = Math.max(request.contextTokens ?? 0, request.minContextTokens ?? 0);
+          const measured = requestedContext > 0 ? measuredContextSlots({
+            requestedTokens: requestedContext,
+            vramFreeMiB: free,
+            vramTotalMiB: device?.vramTotalMiB ?? endpoint.vramTotalMiB,
+            modelWeightsMiB: model.modelWeightsMiB,
+            kvCacheBytesPerToken: model.kvCacheBytesPerToken,
+            vramPerSlotMiB: model.vramPerSlotMiB,
+            parallelSlots: model.parallelSlots,
+            activeSlots: model.active ?? device?.active ?? endpoint.active,
+          }) : undefined;
+          const contextCapacity = model.contextPerSlot && requestedContext ? Math.floor(model.contextPerSlot / requestedContext) || undefined : undefined;
+          const instanceCapacities = [validCapacity(model.parallelSlots), contextCapacity, measured?.measuredSlots].filter((v): v is number => v !== undefined && v > 0);
           const instanceCapacity = instanceCapacities.length ? Math.min(...instanceCapacities) : undefined;
           if (endpoint.capacity !== undefined && endpoint.active >= endpoint.capacity) continue;
           if (device?.capacity !== undefined && device.active >= device.capacity) continue;
@@ -306,10 +319,11 @@ export class MultiMachineInferenceRegistry {
           const fairness = this.servedCount(request.fairnessKey) * 5;
           const contextBonus = Math.min(model.contextTokens ?? 0, 131072) / 131072;
           const affinityBonus = request.affinityDeviceId && device?.id === request.affinityDeviceId ? 1000 : 0;
-          const score = (request.priority === "interactive" ? latency / 100 : latency / 1000) + load * 100 + queue * 10 + fairness - contextBonus - affinityBonus;
+          const capacityBonus = measured ? Math.min(50, (measured.measuredSlots ?? 0) * 10 + (free ?? 0) / 1024) : 0;
+          const score = (request.priority === "interactive" ? latency / 100 : latency / 1000) + load * 100 + queue * 10 + fairness - contextBonus - affinityBonus - capacityBonus;
           routes.push({ endpoint, model, device, instanceId: model.instanceId, instanceCapacity, effectiveCapacity, score,
             provenance: { endpointId: endpoint.id, deviceId: device?.id, instanceId: model.instanceId, modelId: model.id, selectionId: model.selectionId },
-            reason: `endpoint ${endpoint.id}${device ? ` device ${device.id}` : ""}${model.instanceId ? ` instance ${model.instanceId}` : ""} model ${model.id} load ${active}/${capacity ?? "unknown"} queue ${queue} latency ${latency}ms` });
+            reason: `endpoint ${endpoint.id}${device ? ` device ${device.id}` : ""}${model.instanceId ? ` instance ${model.instanceId}` : ""} model ${model.id} load ${active}/${capacity ?? "unknown"} measuredSlots ${measured?.measuredSlots ?? "unknown"} requestedContext ${requestedContext || "unknown"} weights ${model.modelWeightsMiB ?? "unknown"} MiB KV ${model.kvCacheBytesPerToken ?? "unknown"} bytes/token VRAM free ${free ?? "unknown"}/${device?.vramTotalMiB ?? endpoint.vramTotalMiB ?? "unknown"} MiB queue ${queue} latency ${latency}ms` });
         }
       }
     }
@@ -469,9 +483,39 @@ export class FleetScheduler {
   private now(): number { return this.opts.now?.() ?? Date.now(); }
   snapshot() {
     return {
-      queued: this.queue.map((e) => ({ holderId: e.holderId, priority: e.request.priority, sessionId: e.request.sessionId, fairnessKey: e.request.fairnessKey, enqueuedAt: e.enqueuedAt, attempts: [...e.attempts] })),
+      queued: this.queue.map((e) => ({
+        holderId: e.holderId,
+        priority: e.request.priority,
+        sessionId: e.request.sessionId,
+        fairnessKey: e.request.fairnessKey,
+        enqueuedAt: e.enqueuedAt,
+        attempts: [...e.attempts],
+        queueReason: this.queueReason(e.request),
+      })),
       affinity: this.affinity.snapshot(this.now()),
     };
+  }
+  private queueReason(request: InferenceRouteRequest): string {
+    const requested = Math.max(request.contextTokens ?? 0, request.minContextTokens ?? 32768);
+    const parts = this.registry.list(this.now())
+      .filter((endpoint) => !request.kind || endpoint.kind === request.kind)
+      .flatMap((endpoint) => endpoint.models
+        .filter((model) => !request.modelId || model.id === request.modelId)
+        .map((model) => {
+          const device = endpoint.devices?.find((d) => model.deviceIds?.includes(d.id)) ?? endpoint.devices?.[0];
+          const measured = measuredContextSlots({
+            requestedTokens: requested,
+            vramFreeMiB: device?.vramFreeMiB ?? endpoint.vramFreeMiB,
+            vramTotalMiB: device?.vramTotalMiB ?? endpoint.vramTotalMiB,
+            modelWeightsMiB: model.modelWeightsMiB,
+            kvCacheBytesPerToken: model.kvCacheBytesPerToken,
+            vramPerSlotMiB: model.vramPerSlotMiB,
+            parallelSlots: model.parallelSlots,
+            activeSlots: model.active ?? device?.active ?? endpoint.active,
+          });
+          return `${endpoint.id}${device ? `/${device.id}` : ""}/${model.id}: active ${model.active ?? endpoint.active}, measuredSlots ${measured.measuredSlots ?? "unknown"}, weights ${model.modelWeightsMiB ?? "unknown"} MiB, KV ${model.kvCacheBytesPerToken ?? "unknown"} bytes/token, KV/slot ${measured.kvCacheMiBPerSlot ?? "unknown"} MiB, VRAM free ${device?.vramFreeMiB ?? endpoint.vramFreeMiB ?? "unknown"}/${device?.vramTotalMiB ?? endpoint.vramTotalMiB ?? "unknown"} MiB`;
+        }));
+    return `Queued for a ${requested} token slot; no measured capacity admitted yet. ${parts.join("; ") || "No live endpoint reported capacity evidence."}`;
   }
   schedule<T>(request: InferenceRouteRequest, holderId: string, run: (route: InferenceRoute) => Promise<T>, signal?: AbortSignal): Promise<{ result: T; route: InferenceRoute; attempts: string[] }> {
     if (request.submitted || request.uncertain) return Promise.reject(new Error("Failover refused after submission or uncertain submission."));
@@ -666,11 +710,13 @@ export interface ProviderModelSnapshotInput {
   model: string; title?: string; providerName: string; apiBase?: string;
   origin?: string; originName?: string; unavailable?: boolean;
   knownContextLength?: number; contextLength?: number;
+  trainedContextLength?: number; loadedContextLength?: number; configuredContextLength?: number; effectiveContextLength?: number;
   capabilities?: { tools?: boolean; uploadImage?: boolean; reasoning?: boolean; fim?: boolean };
   inferenceDevices?: InferenceDevice[]; detectedDevices?: InferenceDevice[];
   deviceIds?: string[]; inferenceCapacity?: number;
   instanceId?: string;
-  routing?: { parallelSlots?: number; deviceIds?: string[]; devices?: Array<Omit<InferenceDevice, "active"> & { active?: number }>; instanceId?: string; vramPerSlotMiB?: number; contextPerSlot?: number }; inferenceLatencyMs?: number;
+  routing?: { parallelSlots?: number; deviceIds?: string[]; devices?: Array<Omit<InferenceDevice, "active"> & { active?: number }>; instanceId?: string; vramPerSlotMiB?: number; contextPerSlot?: number; modelWeightsMiB?: number; kvCacheBytesPerToken?: number }; inferenceLatencyMs?: number;
+  modelWeightsMiB?: number; kvCacheBytesPerToken?: number;
   vramFreeMiB?: number; vramTotalMiB?: number;
 }
 export function providerEndpointId(model: ProviderModelSnapshotInput): string {
@@ -714,6 +760,10 @@ export function snapshotProviderModels(
       endpoint.models.push({
         id: model.model, selectionId: selectionIdFor(model), instanceId: model.instanceId ?? model.routing?.instanceId,
         contextTokens: model.knownContextLength,
+        trainedContextTokens: model.trainedContextLength,
+        loadedContextTokens: model.loadedContextLength,
+        configuredContextTokens: model.configuredContextLength,
+        effectiveContextTokens: model.effectiveContextLength ?? model.knownContextLength,
         capabilities: [
           ...(model.capabilities?.tools ? ["tool_use"] : []),
           ...(model.capabilities?.uploadImage ? ["image_input"] : []),
@@ -724,6 +774,8 @@ export function snapshotProviderModels(
         parallelSlots: model.routing?.parallelSlots,
         vramPerSlotMiB: model.routing?.vramPerSlotMiB,
         contextPerSlot: model.routing?.contextPerSlot,
+        modelWeightsMiB: model.modelWeightsMiB ?? model.routing?.modelWeightsMiB,
+        kvCacheBytesPerToken: model.kvCacheBytesPerToken ?? model.routing?.kvCacheBytesPerToken,
       });
     }
     grouped.set(id, endpoint);

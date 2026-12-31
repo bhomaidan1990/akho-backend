@@ -88,6 +88,8 @@ export interface ILLM
   configuredContextLength?: number;
   /** Window a request will actually use, when known. */
   effectiveContextLength?: number;
+  modelWeightsMiB?: number;
+  kvCacheBytesPerToken?: number;
 
   lastRequestId?: string;
 
@@ -1223,6 +1225,8 @@ export interface BaseCompletionOptions {
   reasoningLevel?: "low" | "high";
   promptCaching?: boolean;
   affinitySessionId?: string;
+  /** Requested per-worker context allocation, honored only where supported. */
+  contextLength?: number;
 }
 
 /** Generic routing metadata supplied in model config, never inferred from names. */
@@ -1253,6 +1257,8 @@ export interface ModelRoutingMetadata {
   devices?: InferenceDeviceMetadata[];
   vramPerSlotMiB?: number;
   contextPerSlot?: number;
+  modelWeightsMiB?: number;
+  kvCacheBytesPerToken?: number;
   pricing?: {
     inputPerMillion?: number;
     outputPerMillion?: number;
@@ -1916,6 +1922,8 @@ export interface ExperimentalConfig {
     /** Global worker limit across concurrent plan runs (issue #22). */
     globalConcurrencyLimit?: number;
     maxTelemetryAgeMs?: number;
+    /** Minimum worker context window, default 32768. */
+    minContextTokens?: number;
   };
   onlyUseSystemMessageTools?: boolean;
 

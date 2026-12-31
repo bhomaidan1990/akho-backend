@@ -392,10 +392,7 @@ export class SequentialPlanExecutor {
       budget: {
         ...subtask.budget,
         toolCalls,
-        contextTokens: Math.min(
-          subtask.budget.contextTokens,
-          3000 + (toolCalls + 2) * 900,
-        ),
+        contextTokens: subtask.budget.contextTokens,
         timeSeconds: Math.min(
           subtask.budget.timeSeconds,
           Math.max(60, Math.ceil(subtask.budget.timeSeconds / 3)),
@@ -1054,6 +1051,7 @@ export function createPhaseASubtaskRunner(deps: {
   recordDir?: string;
   sessionId?: string;
   runId?: string;
+  minContextTokens?: number;
   onWorkerSnapshot?: (worker: WorkerSnapshot) => void;
 }): SubtaskRunner {
   return async ({ subtask, prompt, attempt, signal, onWorkerSnapshot }) => {
@@ -1071,17 +1069,9 @@ export function createPhaseASubtaskRunner(deps: {
       executeTool: deps.executeTool,
       toolAllowlist: subtask.requiredReadCapabilities,
       maxWorkers: 1,
-      maxStepsPerWorker: Math.max(2, Math.min(10, subtask.budget.toolCalls) + 5),
-      submitAfterToolSteps: Math.max(1, Math.min(10, subtask.budget.toolCalls)),
-      maxContextTokens: (() => {
-        const window =
-          workerLlm.effectiveContextLength ?? workerLlm.knownContextLength;
-        const bounded =
-          typeof window === "number" && window > 0
-            ? Math.floor(window * 0.8)
-            : subtask.budget.contextTokens;
-        return Math.min(subtask.budget.contextTokens, bounded);
-      })(),
+      maxStepsPerWorker: Math.max(12, Math.min(16, subtask.budget.toolCalls) + 8),
+      submitAfterToolSteps: Math.max(6, Math.min(16, subtask.budget.toolCalls)),
+      minContextTokens: deps.minContextTokens,
       runTimeoutMs: Math.max(1000, subtask.budget.timeSeconds * 1000),
       recordDir: deps.recordDir,
       attempt,
@@ -1109,6 +1099,7 @@ export function createPhaseASubtaskRunner(deps: {
             workerId: subtask.id,
             title: subtask.objective.slice(0, 80),
             prompt,
+            budgetTokens: subtask.budget.contextTokens,
           },
         ],
         { sessionId: deps.sessionId, parentSignal: signal },

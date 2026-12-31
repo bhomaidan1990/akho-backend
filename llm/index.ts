@@ -356,6 +356,14 @@ export abstract class BaseLLM implements ILLM {
     return undefined;
   }
 
+  get modelWeightsMiB(): number | undefined {
+    return this.routing?.modelWeightsMiB;
+  }
+
+  get kvCacheBytesPerToken(): number | undefined {
+    return this.routing?.kvCacheBytesPerToken;
+  }
+
   get configuredContextLength(): number | undefined {
     return this._contextLength;
   }

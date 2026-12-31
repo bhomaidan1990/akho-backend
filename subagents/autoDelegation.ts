@@ -524,6 +524,7 @@ export function allocateWorkerBudgets(
     contextLimit?: number;
     limits?: DecompositionBudgetLimits;
     preserveTaskIdentity?: boolean;
+    minContextTokens?: number;
   } = {},
 ): DecompositionPlan {
   const configured = options.limits;
@@ -550,11 +551,17 @@ export function allocateWorkerBudgets(
   const split = options.preserveTaskIdentity
     ? plan
     : splitOversizedSubtasks(plan);
+  const minContextTokens =
+    options.minContextTokens !== undefined &&
+    Number.isSafeInteger(options.minContextTokens) &&
+    options.minContextTokens > 0
+      ? options.minContextTokens
+      : 32768;
   const liveContextCap =
     options.contextLimit !== undefined &&
     Number.isFinite(options.contextLimit) &&
     options.contextLimit > 0
-      ? Math.max(2000, Math.floor(options.contextLimit * 0.8))
+      ? Math.floor(options.contextLimit)
       : undefined;
   const desired = split.subtasks.map((subtask) => {
     const scope = desiredWorkerBudget(subtask);
@@ -562,8 +569,12 @@ export function allocateWorkerBudgets(
     // widens one worker. Oversized scope splits into more subtasks
     // instead of one worker reading until budget exhaustion.
     let contextTokens = Math.min(
-      MAX_WORKER_CONTEXT_TOKENS,
-      Math.max(subtask.budget.contextTokens, scope.contextTokens),
+      Math.max(MAX_WORKER_CONTEXT_TOKENS, minContextTokens),
+      Math.max(
+        subtask.budget.contextTokens,
+        scope.contextTokens,
+        minContextTokens,
+      ),
     );
     let toolCalls = Math.min(
       MAX_WORKER_TOOL_CALLS,
@@ -571,16 +582,6 @@ export function allocateWorkerBudgets(
     );
     if (liveContextCap !== undefined) {
       contextTokens = Math.min(contextTokens, liveContextCap);
-      toolCalls = Math.min(
-        toolCalls,
-        Math.max(
-          4,
-          Math.floor(
-            (liveContextCap - WORKER_CONTEXT_BASE_TOKENS) /
-              WORKER_CONTEXT_PER_TOOL_TOKENS,
-          ),
-        ),
-      );
     }
     return {
       contextTokens: Math.min(contextTokens, limits.maxContextTokens),
@@ -593,9 +594,19 @@ export function allocateWorkerBudgets(
   });
   const reserve = (perSubtask: number, limit: number): number =>
     Math.min(split.subtasks.length * perSubtask, Math.floor(limit / 4));
-  const contexts = fitAggregate(
+  const contextFloorTotal = desired.reduce(
+    (sum, budget) => sum + Math.min(budget.contextTokens, minContextTokens),
+    0,
+  );
+  const fittedContexts = fitAggregate(
     desired.map((budget) => budget.contextTokens),
-    limits.maxContextTokens - reserve(8000, limits.maxContextTokens),
+    Math.max(
+      contextFloorTotal,
+      limits.maxContextTokens - reserve(8000, limits.maxContextTokens),
+    ),
+  );
+  const contexts = fittedContexts.map((value, index) =>
+    Math.max(value, Math.min(desired[index].contextTokens, minContextTokens)),
   );
   const tools = fitAggregate(
     desired.map((budget) => budget.toolCalls),

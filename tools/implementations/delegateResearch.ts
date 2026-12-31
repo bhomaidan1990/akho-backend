@@ -39,6 +39,7 @@ import { readFleetBlockers } from "../../subagents/fleetBlockers";
 import { LLMConfigurationStatuses } from "../../internal/llm/constants";
 
 import {
+  fleetContextForModel,
   modelLocation,
   registerOrchestrator,
   SubagentOrchestrator,
@@ -97,12 +98,46 @@ import { ToolImpl } from ".";
 
 export function fleetMachineForModel(llm: ILLM): string {
   const origin = modelOrigin(llm);
-  return origin === "ssh" ? (llm.originName?.trim() ?? "") : (origin ?? "unknown");
+  if (origin === "ssh") return llm.originName?.trim() ?? "";
+  if (origin === "remote") {
+    if (llm.originName?.trim()) return llm.originName.trim();
+    try {
+      return new URL(llm.apiBase ?? "").hostname || "remote";
+    } catch {
+      return "remote";
+    }
+  }
+  return origin ?? "unknown";
+}
+
+export function workerMinContextTokens(config: {
+  experimental?: { workerCapacity?: { minContextTokens?: number } };
+}): number {
+  const value = config.experimental?.workerCapacity?.minContextTokens;
+  return value !== undefined && Number.isSafeInteger(value) && value > 0
+    ? value
+    : 32768;
+}
+
+export function measuredCapacityForModel(
+  llm: ILLM,
+  minContextTokens?: number,
+): { slots?: number; score: number; allocatedTokens: number } {
+  const context = fleetContextForModel({
+    llm,
+    workerId: "placement",
+    minContextTokens,
+  });
+  return {
+    slots: context.evidence?.measuredSlots,
+    score: context.evidence?.capacityScore ?? 0,
+    allocatedTokens: context.allocatedTokens,
+  };
 }
 
 function fleetModelEligible(llm: ILLM, selected: ILLM): boolean {
   const origin = modelOrigin(llm);
-  if (origin !== "local" && origin !== "ssh") return false;
+  if (origin !== "local" && origin !== "ssh" && origin !== "remote") return false;
   if (origin === "ssh" && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(llm.originName?.trim() ?? "")) {
     return false;
   }
@@ -145,7 +180,10 @@ export function fleetPlacementModels(models: ILLM[], selected: ILLM): ILLM[] {
 
 function fleetModelContext(llm: ILLM): number | undefined {
   const known =
-    llm.effectiveContextLength ?? llm.knownContextLength ?? undefined;
+    llm.trainedContextLength ??
+    llm.effectiveContextLength ??
+    llm.knownContextLength ??
+    undefined;
   return typeof known === "number" && Number.isFinite(known) && known > 0
     ? known
     : undefined;
@@ -173,6 +211,7 @@ export function chooseFleetModel(args: {
   assignedByMachine: ReadonlyMap<string, number>;
   capacityForMachine: (machine: string, llm: ILLM) => number;
   workerCount?: number;
+  minContextTokens?: number;
 }): ILLM {
   const candidates = fleetPlacementModels(args.models, args.selected);
   const byMachine = new Map<string, ILLM[]>();
@@ -203,21 +242,41 @@ export function chooseFleetModel(args: {
   const ranked = [...byMachine.entries()]
     .map(([machine, models]) => {
       const sorted = [...models].sort((a, b) => {
-        if (a === args.selected) return -1;
-        if (b === args.selected) return 1;
+        const measuredA = measuredCapacityForModel(a, args.minContextTokens);
+        const measuredB = measuredCapacityForModel(b, args.minContextTokens);
         return (
+          measuredB.score - measuredA.score ||
+          measuredB.allocatedTokens - measuredA.allocatedTokens ||
           (fleetModelContext(b) ?? 0) - (fleetModelContext(a) ?? 0) ||
           (a.title ?? a.model).localeCompare(b.title ?? b.model)
         );
       });
-      const capacity = Math.max(1, args.capacityForMachine(machine, sorted[0]));
+      const measured = measuredCapacityForModel(
+        sorted[0],
+        args.minContextTokens,
+      );
+      const capacity = Math.max(
+        1,
+        measured.slots ?? args.capacityForMachine(machine, sorted[0]),
+      );
       const assigned = args.assignedByMachine.get(machine) ?? 0;
-      return { machine, llm: sorted[0], load: assigned / capacity, assigned };
+      return {
+        machine,
+        llm: sorted[0],
+        load: assigned / capacity,
+        assigned,
+        capacity,
+        score: measured.score,
+      };
     })
     .sort((a, b) => {
       const selectedMachine = fleetMachineForModel(args.selected);
       return (
         a.load - b.load ||
+        // Measured capacity breaks load ties toward the stronger
+        // device, so it naturally takes the majority of workers.
+        b.capacity - a.capacity ||
+        b.score - a.score ||
         a.assigned - b.assigned ||
         // Multi-worker ties keep the selected coordinator free for
         // synthesis; a single worker stays on the selected model.
@@ -314,6 +373,7 @@ export const delegateResearchImpl: ToolImpl = async (args, extras) => {
               selected: extras.llm,
               assignedByMachine,
               workerCount: tasks.length,
+              minContextTokens: workerMinContextTokens(extras.config),
               capacityForMachine: (_machine, candidate) =>
                 capacitySnapshotForModel(candidate, extras.config, {
                   explicitMaxWorkers:
@@ -329,6 +389,8 @@ export const delegateResearchImpl: ToolImpl = async (args, extras) => {
         return {
           ...task,
           workerId: task.workerId ?? `w${index + 1}`,
+          budgetTokens:
+            Math.ceil(task.prompt.length / 4) + WORKER_MAX_OUTPUT_TOKENS,
           llm,
           capacitySnapshot: capacitySnapshotForModel(llm, extras.config, {
             explicitMaxWorkers:
@@ -360,6 +422,7 @@ export const delegateResearchImpl: ToolImpl = async (args, extras) => {
         const journal = phaseC ? new WorkerJournal() : undefined;
         orchestrator = new SubagentOrchestrator({
           llm: extras.llm,
+          minContextTokens: workerMinContextTokens(extras.config),
           tools: workerToolDefinitions(),
           executeTool: createWorkerToolExecutor(extras),
           maxWorkers: clampMaxWorkers(
@@ -506,14 +569,27 @@ async function delegatePlanImpl(
     initialValidation?.ok === true
       ? allocateWorkerBudgets(initialValidation.plan, {
           preserveTaskIdentity: true,
+          minContextTokens: workerMinContextTokens(extras.config),
           contextLimit:
-            extras.llm.effectiveContextLength ??
-            extras.llm.knownContextLength ??
-            extras.llm.contextLength,
+            extras.llm.trainedContextLength ??
+            Math.max(
+              extras.llm.effectiveContextLength ??
+                extras.llm.knownContextLength ??
+                0,
+              workerMinContextTokens(extras.config),
+            ),
         })
       : undefined;
   const validation = allocatedPlan
-    ? validateDecompositionPlan(allocatedPlan)
+    ? validateDecompositionPlan(allocatedPlan, {
+        maxContextTokens: Math.max(
+          200000,
+          allocatedPlan.subtasks.length *
+            workerMinContextTokens(extras.config),
+        ),
+        maxToolCalls: 120,
+        maxTimeSeconds: 1800,
+      })
     : initialValidation;
   if (!enabled || !validation?.ok) {
     const notice = !enabled
@@ -662,6 +738,7 @@ async function delegatePlanImpl(
         selected: extras.llm,
         assignedByMachine,
         workerCount: validation.plan.subtasks.length,
+        minContextTokens: workerMinContextTokens(extras.config),
         capacityForMachine: (_machine, candidate) =>
           capacitySnapshotForModel(candidate, extras.config, {
             explicitMaxWorkers: explicitWorkerLimit,
@@ -690,9 +767,20 @@ async function delegatePlanImpl(
       );
     }
 
-    const capacitySnapshot = capacitySnapshotForModel(llm, extras.config, {
+    const measured = measuredCapacityForModel(
+      llm,
+      workerMinContextTokens(extras.config),
+    );
+    const baseCapacity = capacitySnapshotForModel(llm, extras.config, {
       explicitMaxWorkers: explicitWorkerLimit,
     });
+    const capacitySnapshot =
+      measured.slots !== undefined && measured.slots > 0
+        ? {
+            ...baseCapacity,
+            capacity: Math.min(baseCapacity.capacity, measured.slots),
+          }
+        : baseCapacity;
     const resourceLimit =
       parallelEnabled && capacitySnapshot.status === "trusted"
         ? Math.min(configuredWorkerLimit, capacitySnapshot.capacity)
@@ -864,8 +952,26 @@ async function delegatePlanImpl(
           workerLlm?.model ??
           provenance?.modelId,
         result,
-        waitingReason: record?.waitingReason,
+        waitingReason:
+          record?.waitingReason ?? live?.fleet?.context?.queueReason,
         error: live?.error,
+        context:
+          live?.fleet?.context ??
+          (workerLlm
+            ? fleetContextForModel({
+                llm: workerLlm,
+                workerId: task.id,
+                runId,
+                attempt: Math.max(1, record?.attempt ?? 1),
+                budgetTokens: task.budget.contextTokens,
+                minContextTokens: workerMinContextTokens(extras.config),
+                endpointId:
+                  provenance?.endpointId ??
+                  providerEndpointId(workerLlm as never),
+                deviceId: provenance?.deviceId,
+                instanceId: provenance?.instanceId,
+              })
+            : undefined),
       });
       return {
         workerId: task.id,
@@ -890,7 +996,8 @@ async function delegatePlanImpl(
           : [...task.requiredReadCapabilities, "submit_result"],
         toolsCalled: live?.toolsCalled ?? [],
         validationFailures: live?.validationFailures ?? 0,
-        waitingReason: record?.waitingReason,
+        waitingReason:
+          record?.waitingReason ?? live?.fleet?.context?.queueReason ?? fleet?.context?.queueReason,
         ...((live?.scheduling ?? assignment?.scheduling)
           ? {
               scheduling: {
@@ -1020,6 +1127,7 @@ async function delegatePlanImpl(
     executeTool: createWorkerToolExecutor(extras),
     sessionId: extras.sessionId,
     runId,
+    minContextTokens: workerMinContextTokens(extras.config),
     verifyEvidenceFile: async (relativePath) => {
       try {
         const dirs = await extras.ide.getWorkspaceDirs();
@@ -1056,6 +1164,7 @@ async function delegatePlanImpl(
     journal,
     runId,
     sessionId: extras.sessionId,
+    minContextTokens: workerMinContextTokens(extras.config),
   });
   const result = await executeSequentialPlan({
     enabled: true,

@@ -221,8 +221,7 @@ describe("maybeAutoDelegate", () => {
     const dispatch = vi.fn(async (plan: unknown) => {
       expect((plan as typeof validPlan).subtasks).toHaveLength(3);
       for (const subtask of (plan as typeof validPlan).subtasks) {
-        expect(subtask.budget.contextTokens).toBeLessThanOrEqual(16000);
-        expect(subtask.budget.contextTokens).toBeGreaterThanOrEqual(4000);
+        expect(subtask.budget.contextTokens).toBe(32768);
         expect(subtask.budget.toolCalls).toBeLessThanOrEqual(10);
         expect(subtask.budget.toolCalls).toBeGreaterThanOrEqual(4);
       }
@@ -978,7 +977,7 @@ describe("worker budget allocation", () => {
     expect(result.mode).toBe("decomposed");
     for (const subtask of dispatched!.subtasks) {
       expect(subtask.budget.toolCalls).toBeLessThanOrEqual(10);
-      expect(subtask.budget.contextTokens).toBeLessThanOrEqual(16000);
+      expect(subtask.budget.contextTokens).toBe(32768);
     }
   });
 
@@ -1004,13 +1003,11 @@ describe("worker budget allocation", () => {
       }),
       { contextTokens: 0, toolCalls: 0, timeSeconds: 0 },
     );
-    expect(totals.contextTokens).toBeLessThanOrEqual(100000);
+    expect(totals.contextTokens).toBe(5 * 32768);
     expect(totals.toolCalls).toBeLessThanOrEqual(60);
     expect(totals.timeSeconds).toBeLessThanOrEqual(900);
     for (const subtask of allocated.subtasks) {
-      expect(subtask.budget.contextTokens).toBeLessThanOrEqual(
-        Math.floor(32768 * 0.8),
-      );
+      expect(subtask.budget.contextTokens).toBe(32768);
     }
   });
 
@@ -1027,7 +1024,7 @@ describe("worker budget allocation", () => {
       contextLimit: 262144,
     }) as unknown as typeof plan;
     for (const subtask of allocated.subtasks) {
-      expect(subtask.budget.contextTokens).toBeLessThanOrEqual(16000);
+      expect(subtask.budget.contextTokens).toBe(32768);
       expect(subtask.budget.toolCalls).toBeLessThanOrEqual(10);
     }
   });

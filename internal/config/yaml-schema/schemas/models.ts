@@ -247,6 +247,8 @@ const baseModelFields = {
         vramTotalMiB: z.number().positive().max(1048576).optional(),
       }).strict()).max(64).optional(),
       vramPerSlotMiB: z.number().positive().max(1048576).optional(),
+      modelWeightsMiB: z.number().positive().max(1048576).optional(),
+      kvCacheBytesPerToken: z.number().int().positive().max(1048576).optional(),
       contextPerSlot: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
       pricing: z
         .object({
