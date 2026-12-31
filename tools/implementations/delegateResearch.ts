@@ -458,7 +458,7 @@ async function delegatePlanImpl(
   const createdAt = Date.now();
   // The feature flag controls concurrency; each worker is admitted
   // against the host pool of the model selected for that exact task.
-  const autoFleet = extras.internalOptions?.autoFleet === true;
+  const autoFleet = extras.internalOptions?.autoFleet !== false;
   const fleetModels = (): ILLM[] => {
     const allowed = extras.config.experimental?.modelRouting?.allowedOrigins;
     if (!allowed?.length) return extras.config.modelsByRole.chat;
