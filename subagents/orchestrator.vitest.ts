@@ -488,6 +488,7 @@ describe("SubagentOrchestrator", () => {
     const offered: string[][] = [];
     const prompts: string[] = [];
     const maxTokens: number[] = [];
+    const toolChoices: unknown[] = [];
     let index = 0;
     const llm = {
       title: "Fake Small",
@@ -504,11 +505,13 @@ describe("SubagentOrchestrator", () => {
         options: {
           tools: { function: { name: string } }[];
           maxTokens: number;
+          toolChoice?: unknown;
         },
       ): AsyncGenerator<unknown, unknown> {
         index++;
         offered.push(options.tools.map((tool) => tool.function.name));
         maxTokens.push(options.maxTokens);
+        toolChoices.push(options.toolChoice);
         prompts.push(JSON.stringify(messages));
         if (index === 1) {
           yield {
@@ -571,6 +574,10 @@ describe("SubagentOrchestrator", () => {
     expect(prompts[0]).toContain("evidence and filesRead as empty arrays");
     expect(prompts[1]).toContain("Call submit_result only");
     expect(maxTokens).toEqual([1024, 1024]);
+    expect(toolChoices[1]).toEqual({
+      type: "function",
+      function: { name: "submit_result" },
+    });
     expect(workerMaxOutputTokens(llm)).toBe(1024);
   });
 

@@ -342,6 +342,14 @@ async function collectTurn(
   const gen = llm.streamChat(messages, signal, {
     tools,
     maxTokens: workerMaxOutputTokens(llm),
+    ...(tools.length === 1 && tools[0].function.name === SUBMIT_RESULT_TOOL_NAME
+      ? {
+          toolChoice: {
+            type: "function" as const,
+            function: { name: SUBMIT_RESULT_TOOL_NAME },
+          },
+        }
+      : {}),
   });
   const iterator = gen[Symbol.asyncIterator]();
   for (;;) {
