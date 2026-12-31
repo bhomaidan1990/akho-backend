@@ -13,7 +13,7 @@ export const createPlanTool: Tool = {
   function: {
     name: BuiltInToolNames.CreatePlan,
     description:
-      'Create or replace the structured plan for the current conversation. Use this in Plan mode after inspecting the workspace. Always include a short non-empty title, objective, concise summary, ordered tasks, relevant file paths, risks and testing strategy. Keep the call compact: at most 6 tasks and short fields, with no repeated prose. Use execution "research" for read-only fleet work, "write" only for implementation that must use an isolated Phase B worktree, and "agent" for ordinary fresh Agent-session work. A write task must declare minimum write_capabilities, risk and write_budget. Plan approval is not write approval or Apply approval: delegate_write asks separately, and every diff still requires explicit human Apply/Reject. This changes only the plan; it does not edit project files.',
+      'Create or replace the structured plan for the current conversation. Use this in Plan mode after inspecting the workspace. Always include a short non-empty title, objective, concise summary, ordered tasks, relevant file paths, risks and testing strategy. Keep the call compact: at most 6 tasks and short fields, with no repeated prose. tasks must be a JSON array of objects, never a string and never nested. Every task must include non-empty title and description. execution must be exactly agent, research, or write, never agent_frontend or agent_backend. acceptance_criteria must be an array of strings. check must be an object like {"command":"npm test"} or omitted, never prose. risk is lowercase low, normal, or high and only for write tasks. Use execution "research" for read-only fleet work, "write" only for implementation that must use an isolated Phase B worktree, and "agent" for ordinary fresh Agent-session work. A write task must declare minimum write_capabilities, risk and write_budget. Plan approval is not write approval or Apply approval: delegate_write asks separately, and every diff still requires explicit human Apply/Reject. This changes only the plan; it does not edit project files.',
     parameters: {
       type: "object",
       required: ["title", "objective", "summary", "tasks"],
@@ -38,8 +38,8 @@ export const createPlanTool: Tool = {
             type: "object",
             required: ["title", "description"],
             properties: {
-              title: { type: "string" },
-              description: { type: "string" },
+              title: { type: "string", description: "Required non-empty short task title." },
+              description: { type: "string", description: "Required non-empty task description." },
               execution: {
                 type: "string",
                 enum: ["agent", "research", "write"],
