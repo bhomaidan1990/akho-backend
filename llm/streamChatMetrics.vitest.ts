@@ -2,9 +2,12 @@ import { expect, test } from "vitest";
 
 import MockLLM from "./llms/Mock";
 import {
+  compactSmallContextPlanMessages,
   drainAbortedStream,
+  salvageCreatePlanArgs,
   toolChoiceForSmallContext,
   toolsForSmallContext,
+  validCreatePlanArgs,
 } from "./streamChat";
 
 test("streamChat attaches metrics to the usage chunk, no empty final chunk, returns PromptLog metrics", async () => {
@@ -246,4 +249,80 @@ test("small-context Plan defers nonessential tool schemas", () => {
   ])!;
   expect(loaded.map((t) => t.function.name)).toContain("browser_click");
   expect(toolsForSmallContext(tools, "plan", 32768, [])).toBe(tools);
+});
+
+
+test("small-context Plan compacts system text and re-forces after empty create_plan", () => {
+  const messages = [
+    { role: "system", content: "huge tool definitions ".repeat(200) },
+    { role: "user", content: "Plan the fleet" },
+    {
+      role: "assistant",
+      content: "prose plan",
+      toolCalls: [
+        {
+          id: "1",
+          type: "function",
+          function: { name: "create_plan", arguments: "" },
+        },
+      ],
+    },
+    { role: "tool", content: "create_plan failed", toolCallId: "1" },
+  ] as never[];
+  const compacted = compactSmallContextPlanMessages(messages, "plan", 4096);
+  expect(compacted[0].role).toBe("system");
+  expect(String(compacted[0].content).length).toBeLessThan(600);
+  expect(compacted).toHaveLength(4);
+  expect(compactSmallContextPlanMessages(messages, "plan", 32768)).toBe(messages);
+  const sent = toolsForSmallContext(
+    [{ type: "function", function: { name: "create_plan", parameters: {} } }] as never,
+    "plan",
+    4096,
+    messages,
+  );
+  expect(toolChoiceForSmallContext(sent, "plan", 4096, messages)).toBe("required");
+  const valid = [
+    {
+      role: "assistant",
+      content: "",
+      toolCalls: [
+        {
+          id: "2",
+          type: "function",
+          function: {
+            name: "create_plan",
+            arguments: JSON.stringify({
+              title: "Fleet",
+              objective: "Plan",
+              summary: "Steps",
+              tasks: [{ title: "Admission", description: "Gate by capacity" }],
+            }),
+          },
+        },
+      ],
+    },
+  ] as never[];
+  expect(toolChoiceForSmallContext(sent, "plan", 4096, valid)).toBeUndefined();
+  expect(validCreatePlanArgs("")).toBe(false);
+  expect(validCreatePlanArgs('{"tasks":[]}')).toBe(false);
+});
+
+test("salvageCreatePlanArgs builds tasks from a prose plan with empty tool args", () => {
+  const prose = [
+    "# Operating Design Plan",
+    "This plan covers admission, affinity, restart recovery, observability, and explicit NOT RUN items for the offline machine in a three-machine fleet.",
+    "## Implementation Steps",
+    "1. **Admission Control**: Pre-approve model sizes per machine.",
+    "2. **Affinity Migration**: Move work only with lightweight scripts.",
+    "3. **Restart Recovery**: Validate outputs before restart.",
+    "4. **Observability**: Collect GPU, memory, and latency metrics.",
+    "5. **Explicit NOT RUN Check**: Confirm offline machine capacity first.",
+  ].join("\n");
+  const args = JSON.parse(salvageCreatePlanArgs(prose, "Plan the fleet")!);
+  expect(args.title).toContain("Operating Design");
+  expect(args.tasks).toHaveLength(5);
+  expect(args.tasks[0].title).toBe("Admission Control");
+  expect(args.tasks[4].title).toContain("NOT RUN");
+  expect(validCreatePlanArgs(JSON.stringify(args))).toBe(true);
+  expect(salvageCreatePlanArgs("short", "Plan")).toBeUndefined();
 });

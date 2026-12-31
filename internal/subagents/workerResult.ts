@@ -166,30 +166,53 @@ export function normalizeProseWorkerResult(
 ): WorkerResult | undefined {
   const clean = text.replace(/\s+/g, " ").trim();
   if (
-    clean.length < 80 ||
+    clean.length < 40 ||
     /^(error|failed|i (cannot|can't|am unable)|unable to)\b/i.test(clean)
   ) {
     return undefined;
   }
   const summaryMatch = text.match(/"summary"\s*:\s*"([^"]{12,})"/);
+  // Small models often print malformed JSON instead of calling
+  // submit_result. Salvage the quoted claim and reason values and
+  // simple key: level pairs before falling back to prose lines, so a
+  // substantive answer is not discarded for JSON syntax alone.
+  const quoted = [
+    ...text.matchAll(/"(?:claim|reason|summary)"\s*:\s*"([^"]{8,})"/g),
+  ].map((match) => match[1].trim());
+  const pairs = [
+    ...text.matchAll(
+      /"([A-Za-z][\w -]{2,60})"\s*:\s*"(low|medium|high)"/gi,
+    ),
+  ].map((match) => `${match[1].replace(/[-_]+/g, " ")}: ${match[2].toLowerCase()}`);
   const parts = text
     .split(/\n+/)
     .map((part) =>
       part
         .replace(/^\s*(?:[-*]|\d+[.)])\s*/, "")
         .replace(/^\s*[{}\]]+\s*/, "")
-        .replace(/^"(?:summary|claim)"\s*:\s*"/, "")
+        .replace(/^"(?:summary|claim|reason)"\s*:\s*"/, "")
         .replace(/",?\s*$/, "")
+        .replace(/^```\w*\s*$/, "")
         .trim(),
     )
     .filter(
       (part) =>
         part.length >= 12 &&
-        !/^"(?:findings|evidence|filesRead|blockers)"/.test(part),
+        !/^"(?:findings|evidence|filesRead|blockers)"/.test(part) &&
+        !/^[{}[\],]+$/.test(part),
     );
-  const claims = (parts.length > 1 ? parts : clean.split(/(?<=[.!?])\s+/))
+  const salvaged = [...new Set([...quoted, ...pairs])].filter(
+    (part) => part.length >= 8,
+  );
+  const claims = (
+    salvaged.length > 0
+      ? salvaged
+      : parts.length > 1
+        ? parts
+        : clean.split(/(?<=[.!?])\s+/)
+  )
     .map((part) => part.trim())
-    .filter((part) => part.length >= 12)
+    .filter((part) => part.length >= 8)
     .slice(0, RESULT_CAPS.maxFindings);
   if (claims.length === 0) return undefined;
   return capWorkerResult({

@@ -200,10 +200,132 @@ export function toolChoiceForSmallContext(
   }
   const alreadyPlanned = messages.some((message) =>
     ((message as { toolCalls?: ToolCallDelta[] }).toolCalls ?? []).some(
-      (call) => call.function?.name === "create_plan",
+      (call) =>
+        call.function?.name === "create_plan" &&
+        validCreatePlanArgs(call.function.arguments ?? ""),
     ),
   );
   return alreadyPlanned ? undefined : ("required" as const);
+}
+
+export function validCreatePlanArgs(raw: string): boolean {
+  try {
+    const args = JSON.parse(raw) as { tasks?: unknown };
+    return (
+      Array.isArray(args.tasks) &&
+      args.tasks.length > 0 &&
+      args.tasks.every(
+        (task) =>
+          task !== null &&
+          typeof task === "object" &&
+          typeof (task as { title?: unknown }).title === "string" &&
+          ((task as { title: string }).title.trim().length > 0) &&
+          typeof (task as { description?: unknown }).description ===
+            "string" &&
+          ((task as { description: string }).description.trim().length > 0),
+      )
+    );
+  } catch {
+    return false;
+  }
+}
+
+const SMALL_PLAN_SYSTEM =
+  "You are in Plan mode on a small-context model. Call create_plan only, with no prose before it. Keep title, objective, and summary short. Include 3 to 6 tasks, each with a short title and description, covering every part of the request, plus short risks and test_strategy. Never send empty tasks. If a previous create_plan call failed, call it again with complete tasks instead of asking for clarification.";
+
+export function compactSmallContextPlanMessages(
+  messages: ChatMessage[],
+  mode: string | undefined,
+  effectiveContextLength: number | undefined,
+): ChatMessage[] {
+  if (
+    mode !== "plan" ||
+    !effectiveContextLength ||
+    effectiveContextLength > 8192
+  ) {
+    return messages;
+  }
+  // The full system message carries every tool definition as text and
+  // teaches a fence format that competes with the native create_plan
+  // call. On a small slot that bloats the prompt and the model writes
+  // a prose plan, then an empty tool call. Keep the conversation and
+  // request, replace only the system text with the compact contract.
+  return [
+    { role: "system", content: SMALL_PLAN_SYSTEM },
+    ...messages.filter((message) => message.role !== "system"),
+  ];
+}
+
+function cleanPlanLine(line: string): string {
+  return line
+    .replace(/^\s*(?:[-*]|\d+[.)])\s*/, "")
+    .replace(/\*\*/g, "")
+    .replace(/`/g, "")
+    .trim();
+}
+
+export function salvageCreatePlanArgs(
+  text: string,
+  requestText: string,
+): string | undefined {
+  if (text.trim().length < 200) return undefined;
+  const lines = text.split(/\n+/).map((line) => line.trim()).filter(Boolean);
+  const numbered: string[] = [];
+  const headings: string[] = [];
+  const bullets: string[] = [];
+  let inSteps = false;
+  const stepItems: string[] = [];
+  for (const line of lines) {
+    const heading = line.match(/^#{1,3}\s+(.+)/);
+    if (heading) {
+      inSteps = /implementation|steps|tasks/i.test(heading[1]);
+      if (!/overview|conclusion|risk|summary/i.test(heading[1])) {
+        headings.push(cleanPlanLine(heading[1]));
+      }
+      continue;
+    }
+    if (/^\d+[.)]\s+/.test(line)) {
+      numbered.push(cleanPlanLine(line));
+      if (inSteps) stepItems.push(cleanPlanLine(line));
+    } else if (/^[-*]\s+/.test(line)) {
+      bullets.push(cleanPlanLine(line));
+    }
+  }
+  const source =
+    stepItems.length >= 3
+      ? stepItems
+      : numbered.length >= 3
+        ? numbered
+        : headings.length >= 3
+          ? headings
+          : bullets;
+  const seen = new Set<string>();
+  const tasks = source
+    .filter((item) => item.length >= 8 && !seen.has(item.toLowerCase()) && seen.add(item.toLowerCase()))
+    .slice(0, 8)
+    .map((item) => {
+      const split = item.match(/^([^:]{3,80}):\s*(.+)$/);
+      return {
+        title: (split ? split[1] : item).slice(0, 80).trim(),
+        description: (split ? split[2] : item).slice(0, 240).trim(),
+      };
+    })
+    .filter((task) => task.title && task.description);
+  if (tasks.length === 0) return undefined;
+  const titleLine = lines.find((line) => /^#\s+/.test(line));
+  const summaryLine = lines.find(
+    (line) => !line.startsWith("#") && !/^[-*\d]/.test(line) && line.length >= 40,
+  );
+  return JSON.stringify({
+    title: (titleLine ? cleanPlanLine(titleLine.replace(/^#\s+/, "")) : "Structured Plan").slice(0, 100),
+    objective: requestText.trim().slice(0, 300) || tasks[0].title,
+    summary: (summaryLine ?? tasks.map((task) => task.title).join("; ")).slice(0, 400),
+    tasks,
+    risks: /offline|not run/i.test(text)
+      ? ["Offline or unavailable components stay NOT RUN until verified live."]
+      : [],
+    test_strategy: ["Verify each task against its stated outcome before execution."],
+  });
 }
 
 const PLANNER_TIMEOUT_MS = 180000;
@@ -511,8 +633,20 @@ export async function* llmStreamChat(
       model.effectiveContextLength ?? model.knownContextLength,
       messages,
     );
-    const gen = model.streamChat(
+    const effectiveContextLength =
+      model.effectiveContextLength ?? model.knownContextLength;
+    const sentMessages = compactSmallContextPlanMessages(
       messages,
+      msg.data.mode,
+      effectiveContextLength,
+    );
+    const smallPlanRequired =
+      msg.data.mode === "plan" &&
+      !!effectiveContextLength &&
+      effectiveContextLength <= 8192 &&
+      completionOptions.toolChoice === "required";
+    const gen = model.streamChat(
+      sentMessages,
       abortController.signal,
       completionOptions,
       window && model instanceof Ollama
@@ -520,6 +654,9 @@ export async function* llmStreamChat(
         : messageOptions,
     );
     let partialCompletion = "";
+    let bufferedPlanCall:
+      | { id: string; arguments: string }
+      | undefined;
     let partialUsage: PromptLog["usage"];
     let partialMetrics: PromptLog["metrics"];
     let pending = gen.next();
@@ -565,6 +702,33 @@ export async function* llmStreamChat(
       }
       if (next.done) {
         promptLog = next.value;
+        if (smallPlanRequired) {
+          const salvaged =
+            bufferedPlanCall &&
+            !validCreatePlanArgs(bufferedPlanCall.arguments)
+              ? salvageCreatePlanArgs(partialCompletion, requestText)
+              : !bufferedPlanCall
+                ? salvageCreatePlanArgs(partialCompletion, requestText)
+                : undefined;
+          if (bufferedPlanCall || salvaged) {
+            yield {
+              role: "assistant",
+              content: "",
+              toolCalls: [
+                {
+                  id:
+                    bufferedPlanCall?.id ??
+                    `salvaged-create-plan-${msg.data.sessionId ?? "session"}`,
+                  type: "function" as const,
+                  function: {
+                    name: "create_plan",
+                    arguments: salvaged ?? bufferedPlanCall!.arguments,
+                  },
+                },
+              ],
+            } as ChatMessage;
+          }
+        }
         break;
       }
       if (next.value.role === "assistant") {
@@ -578,7 +742,36 @@ export async function* llmStreamChat(
           partialMetrics = next.value.metrics;
         }
       }
-      yield next.value;
+      if (
+        smallPlanRequired &&
+        next.value.role === "assistant" &&
+        next.value.toolCalls?.some(
+          (call) => call.function?.name === "create_plan",
+        )
+      ) {
+        for (const call of next.value.toolCalls) {
+          if (call.function?.name !== "create_plan") continue;
+          bufferedPlanCall = {
+            id: call.id ?? bufferedPlanCall?.id ?? "create-plan",
+            arguments:
+              (bufferedPlanCall?.arguments ?? "") +
+              (call.function.arguments ?? ""),
+          };
+        }
+        const rest = next.value.toolCalls.filter(
+          (call) => call.function?.name !== "create_plan",
+        );
+        if (
+          (typeof next.value.content === "string" && next.value.content) ||
+          rest.length > 0 ||
+          next.value.usage ||
+          next.value.metrics
+        ) {
+          yield { ...next.value, toolCalls: rest } as ChatMessage;
+        }
+      } else {
+        yield next.value;
+      }
       pending = gen.next();
     }
     if (config.experimental?.readResponseTTS && promptLog.completion?.trim()) {

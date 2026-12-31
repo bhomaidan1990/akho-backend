@@ -7,6 +7,7 @@ import {
   clampMaxWorkers,
   emptyWorkerResult,
   extractJsonObject,
+  normalizeProseWorkerResult,
   parseWorkerResult,
   parseWorkerRunSnapshot,
   RESULT_CAPS,
@@ -255,5 +256,36 @@ describe("parseWorkerResult caps", () => {
         "[truncated]",
       );
     }
+  });
+});
+
+
+describe("normalizeProseWorkerResult salvage", () => {
+  it("salvages claim and reason values from malformed printed JSON", () => {
+    const result = normalizeProseWorkerResult(
+      '{"summary":"Risks assessed","findings":[{"claim":"Shared-GPU contention is high","reason":"parallel agents share VRAM"},{"claim":"Stale affinity is medium","reason":"restart can re-pin"}',
+    );
+    expect(result?.status).toBe("completed");
+    expect(result?.findings.map((finding) => finding.claim)).toContain(
+      "Shared-GPU contention is high",
+    );
+    expect(result?.findings.map((finding) => finding.claim)).toContain(
+      "Stale affinity is medium",
+    );
+  });
+
+  it("salvages key level pairs and rejects error text", () => {
+    const result = normalizeProseWorkerResult(
+      '```json\n{"shared-GPU-contention":"high","stale-affinity":"medium","reason":"slots are shared and restart can re-pin affinity"}\n```',
+    );
+    expect(result?.findings.map((finding) => finding.claim)).toContain(
+      "shared GPU contention: high",
+    );
+    expect(
+      normalizeProseWorkerResult(
+        "Error: the worker could not classify contention or affinity at all today.",
+      ),
+    ).toBeUndefined();
+    expect(normalizeProseWorkerResult("Still prose.")).toBeUndefined();
   });
 });
