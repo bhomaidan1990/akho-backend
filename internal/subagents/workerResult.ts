@@ -171,10 +171,22 @@ export function normalizeProseWorkerResult(
   ) {
     return undefined;
   }
+  const summaryMatch = text.match(/"summary"\s*:\s*"([^"]{12,})"/);
   const parts = text
     .split(/\n+/)
-    .map((part) => part.replace(/^\s*(?:[-*]|\d+[.)])\s*/, "").trim())
-    .filter((part) => part.length >= 12);
+    .map((part) =>
+      part
+        .replace(/^\s*(?:[-*]|\d+[.)])\s*/, "")
+        .replace(/^\s*[{}\]]+\s*/, "")
+        .replace(/^"(?:summary|claim)"\s*:\s*"/, "")
+        .replace(/",?\s*$/, "")
+        .trim(),
+    )
+    .filter(
+      (part) =>
+        part.length >= 12 &&
+        !/^"(?:findings|evidence|filesRead|blockers)"/.test(part),
+    );
   const claims = (parts.length > 1 ? parts : clean.split(/(?<=[.!?])\s+/))
     .map((part) => part.trim())
     .filter((part) => part.length >= 12)
@@ -183,7 +195,7 @@ export function normalizeProseWorkerResult(
   return capWorkerResult({
     schemaVersion: WORKER_RESULT_SCHEMA_VERSION,
     status: "completed",
-    summary: claims[0],
+    summary: summaryMatch?.[1] ?? claims[0],
     findings: claims.map((claim) => ({ claim, evidence: [] })),
     filesRead,
     blockers: [

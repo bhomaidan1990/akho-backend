@@ -99,7 +99,7 @@ export async function drainAbortedStream(
 }
 
 const SMALL_CONTEXT_TOOLS: Record<string, ReadonlySet<string>> = {
-  plan: new Set(["create_plan", "update_plan", "read_file", "read_file_range", "ls", "grep_search", "load_tools"]),
+  plan: new Set(["create_plan", "update_plan", "load_tools"]),
   chat: new Set(["read_file", "read_file_range", "ls", "grep_search", "load_tools"]),
   agent: new Set(["create_plan", "update_plan", "delegate_research", "delegate_status", "read_file", "read_file_range", "ls", "grep_search", "create_new_file", "edit_existing_file", "run_terminal_command", "load_tools"]),
 };
@@ -141,6 +141,30 @@ export function toolsForSmallContext(
       },
     },
   ];
+}
+
+export function toolChoiceForSmallContext(
+  tools: Tool[] | undefined,
+  mode: string | undefined,
+  effectiveContextLength: number | undefined,
+  messages: ChatMessage[],
+) {
+  if (
+    mode !== "plan" ||
+    !effectiveContextLength ||
+    effectiveContextLength > 8192 ||
+    !tools?.some((tool) => tool.function.name === "create_plan")
+  ) {
+    return undefined;
+  }
+  const alreadyPlanned = messages.some((message) =>
+    ((message as { toolCalls?: ToolCallDelta[] }).toolCalls ?? []).some(
+      (call) => call.function?.name === "create_plan",
+    ),
+  );
+  return alreadyPlanned
+    ? undefined
+    : { type: "function" as const, function: { name: "create_plan" } };
 }
 
 const PLANNER_TIMEOUT_MS = 180000;
@@ -437,6 +461,12 @@ export async function* llmStreamChat(
     // precompiled messages (already injected) are not injected twice,
     // while direct streamChat callers still get memory.
     completionOptions.tools = toolsForSmallContext(
+      completionOptions.tools,
+      msg.data.mode,
+      model.effectiveContextLength ?? model.knownContextLength,
+      messages,
+    );
+    completionOptions.toolChoice ??= toolChoiceForSmallContext(
       completionOptions.tools,
       msg.data.mode,
       model.effectiveContextLength ?? model.knownContextLength,

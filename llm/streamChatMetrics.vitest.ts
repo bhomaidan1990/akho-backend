@@ -1,7 +1,11 @@
 import { expect, test } from "vitest";
 
 import MockLLM from "./llms/Mock";
-import { drainAbortedStream, toolsForSmallContext } from "./streamChat";
+import {
+  drainAbortedStream,
+  toolChoiceForSmallContext,
+  toolsForSmallContext,
+} from "./streamChat";
 
 test("streamChat attaches metrics to the usage chunk, no empty final chunk, returns PromptLog metrics", async () => {
   const llm = new MockLLM({
@@ -220,10 +224,13 @@ test("small-context Plan defers nonessential tool schemas", () => {
   ])!;
   expect(sent.map((t) => t.function.name)).toEqual([
     "create_plan",
-    "read_file",
     "load_tools",
   ]);
-  expect(sent[2].function.description).toContain("browser_click");
+  expect(sent[1].function.description).toContain("browser_click");
+  expect(toolChoiceForSmallContext(sent, "plan", 4096, [])).toEqual({
+    type: "function",
+    function: { name: "create_plan" },
+  });
   const loaded = toolsForSmallContext(tools, "plan", 4096, [
     {
       role: "assistant",
