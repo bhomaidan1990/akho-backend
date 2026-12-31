@@ -318,6 +318,13 @@ export function workerMaxOutputTokens(llm: ILLM): number {
 const WORKER_REPAIR_TEMPLATE =
   'Call submit_result only as a tool call, do not print JSON or prose. Argument keys: summary, findings (each with claim and evidence), filesRead, blockers. Write your actual answer in summary and one or two findings. Use evidence only for files actually inspected; empty evidence and filesRead for a self-contained task.';
 
+
+function resultMeetsTaskTerms(taskPrompt: string, result: WorkerResult): boolean {
+  if (!/\b(low|medium|high)\b/i.test(taskPrompt)) return true;
+  const text = [result.summary, ...result.findings.map((f) => f.claim)].join(" ");
+  return /\b(low|medium|high)\b/i.test(text);
+}
+
 interface CollectedTurn {
   text: string;
   toolCalls: { id: string; name: string; arguments: string }[];
@@ -1059,6 +1066,30 @@ export class SubagentOrchestrator {
         if (submit) {
           worker.toolsCalled.push(SUBMIT_RESULT_TOOL_NAME);
           const parsed = parseWorkerResult(parseToolArgs(submit.arguments));
+          if (
+            parsed.ok &&
+            !resultMeetsTaskTerms(state.task.prompt, parsed.result) &&
+            repairTurns < 2
+          ) {
+            worker.validationFailures++;
+            repairTurns++;
+            submitOnlyAnnounced = true;
+            toolSteps = Math.max(toolSteps, submitAfter);
+            messages.push(
+              {
+                role: "assistant",
+                content: turn.text,
+                toolCalls: turn.toolCalls.map(toDelta),
+              },
+              {
+                role: "tool",
+                toolCallId: submit.id,
+                content: `Result is missing the required level. Task: ${state.task.title}. ${state.task.prompt} Each finding claim must name the item and say low, medium, or high with a short reason. ${WORKER_REPAIR_TEMPLATE}`,
+              },
+            );
+            this.emit(snapshot);
+            continue;
+          }
           if (parsed.ok) {
             const validated = await this.validateEvidence(
               state,
@@ -1084,6 +1115,29 @@ export class SubagentOrchestrator {
               `${turn.text}\n${submit.arguments}`,
               [...filesRead],
             );
+            if (
+              normalized &&
+              !resultMeetsTaskTerms(state.task.prompt, normalized) &&
+              repairTurns < 2
+            ) {
+              repairTurns++;
+              submitOnlyAnnounced = true;
+              toolSteps = Math.max(toolSteps, submitAfter);
+              messages.push(
+                {
+                  role: "assistant",
+                  content: turn.text,
+                  toolCalls: turn.toolCalls.map(toDelta),
+                },
+                {
+                  role: "tool",
+                  toolCallId: submit.id,
+                  content: `Result is missing the required level. Task: ${state.task.title}. ${state.task.prompt} Each finding claim must name the item and say low, medium, or high with a short reason. ${WORKER_REPAIR_TEMPLATE}`,
+                },
+              );
+              this.emit(snapshot);
+              continue;
+            }
             if (normalized) {
               const validated = await this.validateEvidence(
                 state,
@@ -1134,6 +1188,25 @@ export class SubagentOrchestrator {
         if (turn.toolCalls.length === 0) {
           const candidate = extractJsonObject(turn.text);
           const parsed = parseWorkerResult(candidate);
+          if (
+            parsed.ok &&
+            !resultMeetsTaskTerms(state.task.prompt, parsed.result) &&
+            repairTurns < 2
+          ) {
+            worker.validationFailures++;
+            repairTurns++;
+            submitOnlyAnnounced = true;
+            toolSteps = Math.max(toolSteps, submitAfter);
+            messages.push(
+              { role: "assistant", content: turn.text },
+              {
+                role: "user",
+                content: `Result is missing the required level. Task: ${state.task.title}. ${state.task.prompt} Each finding claim must name the item and say low, medium, or high with a short reason. ${WORKER_REPAIR_TEMPLATE}`,
+              },
+            );
+            this.emit(snapshot);
+            continue;
+          }
           if (parsed.ok) {
             const validated = await this.validateEvidence(
               state,
@@ -1159,6 +1232,24 @@ export class SubagentOrchestrator {
               turn.text,
               [...filesRead],
             );
+            if (
+              normalized &&
+              !resultMeetsTaskTerms(state.task.prompt, normalized) &&
+              repairTurns < 2
+            ) {
+              repairTurns++;
+              submitOnlyAnnounced = true;
+              toolSteps = Math.max(toolSteps, submitAfter);
+              messages.push(
+                { role: "assistant", content: turn.text },
+                {
+                  role: "user",
+                  content: `Result is missing the required level. Task: ${state.task.title}. ${state.task.prompt} Each finding claim must name the item and say low, medium, or high with a short reason. ${WORKER_REPAIR_TEMPLATE}`,
+                },
+              );
+              this.emit(snapshot);
+              continue;
+            }
             if (normalized) {
               const validated = await this.validateEvidence(
                 state,

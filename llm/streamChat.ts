@@ -199,13 +199,7 @@ export function toolChoiceForSmallContext(
   ) {
     return undefined;
   }
-  const alreadyPlanned = messages.some((message) =>
-    ((message as { toolCalls?: ToolCallDelta[] }).toolCalls ?? []).some(
-      (call) =>
-        call.function?.name === "create_plan" &&
-        validCreatePlanArgs(call.function.arguments ?? ""),
-    ),
-  );
+  const alreadyPlanned = hasPriorCreatePlan(messages);
   return alreadyPlanned ? undefined : ("required" as const);
 }
 
@@ -231,6 +225,32 @@ export function validCreatePlanArgs(raw: string): boolean {
   }
 }
 
+export function hasPriorCreatePlan(messages: ChatMessage[]): boolean {
+  return messages.some((message) => {
+    const calls =
+      (message as { toolCalls?: ToolCallDelta[] }).toolCalls ?? [];
+    if (
+      calls.some(
+        (call) =>
+          call.function?.name === "create_plan" &&
+          validCreatePlanArgs(call.function.arguments ?? ""),
+      )
+    ) {
+      return true;
+    }
+    const text =
+      typeof message.content === "string"
+        ? message.content
+        : message.content
+            .map((part) => (part.type === "text" ? part.text : ""))
+            .join("\n");
+    return (
+      text.includes("Tool output for create_plan") ||
+      (text.includes("plan_id") && text.includes("plan_markdown"))
+    );
+  });
+}
+
 const SMALL_PLAN_SYSTEM =
   "You are in Plan mode on a small-context model. Call create_plan only, with no prose before it. Keep title, objective, and summary short. Include 3 to 6 tasks, each with a short title and description, covering every part of the request, plus short risks and test_strategy. Never send empty tasks. If a previous create_plan call failed, call it again with complete tasks instead of asking for clarification.";
 
@@ -242,7 +262,8 @@ export function compactSmallContextPlanMessages(
   if (
     mode !== "plan" ||
     !effectiveContextLength ||
-    effectiveContextLength > 8192
+    effectiveContextLength > 8192 ||
+    hasPriorCreatePlan(messages)
   ) {
     return messages;
   }
@@ -682,13 +703,7 @@ export async function* llmStreamChat(
         completionOptions.tools.some(
           (tool) => tool.function.name === "create_plan",
         )) &&
-      !messages.some((message) =>
-        ((message as { toolCalls?: ToolCallDelta[] }).toolCalls ?? []).some(
-          (call) =>
-            call.function?.name === "create_plan" &&
-            validCreatePlanArgs(call.function.arguments ?? ""),
-        ),
-      );
+      !hasPriorCreatePlan(messages);
     const gen = model.streamChat(
       sentMessages,
       abortController.signal,
