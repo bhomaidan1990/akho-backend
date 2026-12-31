@@ -611,6 +611,63 @@ export function allocateWorkerBudgets(
   };
 }
 
+
+export function fallbackDecompositionPlan(
+  requestText: string,
+): DecompositionPlan | undefined {
+  const text = requestText.toLowerCase();
+  const areas = [
+    "frontend",
+    "backend",
+    "tests",
+    "docs",
+    "ui",
+    "api",
+    "database",
+    "security",
+    "performance",
+    "accessibility",
+  ].filter((area) =>
+    new RegExp(
+      `\\b${area === "tests" ? "tests?" : area === "docs" ? "docs|documentation" : area}\\b`,
+    ).test(text),
+  );
+  const splitSignal =
+    /\b(separately|independently|consolidate|prioritized report|review|audit|investigate)\b/.test(
+      text,
+    );
+  if (areas.length < 3 && !(areas.length >= 2 && splitSignal)) {
+    return undefined;
+  }
+  const selected = areas.slice(0, 4);
+  return {
+    schemaVersion: 1,
+    objective: requestText.replace(/\s+/g, " ").trim().slice(0, 600),
+    subtasks: selected.map((area) => ({
+      id: `review-${area}`,
+      objective: `Review the ${area} area for the user request. Return standards and spec issues with exact file evidence, severity, and a prioritized recommendation. Do not edit files.`,
+      acceptanceCriteria: [
+        `${area} findings cite exact files and evidence`,
+        `${area} findings are prioritized for consolidation`,
+      ],
+      dependencies: [],
+      requiredReadCapabilities: [
+        "ls",
+        "file_glob_search",
+        "grep_search",
+        "read_file",
+      ],
+      requiresVision: false,
+      kind: "read" as const,
+      writeCapabilities: [],
+      risk: "low" as const,
+      budget: { contextTokens: 16000, toolCalls: 12, timeSeconds: 300 },
+      status: "pending" as const,
+      mode: "read-only" as const,
+    })),
+  };
+}
+
 export async function maybeAutoDelegate(args: {
   flags: OrchestrationFeatureFlags;
   requestText: string;
@@ -636,7 +693,7 @@ export async function maybeAutoDelegate(args: {
       failures: [],
     };
   }
-  const decision = await planDecomposition({
+  let decision = await planDecomposition({
     enabled: true,
     limits: args.limits,
     planner: async (repair) => {
@@ -650,6 +707,21 @@ export async function maybeAutoDelegate(args: {
     },
   });
   throwIfAborted(args.signal);
+  if (decision.decision === "fallback") {
+    const fallbackPlan = fallbackDecompositionPlan(args.requestText);
+    if (fallbackPlan) {
+      decision = {
+        ...decision,
+        mode: "decomposed",
+        decision: "decomposed",
+        plan: fallbackPlan,
+        order: fallbackPlan.subtasks.map((subtask) => subtask.id),
+        notice:
+          "Planner output was invalid, so deterministic multi-area fallback decomposed the request into read-only research workers.",
+      };
+      args.onNotice?.(decision.notice);
+    }
+  }
   if (decision.mode !== "decomposed" || !decision.plan) {
     if (decision.decision === "single") {
       return {

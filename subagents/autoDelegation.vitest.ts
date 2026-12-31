@@ -126,6 +126,41 @@ describe("maybeAutoDelegate", () => {
     expect(dispatch).toHaveBeenCalledTimes(1);
   });
 
+  it("deterministically decomposes multi-area request when planner output is invalid", async () => {
+    const dispatch = vi.fn(async (plan: unknown) => {
+      const subtasks = (plan as typeof validPlan).subtasks;
+      expect(subtasks.map((subtask) => subtask.id)).toEqual([
+        "review-frontend",
+        "review-backend",
+        "review-tests",
+        "review-docs",
+      ]);
+      return [
+        {
+          content: JSON.stringify({
+            workers: subtasks.map((subtask) => ({
+              workerId: subtask.id,
+              status: "completed",
+            })),
+            synthesis: { status: "completed" },
+            workersStarted: subtasks.length,
+          }),
+        },
+      ];
+    });
+    const result = await maybeAutoDelegate({
+      flags: enabledFlags,
+      requestText:
+        "Review this repo frontend, backend, tests, and docs separately. Consolidate a prioritized report.",
+      planner: async () => "not json",
+      dispatch,
+      authorize,
+    });
+    expect(result.mode).toBe("decomposed");
+    expect(result.workersStarted).toBe(4);
+    expect(dispatch).toHaveBeenCalledTimes(1);
+  });
+
   it("auto-decomposes a complex request and injects validated findings", async () => {
     const planner = vi.fn(async () => JSON.stringify(validPlan));
     const dispatch = vi.fn(async (plan: unknown) => {
@@ -213,7 +248,7 @@ describe("maybeAutoDelegate", () => {
     expect(result.contextText).toContain("single agent");
   });
 
-  it("falls back when the planner returns an invalid plan, no dispatch", async () => {
+  it("uses deterministic read-only fallback when planner returns an invalid plan", async () => {
     const dispatch = vi.fn(async () => [{ content: "{}" }]);
     const result = await maybeAutoDelegate({
       flags: enabledFlags,
@@ -222,12 +257,11 @@ describe("maybeAutoDelegate", () => {
       dispatch,
       authorize,
     });
-    expect(result.mode).toBe("single-agent");
-    expect(dispatch).not.toHaveBeenCalled();
-    expect(result.contextText).toContain("single agent");
+    expect(result.mode).toBe("decomposed");
+    expect(dispatch).toHaveBeenCalledTimes(1);
   });
 
-  it("rejects write subtasks from the planner, writes stay gated", async () => {
+  it("rejects write subtasks from the planner and falls back read-only", async () => {
     const dispatch = vi.fn(async () => [{ content: "{}" }]);
     const writePlan = {
       ...validPlan,
@@ -245,8 +279,17 @@ describe("maybeAutoDelegate", () => {
       dispatch,
       authorize,
     });
-    expect(result.mode).toBe("single-agent");
-    expect(dispatch).not.toHaveBeenCalled();
+    expect(result.mode).toBe("decomposed");
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    const dispatched = result.dispatchedPlan as {
+      subtasks: { kind?: string; writeCapabilities?: string[] }[];
+    };
+    expect(dispatched.subtasks.every((task) => task.kind === "read")).toBe(true);
+    expect(
+      dispatched.subtasks.every(
+        (task) => (task.writeCapabilities?.length ?? 0) === 0,
+      ),
+    ).toBe(true);
   });
 
   it("falls back to single-agent when authorize denies, dispatch untouched", async () => {
@@ -777,6 +820,7 @@ describe("auto delegation context messages", () => {
     [
       "planner unavailable",
       {
+        requestText: "Fix the typo in README.md",
         planner: async () => ({
           schemaVersion: 1,
           objective: "x",
@@ -794,7 +838,7 @@ describe("auto delegation context messages", () => {
         requestText: complexRequest,
         dispatch,
         ...overrides,
-      });
+      } as Parameters<typeof maybeAutoDelegate>[0]);
       expect(dispatch).not.toHaveBeenCalled();
       expect(result.dispatchedPlan).toBeUndefined();
       expect(result.contextText).toContain(
