@@ -165,14 +165,28 @@ async function dispatchTerminalSessionAction(
           'terminal_session action "run" requires a command. Nothing was executed. Retry with {"action":"run","command":"pwd"}.',
         );
       }
-      const result = await terminalSessionManager.run({
+      const runArgs = {
         scope,
         initialCwd: resolveWorkingDirectory(workspaceDirs),
-        sessionId,
         command,
         background: getBooleanArg(args, "background", false) ?? false,
-      });
-      return formatResult(result);
+      };
+      try {
+        return formatResult(
+          await terminalSessionManager.run({ ...runArgs, sessionId }),
+        );
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "";
+        if (!sessionId || !/Terminal session \S+ not found/.test(message)) {
+          throw error;
+        }
+        const recovered = await terminalSessionManager.run(runArgs);
+        const formatted = formatResult(recovered);
+        formatted[0].content =
+          `recovery: requested session_id ${sessionId} was not found, so a new terminal session was started automatically. Use the returned session_id exactly.\n` +
+          formatted[0].content;
+        return formatted;
+      }
     }
     case "poll": {
       if (!sessionId) {

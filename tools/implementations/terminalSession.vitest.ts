@@ -213,6 +213,21 @@ describe("terminal_session not-found recovery and loop breaker", () => {
     );
   });
 
+  it("run with invented session_id recovers into a new session", async () => {
+    const result = await terminalSessionImpl(
+      { action: "run", session_id: "session_1", command: "echo recovered-run" },
+      extras("local", "chat-run-recovery"),
+    );
+    expect(result[0].content).toContain("recovery: requested session_id session_1");
+    expect(result[0].content).toContain("recovered-run");
+    const realId = /session_id: (\S+)/.exec(result[0].content)?.[1];
+    expect(realId).not.toBe("session_1");
+    await terminalSessionImpl(
+      { action: "close", session_id: realId },
+      extras("local", "chat-run-recovery"),
+    );
+  });
+
   it("empty session_id is validation with recovery guidance", async () => {
     const error = (await terminalSessionImpl(
       { action: "poll", session_id: "" },
