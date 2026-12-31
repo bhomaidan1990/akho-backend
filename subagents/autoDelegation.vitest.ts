@@ -161,6 +161,61 @@ describe("maybeAutoDelegate", () => {
     expect(dispatch).toHaveBeenCalledTimes(1);
   });
 
+  it("deterministic multi-area slices override a valid planner single verdict", async () => {
+    const dispatch = vi.fn(async (plan: unknown) => {
+      const subtasks = (plan as typeof validPlan).subtasks;
+      expect(subtasks.map((subtask) => subtask.id)).toEqual([
+        "review-frontend",
+        "review-backend",
+        "review-tests",
+        "review-docs",
+      ]);
+      return [
+        {
+          content: JSON.stringify({
+            workers: subtasks.map((subtask) => ({
+              workerId: subtask.id,
+              status: "completed",
+            })),
+            synthesis: { status: "completed" },
+            workersStarted: subtasks.length,
+          }),
+        },
+      ];
+    });
+    const result = await maybeAutoDelegate({
+      flags: enabledFlags,
+      requestText:
+        "Review the frontend, backend, tests, and docs separately. Cross-check the findings and consolidate a prioritized report.",
+      planner: async () => ({ mode: "single", reason: "one coherent review" }),
+      dispatch,
+      authorize,
+    });
+    expect(result.mode).toBe("decomposed");
+    expect(result.workersStarted).toBe(4);
+    expect(dispatch).toHaveBeenCalledTimes(1);
+  });
+
+  it("deterministic override does not re-delegate an internal plan packet or a plan-only request", async () => {
+    const dispatch = vi.fn(async () => [{ content: "{}" }]);
+    for (const requestText of [
+      "Fresh context for plan task 5 of 5 only. Original user request (verbatim, historical context): Review the frontend, backend, tests, and docs separately. Cross-check and consolidate.",
+      "Create a plan only: review the frontend, backend, tests, and docs separately, cross-check, and consolidate. Do not execute.",
+      "Investigate why the tests fail against the api",
+    ]) {
+      const result = await maybeAutoDelegate({
+        flags: enabledFlags,
+        requestText,
+        planner: async () => ({ mode: "single", reason: "coupled" }),
+        dispatch,
+        authorize,
+      });
+      expect(result.mode).toBe("single-agent");
+      expect(result.workersStarted).toBe(0);
+    }
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
   it("auto-decomposes a complex request and injects validated findings", async () => {
     const planner = vi.fn(async () => JSON.stringify(validPlan));
     const dispatch = vi.fn(async (plan: unknown) => {

@@ -619,10 +619,59 @@ export function allocateWorkerBudgets(
   };
 }
 
+function enumeratedSlices(requestText: string): string[] {
+  const head = requestText.split(
+    /\b(?:separately|independently|in parallel|consolidate|cross[-\s]check|cross[-\s]review|synthesize)\b/i,
+  )[0];
+  const clause =
+    head
+      .split(/[.;\n]/)
+      .map((part) => part.trim())
+      .filter(Boolean)
+      .at(-1) ?? "";
+  const seen = new Set<string>();
+  const items = clause
+    .split(/\s*\/\s*|,\s*(?:and\s+)?|\s+and\s+/i)
+    .map((item) =>
+      item
+        .trim()
+        .replace(
+          /^(?:please\s+)?(?:review|check|investigate|audit|inspect|compare|analy[sz]e|verify|fix|update|implement|refactor)\s+(?:the\s+|this\s+|a\s+)?/i,
+          "",
+        )
+        .replace(/^(?:the|this|a|an)\s+/i, "")
+        .replace(/[:.]+$/, "")
+        .trim(),
+    )
+    .filter((item) => {
+      const key = item.toLowerCase();
+      if (!item || item.split(/\s+/).length > 4 || seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    })
+    .slice(0, 4);
+  return items.length >= 3 ? items : [];
+}
+
+function isInternalPlanPacket(requestText: string): boolean {
+  return /Fresh context for (?:plan task|final plan validation)|Original user request \(verbatim, historical context/.test(
+    requestText,
+  );
+}
+
+function isPlanOnlyRequest(requestText: string): boolean {
+  return /\b(plan only|only (?:create|make|write) (?:a )?plan|do not execute|don't execute|without executing|for review only|review (?:the )?plan first|wait for (?:my )?approval)\b/i.test(
+    requestText,
+  );
+}
 
 export function fallbackDecompositionPlan(
   requestText: string,
+  strict = false,
 ): DecompositionPlan | undefined {
+  if (isInternalPlanPacket(requestText) || isPlanOnlyRequest(requestText)) {
+    return undefined;
+  }
   const text = requestText.toLowerCase();
   const areas = [
     "frontend",
@@ -640,23 +689,46 @@ export function fallbackDecompositionPlan(
       `\\b${area === "tests" ? "tests?" : area === "docs" ? "docs|documentation" : area}\\b`,
     ).test(text),
   );
-  const splitSignal =
-    /\b(separately|independently|consolidate|prioritized report|review|audit|investigate)\b/.test(
+  const separate = /\b(separately|independently|in parallel)\b/.test(text);
+  const consolidation =
+    /\b(consolidate|consolidated|cross[-\s]check|cross[-\s]review|synthesize|synthesis|prioritized report)\b/.test(
       text,
     );
-  if (areas.length < 3 && !(areas.length >= 2 && splitSignal)) {
-    return undefined;
+  const strongSplit = separate || consolidation;
+  const work =
+    /\b(review|audit|investigate|check|verify|fix|implement|update|refactor|add|remove|migrate|build|compare|analy[sz]e|inspect)\b/.test(
+      text,
+    );
+  const enumerated = enumeratedSlices(requestText);
+  const enumeratedDetected =
+    enumerated.length >= 3 && separate && consolidation;
+  let selected: string[] | undefined;
+  if (strict) {
+    if (areas.length >= 2 && strongSplit) selected = areas.slice(0, 4);
+    else if (areas.length >= 3 && work) selected = areas.slice(0, 4);
+    else if (enumeratedDetected) selected = enumerated;
+  } else if (
+    areas.length >= 3 ||
+    (areas.length >= 2 &&
+      (strongSplit || /\b(review|audit|investigate)\b/.test(text)))
+  ) {
+    selected = areas.slice(0, 4);
+  } else if (enumeratedDetected) {
+    selected = enumerated;
   }
-  const selected = areas.slice(0, 4);
+  if (!selected || selected.length < 2) return undefined;
   return {
     schemaVersion: 1,
     objective: requestText.replace(/\s+/g, " ").trim().slice(0, 600),
-    subtasks: selected.map((area) => ({
-      id: `review-${area}`,
-      objective: `Review the ${area} area for the user request. Return standards and spec issues with exact file evidence, severity, and a prioritized recommendation. Do not edit files.`,
+    subtasks: selected.map((slice) => ({
+      id: `review-${slice
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-+|-+$/g, "")}`,
+      objective: `Review the ${slice} area for the user request. Return standards and spec issues with exact file evidence, severity, and a prioritized recommendation. Do not edit files.`,
       acceptanceCriteria: [
-        `${area} findings cite exact files and evidence`,
-        `${area} findings are prioritized for consolidation`,
+        `${slice} findings cite exact files and evidence`,
+        `${slice} findings are prioritized for consolidation`,
       ],
       dependencies: [],
       requiredReadCapabilities: [
@@ -715,8 +787,24 @@ export async function maybeAutoDelegate(args: {
     },
   });
   throwIfAborted(args.signal);
-  if (decision.decision === "fallback") {
-    const fallbackPlan = fallbackDecompositionPlan(args.requestText);
+  if (
+    !isInternalPlanPacket(args.requestText) &&
+    isPlanOnlyRequest(args.requestText)
+  ) {
+    const notice =
+      "Plan-only request: no research workers were started. Create the plan for review and wait for approval before executing it.";
+    return {
+      mode: "single-agent",
+      outcome: "not-started",
+      notice,
+      workersStarted: 0,
+      failures: [],
+      contextText: `Automatic delegation outcome: not-started. ${notice}`,
+    };
+  }
+  if (decision.decision === "fallback" || decision.decision === "single") {
+    const strict = decision.decision === "single";
+    const fallbackPlan = fallbackDecompositionPlan(args.requestText, strict);
     if (fallbackPlan) {
       decision = {
         ...decision,
@@ -724,8 +812,9 @@ export async function maybeAutoDelegate(args: {
         decision: "decomposed",
         plan: fallbackPlan,
         order: fallbackPlan.subtasks.map((subtask) => subtask.id),
-        notice:
-          "Planner output was invalid, so deterministic multi-area fallback decomposed the request into read-only research workers.",
+        notice: strict
+          ? "Deterministic detection found independent multi-area slices, so collective research workers override the single-agent planner verdict."
+          : "Planner output was invalid, so deterministic multi-area fallback decomposed the request into read-only research workers.",
       };
       args.onNotice?.(decision.notice);
     }
