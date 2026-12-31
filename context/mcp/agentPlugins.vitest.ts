@@ -199,10 +199,15 @@ describe("Agent Plugins 1.1.0 packaging", () => {
       url: "http://local-swarm-mcp:8090/mcp",
       type: "streamable-http",
       headers: { Authorization: "Bearer ${{ secrets.LOCAL_SWARM_API_KEY }}" },
+      inference: { kind: "local-swarm", endpointId: "machine-a:swarm", deviceId: "machine-a:gpu0", capacity: 2, devices: [{ id: "machine-a:gpu0", resourceId: "machine-a:gpu0", capacity: 2 }] },
     });
     expect(JSON.parse(priv.mcpJson).mcpServers["local-swarm-mcp"].url).toBe(
       "http://local-swarm-mcp:8090/mcp",
     );
+    expect(JSON.parse(priv.mcpJson).mcpServers["local-swarm-mcp"].extensions["com.akho.backend"].inference).toMatchObject({
+      endpointId: "machine-a:swarm",
+      devices: [{ id: "machine-a:gpu0", resourceId: "machine-a:gpu0", capacity: 2 }],
+    });
   });
 
   it("validates the Akho extension secret boundary", () => {
