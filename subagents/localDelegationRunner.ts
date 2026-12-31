@@ -35,7 +35,7 @@ export interface LocalSwarmEndpoint {
   modelId?: string;
   callTool: McpToolCaller;
 }
-const DELEGATION_CAPABILITIES = ["summarization", "formatting", "structured-extraction", "classification", "text-transformation"];
+const DELEGATION_CAPABILITIES = ["summarization", "formatting", "transformation", "structured-extraction", "lightweight-analysis", "classification"];
 const unhealthyLocalSwarmEndpoints = new Map<string, number>();
 const localSwarmReconnectAttempts = new Map<string, number>();
 function markLocalSwarmUnhealthy(endpointId: string): void {

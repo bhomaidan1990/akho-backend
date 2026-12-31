@@ -456,6 +456,10 @@ describe("local delegation journal recovery", () => {
     expect(mcpManagerState.refreshConnection).toHaveBeenCalledWith("swarm-b");
     expect(findLocalSwarmEndpoint([], "summarization", "machine-b:swarm")?.endpointId)
       .toBe("machine-b:swarm");
+    expect(findLocalSwarmEndpoint([], "transformation", "machine-b:swarm")?.endpointId)
+      .toBe("machine-b:swarm");
+    expect(findLocalSwarmEndpoint([], "lightweight-analysis", "machine-b:swarm")?.endpointId)
+      .toBe("machine-b:swarm");
   });
 
   it("does not rediscover swarm exposing agent task tools after reconnect", async () => {
