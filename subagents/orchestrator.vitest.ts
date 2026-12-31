@@ -590,7 +590,7 @@ describe("SubagentOrchestrator", () => {
     expect(offered[1]).toEqual(["submit_result"]);
     expect(prompts[0]).toContain("evidence and filesRead as empty arrays");
     expect(prompts[1]).toContain("Call submit_result only");
-    expect(maxTokens).toEqual([1024, 1024]);
+    expect(maxTokens).toEqual([512, 512]);
     expect(toolChoices[1]).toBe("required");
     expect(workerMaxOutputTokens(llm)).toBe(1024);
   });

@@ -340,7 +340,10 @@ async function collectTurn(
 
   const gen = llm.streamChat(messages, signal, {
     tools,
-    maxTokens: workerMaxOutputTokens(llm),
+    maxTokens:
+      tools.length === 1 && tools[0].function.name === SUBMIT_RESULT_TOOL_NAME
+        ? Math.min(workerMaxOutputTokens(llm), 512)
+        : workerMaxOutputTokens(llm),
     ...(tools.length === 1 && tools[0].function.name === SUBMIT_RESULT_TOOL_NAME
       ? { toolChoice: "required" as const }
       : {}),
@@ -933,7 +936,11 @@ export class SubagentOrchestrator {
       0,
       this.deps.maxToolsPerWorker ?? SUBAGENT_PHASE_A_LIMITS.maxToolsPerWorker,
     );
-    const submitAfter = this.deps.submitAfterToolSteps ?? 6;
+    const submitAfter = /do not use (read )?tools|no tools|without tools/i.test(
+      state.task.prompt,
+    )
+      ? 0
+      : (this.deps.submitAfterToolSteps ?? 6);
     const messages: ChatMessage[] = [
       {
         role: "system",
@@ -977,7 +984,7 @@ export class SubagentOrchestrator {
           messages.push({
             role: "user",
             content:
-              "Stop searching now. The only tool available is submit_result. Call it with a SHORT result: summary under 20 words, exactly one finding, one evidence item, short observation. Long arguments get truncated and fail.",
+              "Stop searching now. The only tool available is submit_result. Call it with a SHORT result: summary under 20 words, one or two findings directly answering the task, evidence only for files actually inspected. Long arguments get truncated and fail.",
           });
         }
         if (state.controller.signal.aborted) {
@@ -1117,7 +1124,7 @@ export class SubagentOrchestrator {
             {
               role: "tool",
               toolCallId: submit.id,
-              content: `Invalid result: ${parsed.error} ${WORKER_REPAIR_TEMPLATE}`,
+              content: `Invalid result: ${parsed.error} Task: ${state.task.title}. ${state.task.prompt} Findings claims must directly answer the task with its named items and levels, no meta claims about submission or classification being completed. ${WORKER_REPAIR_TEMPLATE}`,
             },
           );
           this.emit(snapshot);
@@ -1189,7 +1196,7 @@ export class SubagentOrchestrator {
             { role: "assistant", content: turn.text },
             {
               role: "user",
-              content: `Your last message was not a valid typed result: ${parsed.error} ${WORKER_REPAIR_TEMPLATE}`,
+              content: `Your last message was not a valid typed result: ${parsed.error} Task: ${state.task.title}. ${state.task.prompt} Findings claims must directly answer the task with its named items and levels, no meta claims about submission or classification being completed. ${WORKER_REPAIR_TEMPLATE}`,
             },
           );
           this.emit(snapshot);

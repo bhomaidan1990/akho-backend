@@ -292,14 +292,21 @@ export function salvageCreatePlanArgs(
       bullets.push(cleanPlanLine(line));
     }
   }
+  const jsonTasks = [
+    ...text.matchAll(
+      /"title"\s*:\s*"([^"]{3,80})"\s*,\s*"description"\s*:\s*"([^"]{8,240})"/g,
+    ),
+  ].map((match) => `${match[1]}: ${match[2]}`);
   const source =
-    stepItems.length >= 3
-      ? stepItems
-      : numbered.length >= 3
-        ? numbered
-        : headings.length >= 3
-          ? headings
-          : bullets;
+    jsonTasks.length >= 3
+      ? jsonTasks
+      : stepItems.length >= 3
+        ? stepItems
+        : numbered.length >= 3
+          ? numbered
+          : headings.length >= 3
+            ? headings
+            : bullets;
   const seen = new Set<string>();
   const tasks = source
     .filter((item) => item.length >= 8 && !seen.has(item.toLowerCase()) && seen.add(item.toLowerCase()))
@@ -313,14 +320,16 @@ export function salvageCreatePlanArgs(
     })
     .filter((task) => task.title && task.description);
   if (tasks.length === 0) return undefined;
+  const jsonField = (name: string) =>
+    text.match(new RegExp(`"${name}"\\s*:\\s*"([^"]{3,400})"`))?.[1];
   const titleLine = lines.find((line) => /^#\s+/.test(line));
   const summaryLine = lines.find(
     (line) => !line.startsWith("#") && !/^[-*\d]/.test(line) && line.length >= 40,
   );
   return JSON.stringify({
-    title: (titleLine ? cleanPlanLine(titleLine.replace(/^#\s+/, "")) : "Structured Plan").slice(0, 100),
-    objective: requestText.trim().slice(0, 300) || tasks[0].title,
-    summary: (summaryLine ?? tasks.map((task) => task.title).join("; ")).slice(0, 400),
+    title: (jsonField("title") ?? (titleLine ? cleanPlanLine(titleLine.replace(/^#\s+/, "")) : "Structured Plan")).slice(0, 100),
+    objective: (jsonField("objective") ?? requestText.trim()).slice(0, 300) || tasks[0].title,
+    summary: (jsonField("summary") ?? summaryLine ?? tasks.map((task) => task.title).join("; ")).slice(0, 400),
     tasks,
     risks: /offline|not run/i.test(text)
       ? ["Offline or unavailable components stay NOT RUN until verified live."]
