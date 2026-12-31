@@ -42,8 +42,8 @@ export function routePools(route: InferenceRoute): Array<{ poolKey: string; capa
   const instanceCapacity = route.instanceCapacity ?? route.model.parallelSlots;
   return [
     ...(route.endpoint.capacity ? [{ poolKey: `inference-endpoint:${route.endpoint.id}`, capacity: route.endpoint.capacity }] : []),
-    ...(route.device?.capacity ? [{ poolKey: `inference-device:${route.device.id}`, capacity: route.device.capacity }] : []),
-    ...(instanceCapacity ? [{ poolKey: `inference-instance:${route.instanceId ?? routeKey(route)}`, capacity: instanceCapacity }] : []),
+    ...(route.device?.capacity ? [{ poolKey: `inference-device:${route.endpoint.id}:${route.device.id}`, capacity: route.device.capacity }] : []),
+    ...(instanceCapacity ? [{ poolKey: `inference-instance:${routeKey(route)}`, capacity: instanceCapacity }] : []),
   ];
 }
 const MAX_AGE_MS = 60_000;

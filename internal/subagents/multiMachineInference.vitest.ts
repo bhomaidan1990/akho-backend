@@ -184,7 +184,7 @@ describe("MultiMachineInferenceRegistry", () => {
     const order: string[] = [];
     const bgPromise = scheduler.acquire({ priority: "background", idempotent: true, kind: "local-swarm", capability: "summarization" }, "bg")
       .then((grant) => { order.push("bg"); return grant; });
-    const uiPromise = scheduler.acquire({ priority: "interactive", idempotent: true, kind: "llamarack", modelId: "shared" }, "ui")
+    const uiPromise = scheduler.acquire({ priority: "interactive", idempotent: true, endpointId: "swarm-a", modelId: "shared" }, "ui")
       .then((grant) => { order.push("ui"); return grant; });
     await vi.waitFor(() => expect(scheduler.snapshot().queued.map((q) => q.holderId).sort()).toEqual(["bg", "ui"]));
     first.release();
@@ -221,5 +221,56 @@ describe("MultiMachineInferenceRegistry", () => {
     expect(r.snapshot(now).endpoints[0]).toMatchObject({ active: 1, capacity: 2 });
     expect(r.snapshot(now).endpoints[0].devices[0].active).toBe(1);
     expect(r.snapshot(now).endpoints[0].models[0].active).toBe(1);
+  });
+
+  it("cross-machine identical device instance model ids do not collide in admission pools", async () => {
+    const r = new MultiMachineInferenceRegistry();
+    const endpoint = (id: string) => ({
+      id, kind: "local-swarm" as const, connected: true, healthy: true, capacity: 1, active: 0,
+      latencyMs: 1, observedAt: Date.now(),
+      devices: [{ id: "gpu0", capacity: 1, parallelSlots: 1, active: 0 }],
+      models: [{ id: "shared", instanceId: "inst", capabilities: ["summarization"], deviceIds: ["gpu0"], parallelSlots: 1 }],
+    });
+    r.upsert(endpoint("machine-a:swarm"));
+    r.upsert(endpoint("machine-b:swarm"));
+    const admission = new ReservationManager();
+    const scheduler = new FleetScheduler(r, admission, new ConversationAffinityStore());
+    const a = await scheduler.acquire({ priority: "background", idempotent: true, endpointId: "machine-a:swarm", modelId: "shared" }, "a");
+    const b = await scheduler.acquire({ priority: "background", idempotent: true, endpointId: "machine-b:swarm", modelId: "shared" }, "b");
+    expect(a.route.provenance).toMatchObject({ endpointId: "machine-a:swarm", deviceId: "gpu0", instanceId: "inst" });
+    expect(b.route.provenance).toMatchObject({ endpointId: "machine-b:swarm", deviceId: "gpu0", instanceId: "inst" });
+    expect(admission.snapshot().filter((pool) => pool.active > 0)).toHaveLength(6);
+    a.release(); b.release();
+    await vi.waitFor(() => expect(admission.activeCount()).toBe(0));
+  });
+  it("disconnect reroutes queued unsubmitted work and releases reservations, uncertain never runs", async () => {
+    const r = new MultiMachineInferenceRegistry();
+    const endpoint = (id: string, latencyMs: number) => ({
+      id, kind: "local-swarm" as const, connected: true, healthy: true, capacity: 1, active: 0,
+      latencyMs, observedAt: Date.now(),
+      devices: [{ id: "gpu0", capacity: 1, parallelSlots: 1, active: 0 }],
+      models: [{ id: "shared", instanceId: "inst", capabilities: ["summarization"], deviceIds: ["gpu0"], parallelSlots: 1 }],
+    });
+    r.upsert(endpoint("machine-a:swarm", 1));
+    r.upsert(endpoint("machine-b:swarm", 2));
+    const admission = new ReservationManager();
+    const affinity = new ConversationAffinityStore();
+    const scheduler = new FleetScheduler(r, admission, affinity);
+    const first = await scheduler.acquire({ priority: "background", idempotent: true, endpointId: "machine-a:swarm", sessionId: "s-disconnect" }, "first");
+    const queuedPromise = scheduler.acquire({ priority: "background", idempotent: true, kind: "local-swarm", capability: "summarization", sessionId: "s-disconnect" }, "queued");
+    await vi.waitFor(() => expect(scheduler.snapshot().queued.map((q) => q.holderId)).toEqual(["queued"]));
+    r.disconnect("machine-a:swarm");
+    expect(r.models().some((entry) => entry.endpointId === "machine-a:swarm")).toBe(false);
+    first.fail(new Error("endpoint disconnected before submission"), true, false);
+    const queued = await queuedPromise;
+    expect(queued.route.endpoint.id).toBe("machine-b:swarm");
+    queued.release();
+    await vi.waitFor(() => expect(admission.activeCount()).toBe(0));
+    expect(affinity.get("s-disconnect")).toMatchObject({ endpointId: "machine-b:swarm", state: "pinned" });
+    let ran = false;
+    await expect(scheduler.schedule({ priority: "background", idempotent: true, uncertain: true }, "uncertain", async () => { ran = true; })).rejects.toThrow(/Failover refused/);
+    await expect(scheduler.schedule({ priority: "background", idempotent: true, submitted: true }, "submitted", async () => { ran = true; })).rejects.toThrow(/Failover refused/);
+    expect(ran).toBe(false);
+    expect(admission.activeCount()).toBe(0);
   });
 });

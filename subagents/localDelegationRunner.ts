@@ -73,14 +73,14 @@ function localSwarmConnections(workspaceDirs: string[] = []) {
 }
 export function findLocalSwarmEndpoint(
   workspaceDirs: string[] = [],
-  kind = "summarization",
+  kind?: string,
   endpointId?: string,
 ): LocalSwarmEndpoint | undefined {
   const connections = localSwarmConnections(workspaceDirs);
   if (!connections.length) return undefined;
   const route = globalInferenceRegistry.route({
-    priority: "background", idempotent: true, kind: "local-swarm", capability: kind,
-    endpointId,
+    priority: "background", idempotent: true, kind: "local-swarm",
+    capability: kind, endpointId,
   });
   const selectedId = endpointId ?? route?.endpoint.id ?? connections[0].endpointId;
   if (!connections.some((c) => c.endpointId === selectedId)) return undefined;
@@ -155,7 +155,7 @@ function externalStateFromToolResult(result: unknown): string {
 export async function recoverLocalDelegations(deps: {
   journal: WorkerJournal;
   callTool: McpToolCaller;
-  resolveCallToolForEndpoint?: (endpointId?: string) => McpToolCaller | undefined;
+  resolveCallToolForEndpoint?: (endpointId?: string, kind?: string) => McpToolCaller | undefined;
 }): Promise<
   Array<{
     runId: string;
@@ -210,7 +210,7 @@ export async function recoverLocalDelegations(deps: {
     let rawState = "";
     try {
       rawState = externalStateFromToolResult(
-        await (deps.resolveCallToolForEndpoint?.(event.payload.endpointId) ?? deps.callTool)("task_status", { task_id: externalTaskId }),
+        await (deps.resolveCallToolForEndpoint?.(event.payload.endpointId, event.payload.kind) ?? deps.callTool)("task_status", { task_id: externalTaskId }),
       );
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -348,7 +348,7 @@ export async function recoverLocalDelegations(deps: {
     let finalState = decision.state;
     if (state === "completed") {
       const adapter = new LocalDelegationAdapter(
-        deps.resolveCallToolForEndpoint?.(event.payload.endpointId) ?? deps.callTool,
+        deps.resolveCallToolForEndpoint?.(event.payload.endpointId, event.payload.kind) ?? deps.callTool,
         {},
         {
           scopeId: `${event.runId}:${event.attempt}`,
@@ -358,8 +358,7 @@ export async function recoverLocalDelegations(deps: {
       const result = await adapter.wait(
         event.workerId,
         {
-          kind: (event.payload.kind ??
-            "summarization") as DelegationRequest["kind"],
+          kind: event.payload.kind as DelegationRequest["kind"],
           prompt: "recovery",
           risk: "low",
           expectedFormat: event.payload.expectedFormat,

@@ -58,8 +58,8 @@ export const delegateStatusImpl: ToolImpl = async (args, extras) => {
       await recoverLocalDelegations({
         journal: new WorkerJournal(),
         callTool,
-        resolveCallToolForEndpoint: (endpointId) =>
-          findLocalSwarmEndpoint(workspaceDirs, "summarization", endpointId)?.callTool,
+        resolveCallToolForEndpoint: (endpointId, kind) =>
+          findLocalSwarmEndpoint(workspaceDirs, kind, endpointId)?.callTool,
       });
       restoredFromJournal = false;
       ensureRestoredFromJournal();

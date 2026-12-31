@@ -371,4 +371,22 @@ describe("local delegation journal recovery", () => {
     expect([...new Set(events.map((event) => event.payload.externalTaskId).filter(Boolean))]).toEqual(["ext-b"]);
     expect(affinity.get("session-failover")).toMatchObject({ endpointId: "machine-b:swarm", deviceId: "machine-b:gpu0", instanceId: "inst-b", modelId: "model-b", state: "pinned" });
   });
+
+  it("recovery resolves endpoint with journaled kind, no hardcoded capability", async () => {
+    const events: any[] = [{
+      runId: "run-kind", workerId: "cls", attempt: 1, seq: 1, type: "worker_state",
+      payload: { status: "running", provenance: "local-swarm-mcp", endpointId: "machine-b:swarm", deviceId: "gpu0", instanceId: "inst", modelId: "shared", externalTaskId: "ext-kind", kind: "classification", idempotent: true },
+    }];
+    const resolved: any[] = [];
+    const recovered = await recoverLocalDelegations({
+      journal: { append: (event: any) => { events.push({ ...event, seq: events.length + 1 }); return events[events.length - 1]; }, readAll: () => events } as any,
+      callTool: async () => { throw new Error("default endpoint must not be used"); },
+      resolveCallToolForEndpoint: (endpointId, kind) => {
+        resolved.push([endpointId, kind]);
+        return async (tool: string) => tool === "task_status" ? { state: "completed" } : { state: "completed", result: "label" };
+      },
+    });
+    expect(recovered[0].state).toBe("completed");
+    expect(resolved).toEqual([["machine-b:swarm", "classification"], ["machine-b:swarm", "classification"]]);
+  });
 });
