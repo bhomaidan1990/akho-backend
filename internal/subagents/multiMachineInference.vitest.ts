@@ -172,7 +172,7 @@ describe("MultiMachineInferenceRegistry", () => {
     const r = new MultiMachineInferenceRegistry();
     const endpoint = (id: string, kind: "local-swarm" | "llamarack", latencyMs: number) => ({
       id, kind, connected: true, healthy: true, capacity: 4, active: 0, latencyMs, observedAt: Date.now(),
-      devices: [{ id: "machine-a:gpu0", capacity: 1, parallelSlots: 1, active: 0, vramFreeMiB: 8000 }],
+      devices: [{ id: "machine-a:gpu0", resourceId: "machine-a:gpu0", capacity: 1, parallelSlots: 1, active: 0, vramFreeMiB: 8000 }],
       models: [{ id: "shared", instanceId: "inst-shared", contextTokens: 8192, capabilities: ["summarization"], deviceIds: ["machine-a:gpu0"], parallelSlots: 4 }],
     });
     r.upsert(endpoint("swarm-a", "local-swarm", 1));
@@ -184,7 +184,7 @@ describe("MultiMachineInferenceRegistry", () => {
     const order: string[] = [];
     const bgPromise = scheduler.acquire({ priority: "background", idempotent: true, kind: "local-swarm", capability: "summarization" }, "bg")
       .then((grant) => { order.push("bg"); return grant; });
-    const uiPromise = scheduler.acquire({ priority: "interactive", idempotent: true, endpointId: "swarm-a", modelId: "shared" }, "ui")
+    const uiPromise = scheduler.acquire({ priority: "interactive", idempotent: true, endpointId: "direct-a", modelId: "shared" }, "ui")
       .then((grant) => { order.push("ui"); return grant; });
     await vi.waitFor(() => expect(scheduler.snapshot().queued.map((q) => q.holderId).sort()).toEqual(["bg", "ui"]));
     first.release();

@@ -4,11 +4,26 @@ import type { DecompositionSubtask } from "../internal/subagents/decompositionPl
 import { checkTypedWorkerResult } from "../internal/subagents/sequentialExecution";
 import { emptyWorkerResult, parseWorkerResult } from "../internal/subagents/workerResult";
 
+const mcpManagerState = vi.hoisted(() => ({
+  adapters: new Map<string, any>(),
+  refreshConnection: vi.fn(async (_id: string) => undefined),
+}));
+vi.mock("../context/mcp/MCPManagerSingleton", () => ({
+  MCPManagerSingleton: {
+    getInstance: () => ({
+      getAdapters: () => mcpManagerState.adapters,
+      refreshConnection: mcpManagerState.refreshConnection,
+    }),
+  },
+}));
+
 import {
   createLocalDelegationSubtaskRunner,
+  findLocalSwarmEndpoint,
+  probeLocalSwarmEndpoints,
   recoverLocalDelegations,
 } from "./localDelegationRunner";
-import { ConversationAffinityStore, FleetScheduler, MultiMachineInferenceRegistry } from "../internal/subagents/multiMachineInference";
+import { ConversationAffinityStore, FleetScheduler, globalInferenceRegistry, MultiMachineInferenceRegistry } from "../internal/subagents/multiMachineInference";
 import { ReservationManager } from "../internal/subagents/admission";
 
 function subtask(
@@ -388,5 +403,82 @@ describe("local delegation journal recovery", () => {
     });
     expect(recovered[0].state).toBe("completed");
     expect(resolved).toEqual([["machine-b:swarm", "classification"], ["machine-b:swarm", "classification"]]);
+  });
+
+  it("reconnects stale MCP session and rediscovers swarm after restart", async () => {
+    const tools = ["health_check", "spawn_task", "wait_task", "cancel_task"]
+      .map((name) => ({ name }));
+    const connection: any = {
+      status: "connected",
+      tools,
+      options: {
+        id: "swarm-a", name: "swarm-a", url: "http://127.0.0.1:8090/mcp",
+        inference: { kind: "local-swarm", endpointId: "machine-a:swarm", deviceId: "machine-a:gpu0", instanceId: "inst-a", modelId: "model-a", capacity: 2, parallelSlots: 2 },
+      },
+      callTool: vi.fn(async () => { throw new Error("fetch failed"); }),
+    };
+    mcpManagerState.adapters.clear();
+    mcpManagerState.adapters.set("swarm-a", connection);
+    mcpManagerState.refreshConnection.mockImplementation(async () => {
+      connection.status = "connected";
+      connection.tools = tools;
+      connection.callTool = vi.fn(async () => ({ content: [{ type: "text", text: "ok" }] }));
+    });
+    await probeLocalSwarmEndpoints([]);
+    expect(mcpManagerState.refreshConnection).toHaveBeenCalledWith("swarm-a");
+    expect(findLocalSwarmEndpoint([], "summarization", "machine-a:swarm")?.endpointId)
+      .toBe("machine-a:swarm");
+    expect(globalInferenceRegistry.snapshot().endpoints).toContainEqual(
+      expect.objectContaining({ id: "machine-a:swarm", connected: true, healthy: true, fresh: true }),
+    );
+  });
+
+  it("rediscovers disconnected swarm endpoint after MCP reconnect", async () => {
+    const tools = ["health_check", "spawn_task", "wait_task", "cancel_task"]
+      .map((name) => ({ name }));
+    const connection: any = {
+      status: "error",
+      tools: [],
+      options: {
+        id: "swarm-b", name: "swarm-b", url: "http://127.0.0.1:8091/mcp",
+        inference: { kind: "local-swarm", endpointId: "machine-b:swarm", deviceId: "machine-b:gpu0", instanceId: "inst-b", modelId: "model-b", capacity: 2, parallelSlots: 2 },
+      },
+      callTool: vi.fn(async () => { throw new Error("not connected"); }),
+    };
+    mcpManagerState.adapters.clear();
+    mcpManagerState.adapters.set("swarm-b", connection);
+    mcpManagerState.refreshConnection.mockImplementation(async () => {
+      connection.status = "connected";
+      connection.tools = tools;
+      connection.callTool = vi.fn(async () => ({ content: [{ type: "text", text: "ok" }] }));
+    });
+    await probeLocalSwarmEndpoints([]);
+    expect(mcpManagerState.refreshConnection).toHaveBeenCalledWith("swarm-b");
+    expect(findLocalSwarmEndpoint([], "summarization", "machine-b:swarm")?.endpointId)
+      .toBe("machine-b:swarm");
+  });
+
+  it("does not rediscover swarm exposing agent task tools after reconnect", async () => {
+    const connection: any = {
+      status: "error",
+      tools: [],
+      options: {
+        id: "swarm-c", name: "swarm-c", url: "http://127.0.0.1:8092/mcp",
+        inference: { kind: "local-swarm", endpointId: "machine-c:swarm", deviceId: "machine-c:gpu0", instanceId: "inst-c", modelId: "model-c", capacity: 2, parallelSlots: 2 },
+      },
+      callTool: vi.fn(async () => ({ content: [] })),
+    };
+    mcpManagerState.adapters.clear();
+    mcpManagerState.adapters.set("swarm-c", connection);
+    mcpManagerState.refreshConnection.mockImplementation(async () => {
+      connection.status = "connected";
+      connection.tools = ["health_check", "spawn_task", "wait_task", "cancel_task", "spawn_agent_task"]
+        .map((name) => ({ name }));
+    });
+    await probeLocalSwarmEndpoints([]);
+    expect(findLocalSwarmEndpoint([], "summarization", "machine-c:swarm")).toBeUndefined();
+    expect(globalInferenceRegistry.snapshot().endpoints.some(
+      (endpoint) => endpoint.id === "machine-c:swarm" && endpoint.connected,
+    )).toBe(false);
   });
 });

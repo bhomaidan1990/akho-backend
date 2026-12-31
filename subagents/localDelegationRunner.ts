@@ -37,61 +37,104 @@ export interface LocalSwarmEndpoint {
 }
 const DELEGATION_CAPABILITIES = ["summarization", "formatting", "structured-extraction", "classification", "text-transformation"];
 const unhealthyLocalSwarmEndpoints = new Map<string, number>();
+const localSwarmReconnectAttempts = new Map<string, number>();
 function markLocalSwarmUnhealthy(endpointId: string): void {
   unhealthyLocalSwarmEndpoints.set(endpointId, Date.now() + 15_000);
   globalInferenceRegistry.disconnect(endpointId);
 }
-async function probeLocalSwarmHealth(callTool: McpToolCaller): Promise<boolean> {
+function localSwarmToolsValid(tools: Set<string>): boolean {
+  return tools.has("spawn_task") && tools.has("wait_task") &&
+    tools.has("cancel_task") && tools.has("health_check") &&
+    !tools.has("spawn_agent_task") &&
+    !tools.has("list_available_agent_tools");
+}
+function localSwarmCandidates(workspaceDirs: string[] = []) {
+  const disabled = new Set(readDisabledMcpServers());
+  const found = [];
+  for (const connection of MCPManagerSingleton.getInstance().getAdapters().values()) {
+    const policy = mcpPresetToolPolicy(connection.options ?? {});
+    if (
+      policy?.id !== "local-swarm-mcp" ||
+      connection.status === "disabled" ||
+      disabled.has(connection.options.id) ||
+      getMcpTrustState(connection.options, workspaceDirs) === "untrusted"
+    ) continue;
+    found.push({
+      connection,
+      tools: new Set(connection.tools.map((tool) => tool.name)),
+      endpointId: connection.options.inference?.endpointId ?? `mcp:${connection.options.id}`,
+    });
+  }
+  const endpointCounts = new Map<string, number>();
+  for (const item of found) endpointCounts.set(item.endpointId, (endpointCounts.get(item.endpointId) ?? 0) + 1);
+  return found.filter((item) => endpointCounts.get(item.endpointId) === 1);
+}
+async function probeLocalSwarmHealth(
+  callTool: McpToolCaller,
+): Promise<{ healthy: boolean; reconnect: boolean }> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    await Promise.race([
+    const result = await Promise.race([
       callTool("health_check", {}),
       new Promise((_, reject) => {
         timer = setTimeout(() => reject(new Error("Local delegation health check timed out.")), 5_000);
         timer.unref?.();
       }),
     ]);
-    return true;
-  } catch {
-    return false;
+    const healthy = !(result as { isError?: boolean } | undefined)?.isError;
+    return { healthy, reconnect: !healthy };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return {
+      healthy: false,
+      reconnect: /fetch failed|session|not connected|ECONN|socket|closed/i.test(message),
+    };
   } finally {
     if (timer) clearTimeout(timer);
   }
 }
 export async function probeLocalSwarmEndpoints(workspaceDirs: string[] = []): Promise<void> {
-  const connections = localSwarmConnections(workspaceDirs);
-  await Promise.all(connections.map(async ({ endpointId }) => {
-    const endpoint = findLocalSwarmEndpoint(workspaceDirs, undefined, endpointId);
-    if (!endpoint || !(await probeLocalSwarmHealth(endpoint.callTool))) {
-      markLocalSwarmUnhealthy(endpointId);
+  const candidates = localSwarmCandidates(workspaceDirs);
+  await Promise.all(candidates.map(async ({ connection, tools, endpointId }) => {
+    const probe = connection.status === "connected" && localSwarmToolsValid(tools)
+      ? await probeLocalSwarmHealth((tool, args) => connection.callTool(tool, args))
+      : { healthy: false, reconnect: true };
+    if (probe.healthy) {
+      unhealthyLocalSwarmEndpoints.delete(endpointId);
+      localSwarmReconnectAttempts.delete(endpointId);
+      return;
+    }
+    markLocalSwarmUnhealthy(endpointId);
+    if (!probe.reconnect) return;
+    const now = Date.now();
+    if (now - (localSwarmReconnectAttempts.get(endpointId) ?? 0) < 5_000) return;
+    localSwarmReconnectAttempts.set(endpointId, now);
+    try {
+      await MCPManagerSingleton.getInstance().refreshConnection(connection.options.id);
+    } catch {
+      return;
+    }
+    const refreshed = localSwarmCandidates(workspaceDirs)
+      .find((item) => item.endpointId === endpointId);
+    if (
+      refreshed?.connection.status === "connected" &&
+      localSwarmToolsValid(refreshed.tools) &&
+      (await probeLocalSwarmHealth((tool, args) => refreshed.connection.callTool(tool, args))).healthy
+    ) {
+      unhealthyLocalSwarmEndpoints.delete(endpointId);
+      localSwarmReconnectAttempts.delete(endpointId);
     }
   }));
   localSwarmConnections(workspaceDirs);
 }
 function localSwarmConnections(workspaceDirs: string[] = []) {
-  const disabled = new Set(readDisabledMcpServers());
-  const found = [];
-  for (const connection of MCPManagerSingleton.getInstance().getAdapters().values()) {
-    const policy = mcpPresetToolPolicy(connection.options ?? {});
-    const tools = new Set(connection.tools.map((tool) => tool.name));
-    if (
-      policy?.id !== "local-swarm-mcp" ||
-      connection.status !== "connected" ||
-      disabled.has(connection.options.id) ||
-      getMcpTrustState(connection.options, workspaceDirs) === "untrusted" ||
-      !tools.has("spawn_task") || !tools.has("wait_task") || !tools.has("cancel_task") ||
-      tools.has("spawn_agent_task") || tools.has("list_available_agent_tools")
-    ) continue;
-    found.push({ connection, tools, endpointId: connection.options.inference?.endpointId ?? `mcp:${connection.options.id}` });
-  }
-  const endpointCounts = new Map<string, number>();
-  for (const item of found) endpointCounts.set(item.endpointId, (endpointCounts.get(item.endpointId) ?? 0) + 1);
+  const found = localSwarmCandidates(workspaceDirs).filter(({ connection, tools }) =>
+    connection.status === "connected" && localSwarmToolsValid(tools));
   const now = Date.now();
   for (const [endpointId, expiresAt] of unhealthyLocalSwarmEndpoints) {
     if (expiresAt <= now) unhealthyLocalSwarmEndpoints.delete(endpointId);
   }
   const unique = found.filter((item) =>
-    endpointCounts.get(item.endpointId) === 1 &&
     !unhealthyLocalSwarmEndpoints.has(item.endpointId));
   globalInferenceRegistry.replaceSource("local-swarm-discovery", unique.map(({ connection, endpointId }) => {
     const inference = connection.options.inference;
@@ -799,7 +842,7 @@ export function createLocalDelegationSubtaskRunner(deps: {
           instanceId: grant.route.instanceId,
           modelId: grant.route.model.id,
         };
-        if (!(await probeLocalSwarmHealth(endpoint.callTool))) {
+        if (!(await probeLocalSwarmHealth(endpoint.callTool)).healthy) {
           markLocalSwarmUnhealthy(endpoint.endpointId);
           try {
             deps.journal?.append({

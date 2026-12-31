@@ -2,7 +2,7 @@ import { globalAdmissionManager, ReservationManager } from "./admission";
 
 export type InferenceEndpointKind = "llamarack" | "ollama" | "cloud" | "local-swarm" | "other";
 export interface InferenceDevice {
-  id: string; index?: number; name?: string; connected?: boolean; healthy?: boolean;
+  id: string; resourceId?: string; index?: number; name?: string; connected?: boolean; healthy?: boolean;
   capacity?: number; parallelSlots?: number; active: number; queueDepth?: number; latencyMs?: number;
   vramFreeMiB?: number; vramTotalMiB?: number; observedAt?: number;
 }
@@ -49,7 +49,7 @@ export function routePools(route: InferenceRoute): Array<{ poolKey: string; capa
   const instanceCapacity = route.instanceCapacity ?? route.model.parallelSlots;
   const pools = [
     ...(validCapacity(route.endpoint.capacity) ? [{ poolKey: `inference-endpoint:${enc(route.endpoint.id)}`, capacity: route.endpoint.capacity! }] : []),
-    ...(route.device && validCapacity(route.device.capacity) ? [{ poolKey: `inference-device:${enc(route.endpoint.id)}:${enc(route.device.id)}`, capacity: route.device.capacity! }] : []),
+    ...(route.device && validCapacity(route.device.capacity) ? [{ poolKey: route.device.resourceId ? `inference-device-resource:${enc(route.device.resourceId)}` : `inference-device:${enc(route.endpoint.id)}:${enc(route.device.id)}`, capacity: route.device.capacity! }] : []),
     ...(validCapacity(instanceCapacity) ? [{ poolKey: `inference-instance:${routeKey(route)}`, capacity: instanceCapacity! }] : []),
   ];
   if (!pools.length && LOCAL_KINDS.has(route.endpoint.kind)) {

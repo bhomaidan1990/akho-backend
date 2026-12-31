@@ -239,6 +239,7 @@ const baseModelFields = {
       deviceIds: z.array(z.string().min(1).max(200)).max(64).optional(),
       devices: z.array(z.object({
         id: z.string().min(1).max(200),
+        resourceId: z.string().min(1).max(300).optional(),
         name: z.string().max(200).optional(),
         capacity: z.number().int().positive().max(64).optional(),
         parallelSlots: z.number().int().positive().max(64).optional(),

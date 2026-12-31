@@ -1225,6 +1225,7 @@ export interface BaseCompletionOptions {
 /** Generic routing metadata supplied in model config, never inferred from names. */
 export interface InferenceDeviceMetadata {
   id: string;
+  resourceId?: string;
   name?: string;
   capacity?: number;
   parallelSlots?: number;
