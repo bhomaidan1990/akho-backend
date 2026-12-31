@@ -7,9 +7,12 @@ export interface InferenceDevice {
   vramFreeMiB?: number; vramTotalMiB?: number; observedAt?: number;
 }
 export interface InferenceModel {
-  id: string; selectionId?: string; contextTokens?: number; capabilities?: string[];
-  deviceIds?: string[]; parallelSlots?: number; active?: number;
+  id: string; selectionId?: string; instanceId?: string; contextTokens?: number; capabilities?: string[];
+  deviceIds?: string[]; parallelSlots?: number; active?: number; idleSince?: number;
   vramPerSlotMiB?: number; contextPerSlot?: number;
+}
+export interface InferenceProvenance {
+  endpointId: string; deviceId?: string; instanceId?: string; modelId: string; selectionId?: string;
 }
 export interface InferenceEndpoint {
   id: string; kind: InferenceEndpointKind; connected: boolean; healthy: boolean;
@@ -20,13 +23,27 @@ export interface InferenceEndpoint {
 export interface InferenceRouteRequest {
   modelId?: string; selectionId?: string; capability?: string; minContextTokens?: number;
   minVramFreeMiB?: number; contextTokens?: number; vramMiB?: number; fairnessKey?: string;
-  kind?: InferenceEndpointKind; deviceId?: string;
-  affinityDeviceId?: string; priority: "interactive" | "background";
+  kind?: InferenceEndpointKind; deviceId?: string; endpointId?: string; instanceId?: string;
+  affinityDeviceId?: string; sessionId?: string; wait?: boolean; queueTimeoutMs?: number;
+  affinityTtlMs?: number; scratch?: Record<string, string>;
+  priority: "interactive" | "background";
   idempotent: boolean; submitted?: boolean; uncertain?: boolean;
 }
 export interface InferenceRoute {
   endpoint: InferenceEndpoint; model: InferenceModel; device?: InferenceDevice;
-  effectiveCapacity?: number; score: number; reason: string;
+  instanceId?: string; provenance: InferenceProvenance;
+  effectiveCapacity?: number; instanceCapacity?: number; score: number; reason: string;
+}
+export function routeKey(route: Pick<InferenceRoute, "endpoint" | "device" | "model" | "instanceId">): string {
+  return `${route.endpoint.id}/${route.device?.id ?? "-"}/${route.instanceId ?? route.model.instanceId ?? "-"}/${route.model.id}`;
+}
+export function routePools(route: InferenceRoute): Array<{ poolKey: string; capacity: number }> {
+  const instanceCapacity = route.instanceCapacity ?? route.model.parallelSlots;
+  return [
+    ...(route.endpoint.capacity ? [{ poolKey: `inference-endpoint:${route.endpoint.id}`, capacity: route.endpoint.capacity }] : []),
+    ...(route.device?.capacity ? [{ poolKey: `inference-device:${route.endpoint.id}:${route.device.id}`, capacity: route.device.capacity }] : []),
+    ...(instanceCapacity ? [{ poolKey: `inference-instance:${routeKey(route)}`, capacity: instanceCapacity }] : []),
+  ];
 }
 const MAX_AGE_MS = 60_000;
 const bounded = (value: number | undefined, fallback: number) =>
@@ -55,7 +72,12 @@ function cloneEndpoint(e: InferenceEndpoint): InferenceEndpoint {
 export class MultiMachineInferenceRegistry {
   private endpoints = new Map<string, InferenceEndpoint>();
   private served = new Map<string, number>();
-  private lastRoutes: Array<{ endpointId: string; deviceId?: string; modelId: string; reason: string; at: number }> = [];
+  private lastRoutes: Array<{ endpointId: string; deviceId?: string; instanceId?: string; modelId: string; reason: string; at: number }> = [];
+  private listeners = new Set<() => void>();
+  onChange(listener: () => void): () => void { this.listeners.add(listener); return () => this.listeners.delete(listener); }
+  private notify(): void { for (const l of [...this.listeners]) { try { l(); } catch { /* waiter must not break registry */ } } }
+  recordServed(fairnessKey?: string): void { if (fairnessKey) this.served.set(fairnessKey, (this.served.get(fairnessKey) ?? 0) + 1); }
+  servedCount(fairnessKey?: string): number { return fairnessKey ? this.served.get(fairnessKey) ?? 0 : 0; }
 
   upsert(endpoint: InferenceEndpoint): void {
     const prior = this.endpoints.get(endpoint.id);
@@ -73,6 +95,7 @@ export class MultiMachineInferenceRegistry {
       vramFreeMiB: endpoint.vramFreeMiB ?? devices?.reduce((sum, d) => sum + (d.vramFreeMiB ?? 0), 0),
       vramTotalMiB: endpoint.vramTotalMiB ?? devices?.reduce((sum, d) => sum + (d.vramTotalMiB ?? 0), 0),
     });
+    this.notify();
   }
   replaceSource(source: string, endpoints: InferenceEndpoint[]): void {
     const keep = new Set(endpoints.map((e) => e.id));
@@ -84,9 +107,10 @@ export class MultiMachineInferenceRegistry {
   disconnect(id: string): void {
     const e = this.endpoints.get(id);
     if (e) this.endpoints.set(id, { ...e, connected: false, healthy: false, models: [], active: 0, queueDepth: 0, devices: e.devices?.map((d) => ({ ...d, connected: false, healthy: false, active: 0, queueDepth: 0 })) });
+    this.notify();
   }
-  remove(id: string): void { this.endpoints.delete(id); }
-  clear(): void { this.endpoints.clear(); this.lastRoutes = []; this.served.clear(); }
+  remove(id: string): void { this.endpoints.delete(id); this.notify(); }
+  clear(): void { this.endpoints.clear(); this.lastRoutes = []; this.served.clear(); this.notify(); }
   list(now = Date.now()): InferenceEndpoint[] {
     return [...this.endpoints.values()].filter((e) => valid(e, now)).map(cloneEndpoint);
   }
@@ -104,39 +128,56 @@ export class MultiMachineInferenceRegistry {
         capacity: e.capacity, active: e.active, queueDepth: e.queueDepth ?? 0,
         latencyMs: e.latencyMs, vramFreeMiB: e.vramFreeMiB, vramTotalMiB: e.vramTotalMiB,
         observedAt: e.observedAt,
-        models: e.models.map((m) => ({ id: m.id, selectionId: m.selectionId, contextTokens: m.contextTokens, deviceIds: m.deviceIds })),
+        models: e.models.map((m) => ({ id: m.id, selectionId: m.selectionId, instanceId: m.instanceId, contextTokens: m.contextTokens, deviceIds: m.deviceIds, parallelSlots: m.parallelSlots, active: m.active ?? 0 })),
         devices: (e.devices ?? []).map((d) => ({ ...d })),
       })),
       lastRoutes: [...this.lastRoutes],
     };
   }
-  recordStart(endpointId: string, deviceId?: string, modelId?: string): void {
+  recordStart(endpointId: string, deviceId?: string, modelId?: string, now = Date.now()): void {
     const e = this.endpoints.get(endpointId); if (!e) return;
-    e.active = bounded(e.active + 1, e.active); e.observedAt = Date.now();
+    e.active = bounded(e.active + 1, e.active); e.observedAt = now;
     const device = e.devices?.find((d) => d.id === deviceId);
     if (device) { device.active = bounded(device.active + 1, device.active); device.observedAt = e.observedAt; }
     const model = e.models.find((m) => m.id === modelId);
     if (model) model.active = bounded((model.active ?? 0) + 1, model.active ?? 0);
   }
-  recordEnd(endpointId: string, latencyMs: number, healthy = true, deviceId?: string, modelId?: string): void {
+  recordEnd(endpointId: string, latencyMs: number, healthy = true, deviceId?: string, modelId?: string, now = Date.now()): void {
     const e = this.endpoints.get(endpointId); if (!e) return;
     e.active = Math.max(0, e.active - 1); e.latencyMs = Math.max(0, latencyMs);
-    e.healthy = healthy; e.observedAt = Date.now();
+    e.healthy = healthy; e.observedAt = now;
     const device = e.devices?.find((d) => d.id === deviceId);
     if (device) {
       device.active = Math.max(0, device.active - 1);
       device.latencyMs = e.latencyMs; device.healthy = healthy; device.observedAt = e.observedAt;
     }
     const model = e.models.find((m) => m.id === modelId);
-    if (model) model.active = Math.max(0, (model.active ?? 0) - 1);
+    if (model) { model.active = Math.max(0, (model.active ?? 0) - 1); if (model.active === 0) model.idleSince = e.observedAt; }
+    this.notify();
+  }
+  canUnload(target: { endpointId: string; deviceId?: string; instanceId?: string; modelId?: string }): { allowed: boolean; reason: string } {
+    const e = this.endpoints.get(target.endpointId);
+    if (!e) return { allowed: true, reason: "endpoint unknown, nothing loaded here" };
+    const device = target.deviceId ? e.devices?.find((d) => d.id === target.deviceId) : undefined;
+    const model = e.models.find((m) => (target.modelId ? m.id === target.modelId : true) && (target.instanceId ? m.instanceId === target.instanceId : true));
+    if ((model?.active ?? 0) > 0) return { allowed: false, reason: `instance active ${model!.active}, unload refused` };
+    if (!target.modelId && !target.instanceId && device && device.active > 0) return { allowed: false, reason: `device active ${device.active}, unload refused` };
+    if (!target.modelId && !target.instanceId && !target.deviceId && e.active > 0) return { allowed: false, reason: `endpoint active ${e.active}, unload refused` };
+    return { allowed: true, reason: "idle, unload allowed" };
+  }
+  evictionCandidates(now = Date.now()): Array<{ endpointId: string; deviceId?: string; instanceId?: string; modelId: string; idleSince: number }> {
+    return this.list(now).flatMap((e) => e.models.filter((m) => (m.active ?? 0) === 0 && m.idleSince !== undefined)
+      .map((m) => ({ endpointId: e.id, deviceId: m.deviceIds?.[0], instanceId: m.instanceId, modelId: m.id, idleSince: m.idleSince! })))
+      .sort((a, b) => a.idleSince - b.idleSince);
   }
   route(request: InferenceRouteRequest, now = Date.now(), exclude = new Set<string>()): InferenceRoute | undefined {
     const routes: InferenceRoute[] = [];
     for (const endpoint of this.list(now)) {
-      if (exclude.has(endpoint.id) || (request.kind && endpoint.kind !== request.kind)) continue;
+      if (exclude.has(endpoint.id) || (request.endpointId && endpoint.id !== request.endpointId) || (request.kind && endpoint.kind !== request.kind)) continue;
       for (const model of endpoint.models) {
         if (request.modelId && model.id !== request.modelId) continue;
         if (request.selectionId && model.selectionId !== request.selectionId) continue;
+        if (request.instanceId && model.instanceId !== request.instanceId) continue;
         if (request.capability && !(model.capabilities ?? []).includes(request.capability)) continue;
         if (request.minContextTokens !== undefined && (model.contextTokens === undefined || model.contextTokens < request.minContextTokens)) continue;
         const placed = model.deviceIds?.length
@@ -145,7 +186,9 @@ export class MultiMachineInferenceRegistry {
         const candidates: Array<InferenceDevice | undefined> = placed?.length ? placed : [undefined];
         for (const device of candidates) {
           if (request.deviceId && device?.id !== request.deviceId) continue;
+          if (exclude.has(`${endpoint.id}/${device?.id ?? "-"}/${model.instanceId ?? "-"}/${model.id}`)) continue;
           if (device && (device.connected === false || device.healthy === false)) continue;
+          if (device?.observedAt !== undefined && (now - device.observedAt > MAX_AGE_MS || now < device.observedAt)) continue;
           const free = device?.vramFreeMiB ?? endpoint.vramFreeMiB;
           const vramNeed = request.vramMiB ?? request.minVramFreeMiB ?? model.vramPerSlotMiB;
           if (vramNeed !== undefined && free !== undefined && free < vramNeed) continue;
@@ -153,57 +196,270 @@ export class MultiMachineInferenceRegistry {
           const contextNeed = request.contextTokens ?? request.minContextTokens ?? model.contextPerSlot;
           const contextCapacity = model.contextTokens && contextNeed ? Math.floor(model.contextTokens / contextNeed) : undefined;
           const vramCapacity = free !== undefined && model.vramPerSlotMiB ? Math.floor(free / model.vramPerSlotMiB) : undefined;
-          const capacities = [endpoint.capacity, device?.capacity, device?.parallelSlots, model.parallelSlots, contextCapacity, vramCapacity].filter((v): v is number => v !== undefined && v > 0);
+          const instanceCapacities = [model.parallelSlots, contextCapacity, vramCapacity].filter((v): v is number => v !== undefined && v > 0);
+          const instanceCapacity = instanceCapacities.length ? Math.min(...instanceCapacities) : undefined;
+          if (endpoint.capacity !== undefined && endpoint.active >= endpoint.capacity) continue;
+          if (device?.capacity !== undefined && device.active >= device.capacity) continue;
+          if (instanceCapacity !== undefined && (model.active ?? 0) >= instanceCapacity) continue;
+          const capacities = [endpoint.capacity, device?.capacity, instanceCapacity].filter((v): v is number => v !== undefined && v > 0);
           const effectiveCapacity = capacities.length ? Math.min(...capacities) : undefined;
           const active = Math.max(endpoint.active, device?.active ?? 0, model.active ?? 0);
-          if (effectiveCapacity !== undefined && active >= effectiveCapacity) continue;
           const capacity = effectiveCapacity;
           const queue = device?.queueDepth ?? endpoint.queueDepth ?? 0;
           const latency = device?.latencyMs ?? endpoint.latencyMs ?? 1000;
           const load = capacity ? active / capacity : 0.5;
-          const fairness = request.fairnessKey ? (this.served.get(request.fairnessKey) ?? 0) * 5 : 0;
+          const fairness = this.servedCount(request.fairnessKey) * 5;
           const contextBonus = Math.min(model.contextTokens ?? 0, 131072) / 131072;
           const affinityBonus = request.affinityDeviceId && device?.id === request.affinityDeviceId ? 1000 : 0;
           const score = (request.priority === "interactive" ? latency / 100 : latency / 1000) + load * 100 + queue * 10 + fairness - contextBonus - affinityBonus;
-          routes.push({ endpoint, model, device, effectiveCapacity, score, reason: `endpoint ${endpoint.id}${device ? ` device ${device.id}` : ""} model ${model.id} load ${active}/${capacity ?? "unknown"} queue ${queue} latency ${latency}ms` });
+          routes.push({ endpoint, model, device, instanceId: model.instanceId, instanceCapacity, effectiveCapacity, score,
+            provenance: { endpointId: endpoint.id, deviceId: device?.id, instanceId: model.instanceId, modelId: model.id, selectionId: model.selectionId },
+            reason: `endpoint ${endpoint.id}${device ? ` device ${device.id}` : ""}${model.instanceId ? ` instance ${model.instanceId}` : ""} model ${model.id} load ${active}/${capacity ?? "unknown"} queue ${queue} latency ${latency}ms` });
         }
       }
     }
     const route = routes.sort((a, b) => a.score - b.score || a.endpoint.id.localeCompare(b.endpoint.id) || (a.device?.id ?? "").localeCompare(b.device?.id ?? ""))[0];
     if (route) {
-      if (request.fairnessKey) this.served.set(request.fairnessKey, (this.served.get(request.fairnessKey) ?? 0) + 1);
-      this.lastRoutes = [...this.lastRoutes.slice(-19), { endpointId: route.endpoint.id, deviceId: route.device?.id, modelId: route.model.id, reason: route.reason, at: now }];
+      this.lastRoutes = [...this.lastRoutes.slice(-19), { endpointId: route.endpoint.id, deviceId: route.device?.id, instanceId: route.instanceId, modelId: route.model.id, reason: route.reason, at: now }];
     }
     return route;
   }
   async execute<T>(request: InferenceRouteRequest, holderId: string, run: (route: InferenceRoute) => Promise<T>, admission: ReservationManager = globalAdmissionManager): Promise<{ result: T; route: InferenceRoute; attempts: string[] }> {
-    if (request.submitted || request.uncertain) throw new Error("Failover refused after submission or uncertain submission.");
-    const attempted = new Set<string>(); const attempts: string[] = [];
-    while (true) {
-      const route = this.route(request, Date.now(), attempted);
-      if (!route) throw new Error("No connected healthy inference endpoint satisfies the request.");
-      const pools = [
-        ...(route.endpoint.capacity ? [{ poolKey: `inference-endpoint:${route.endpoint.id}`, capacity: route.endpoint.capacity }] : []),
-        ...(route.device?.capacity ? [{ poolKey: `inference-device:${route.endpoint.id}:${route.device.id}`, capacity: route.device.capacity }] : []),
-        ...(route.model.parallelSlots ? [{ poolKey: `inference-model:${route.endpoint.id}:${route.model.id}`, capacity: route.model.parallelSlots }] : []),
-      ];
-      const acquired = pools.length ? admission.tryAcquire(holderId, pools) : { ok: true as const, reservation: { release: () => true } };
-      if (!acquired.ok) { attempted.add(route.endpoint.id); continue; }
-      attempts.push(route.device ? `${route.endpoint.id}/${route.device.id}` : route.endpoint.id);
-      const started = Date.now(); this.recordStart(route.endpoint.id, route.device?.id, route.model.id);
-      try {
-        const result = await run(route);
-        this.recordEnd(route.endpoint.id, Date.now() - started, true, route.device?.id, route.model.id);
-        return { result, route, attempts };
-      } catch (error) {
-        this.recordEnd(route.endpoint.id, Date.now() - started, false, route.device?.id, route.model.id);
-        attempted.add(route.endpoint.id);
-        if (!request.idempotent || !this.route(request, Date.now(), attempted)) throw error;
-      } finally { acquired.reservation.release(); }
-    }
+    return new FleetScheduler(this, admission).schedule({ wait: false, ...request }, holderId, run);
   }
 }
 export const globalInferenceRegistry = new MultiMachineInferenceRegistry();
+
+export interface AffinityRecord extends InferenceProvenance {
+  sessionId: string; pinnedAt: number; lastUsedAt: number; expiresAt: number;
+  activeRequests: number; scratch: Record<string, string>; state: "pinned" | "disconnected" | "expired";
+}
+export class ConversationAffinityStore {
+  private records = new Map<string, AffinityRecord>();
+  constructor(private readonly defaultTtlMs = 30 * 60_000) {}
+  pin(sessionId: string, route: InferenceRoute, opts: { ttlMs?: number; scratch?: Record<string, string>; now?: number } = {}): AffinityRecord {
+    const now = opts.now ?? Date.now();
+    const prior = this.records.get(sessionId);
+    const record: AffinityRecord = {
+      sessionId, ...route.provenance, pinnedAt: prior?.state === "pinned" ? prior.pinnedAt : now,
+      lastUsedAt: now, expiresAt: now + (opts.ttlMs ?? this.defaultTtlMs),
+      activeRequests: prior?.activeRequests ?? 0,
+      scratch: { ...(prior?.scratch ?? {}), ...(opts.scratch ?? {}) }, state: "pinned",
+    };
+    this.records.set(sessionId, record);
+    return { ...record, scratch: { ...record.scratch } };
+  }
+  get(sessionId: string, now = Date.now()): AffinityRecord | undefined {
+    const record = this.records.get(sessionId);
+    if (!record) return undefined;
+    if (record.state === "pinned" && now >= record.expiresAt && record.activeRequests === 0) record.state = "expired";
+    return { ...record, scratch: { ...record.scratch } };
+  }
+  validPin(sessionId: string, registry: MultiMachineInferenceRegistry, now = Date.now()): AffinityRecord | undefined {
+    const record = this.get(sessionId, now);
+    if (!record || record.state !== "pinned") return undefined;
+    const endpoint = registry.list(now).find((e) => e.id === record.endpointId);
+    if (!endpoint) { this.invalidate(sessionId, "disconnected"); return undefined; }
+    const model = endpoint.models.find((m) => m.id === record.modelId && (record.instanceId === undefined || m.instanceId === record.instanceId));
+    const deviceOk = !record.deviceId || (endpoint.devices ?? []).some((d) => d.id === record.deviceId && d.connected !== false && d.healthy !== false);
+    if (!model || !deviceOk) { this.invalidate(sessionId, "disconnected"); return undefined; }
+    return record;
+  }
+  private invalidate(sessionId: string, state: "disconnected" | "expired"): void {
+    const record = this.records.get(sessionId);
+    if (record && record.activeRequests === 0) record.state = state;
+  }
+  invalidateEndpoint(endpointId: string): AffinityRecord[] {
+    const out: AffinityRecord[] = [];
+    for (const record of this.records.values()) {
+      if (record.endpointId === endpointId && record.state === "pinned") {
+        if (record.activeRequests === 0) record.state = "disconnected";
+        out.push({ ...record, scratch: { ...record.scratch } });
+      }
+    }
+    return out;
+  }
+  expireSession(sessionId: string): void { this.invalidate(sessionId, "disconnected"); }
+  continuity(sessionId: string): Record<string, string> { return { ...(this.records.get(sessionId)?.scratch ?? {}) }; }
+  begin(sessionId: string, now = Date.now()): void {
+    const record = this.records.get(sessionId); if (!record) return;
+    record.activeRequests++; record.lastUsedAt = now;
+  }
+  end(sessionId: string, ttlMs?: number, now = Date.now()): void {
+    const record = this.records.get(sessionId); if (!record) return;
+    record.activeRequests = Math.max(0, record.activeRequests - 1);
+    record.lastUsedAt = now;
+    if (record.state === "pinned") record.expiresAt = now + (ttlMs ?? this.defaultTtlMs);
+  }
+  migrate(sessionId: string, route: InferenceRoute, opts: { ttlMs?: number; now?: number } = {}): { migrated: boolean; reason: string; record?: AffinityRecord } {
+    const record = this.records.get(sessionId);
+    if (record && record.activeRequests > 0) return { migrated: false, reason: "active request, migration refused" };
+    return { migrated: true, reason: "idle, migrated", record: this.pin(sessionId, route, opts) };
+  }
+  prune(now = Date.now()): number {
+    let removed = 0;
+    for (const [id, record] of this.records) {
+      if (record.activeRequests === 0 && now >= record.expiresAt) { this.records.delete(id); removed++; }
+    }
+    return removed;
+  }
+  snapshot(now = Date.now()): AffinityRecord[] {
+    return [...this.records.keys()].map((id) => this.get(id, now)!).filter(Boolean);
+  }
+}
+export const globalAffinityStore = new ConversationAffinityStore();
+
+interface FleetEntry<T> {
+  request: InferenceRouteRequest; holderId: string;
+  run: (route: InferenceRoute) => Promise<T>;
+  resolve: (v: { result: T; route: InferenceRoute; attempts: string[] }) => void;
+  reject: (e: Error) => void; enqueuedAt: number; attempts: string[]; exclude: Set<string>;
+  signal?: AbortSignal; timer?: ReturnType<typeof setTimeout>; settled: boolean; lastError?: Error;
+}
+export class FleetScheduler {
+  private queue: Array<FleetEntry<unknown>> = [];
+  constructor(
+    private readonly registry: MultiMachineInferenceRegistry = globalInferenceRegistry,
+    private readonly admission: ReservationManager = globalAdmissionManager,
+    private readonly affinity: ConversationAffinityStore = globalAffinityStore,
+    private readonly opts: { agingMs?: number; now?: () => number } = {},
+  ) {
+    this.admission.onRelease(() => this.pump());
+    this.registry.onChange(() => this.pump());
+  }
+  private now(): number { return this.opts.now?.() ?? Date.now(); }
+  snapshot() {
+    return {
+      queued: this.queue.map((e) => ({ holderId: e.holderId, priority: e.request.priority, sessionId: e.request.sessionId, fairnessKey: e.request.fairnessKey, enqueuedAt: e.enqueuedAt, attempts: [...e.attempts] })),
+      affinity: this.affinity.snapshot(this.now()),
+    };
+  }
+  schedule<T>(request: InferenceRouteRequest, holderId: string, run: (route: InferenceRoute) => Promise<T>, signal?: AbortSignal): Promise<{ result: T; route: InferenceRoute; attempts: string[] }> {
+    if (request.submitted || request.uncertain) return Promise.reject(new Error("Failover refused after submission or uncertain submission."));
+    if (signal?.aborted) return Promise.reject(new Error("Fleet scheduling cancelled."));
+    return new Promise((resolve, reject) => {
+      const entry: FleetEntry<T> = {
+        request, holderId, run, resolve, reject, enqueuedAt: this.now(),
+        attempts: [], exclude: new Set(), signal, settled: false,
+      };
+      if (request.queueTimeoutMs !== undefined) {
+        entry.timer = setTimeout(() => this.settle(entry as FleetEntry<unknown>, new Error("Fleet queue timeout: no capacity admitted in time.")), request.queueTimeoutMs);
+        entry.timer.unref?.();
+      }
+      signal?.addEventListener("abort", () => this.settle(entry as FleetEntry<unknown>, new Error("Fleet scheduling cancelled.")), { once: true });
+      this.queue.push(entry as FleetEntry<unknown>);
+      this.pump();
+      if (!entry.settled && request.wait === false && this.queue.includes(entry as FleetEntry<unknown>)) {
+        this.settle(entry as FleetEntry<unknown>, entry.lastError ?? new Error("No connected healthy inference endpoint satisfies the request."));
+      }
+    });
+  }
+  private settle(entry: FleetEntry<unknown>, error?: Error, value?: { result: unknown; route: InferenceRoute; attempts: string[] }): void {
+    if (entry.settled) return;
+    entry.settled = true;
+    if (entry.timer) clearTimeout(entry.timer);
+    this.queue = this.queue.filter((e) => e !== entry);
+    if (error) entry.reject(error); else entry.resolve(value!);
+  }
+  private ordered(): Array<FleetEntry<unknown>> {
+    const agingMs = this.opts.agingMs ?? 30_000;
+    return [...this.queue].sort((a, b) => {
+      const deadline = (e: FleetEntry<unknown>) => e.enqueuedAt + (e.request.priority === "interactive" ? 0 : agingMs);
+      return deadline(a) - deadline(b) ||
+        this.registry.servedCount(a.request.fairnessKey) - this.registry.servedCount(b.request.fairnessKey) ||
+        a.enqueuedAt - b.enqueuedAt;
+    });
+  }
+  private routeFor(entry: FleetEntry<unknown>): InferenceRoute | undefined {
+    const { request } = entry;
+    if (request.sessionId) {
+      const pin = this.affinity.validPin(request.sessionId, this.registry, this.now());
+      if (pin) {
+        return this.registry.route({
+          ...request, endpointId: pin.endpointId, deviceId: pin.deviceId,
+          instanceId: pin.instanceId, modelId: pin.modelId,
+        }, this.now(), entry.exclude);
+      }
+    }
+    return this.registry.route(request, this.now(), entry.exclude);
+  }
+  private pump(): void {
+    for (const entry of this.ordered()) {
+      if (entry.settled || !this.queue.includes(entry)) continue;
+      if (entry.signal?.aborted) { this.settle(entry, new Error("Fleet scheduling cancelled.")); continue; }
+      void this.tryGrant(entry);
+    }
+  }
+  private async tryGrant(entry: FleetEntry<unknown>): Promise<void> {
+    if (entry.settled || (entry as { granting?: boolean }).granting) return;
+    (entry as { granting?: boolean }).granting = true;
+    try {
+      while (!entry.settled) {
+        const route = this.routeFor(entry);
+        if (!route) return;
+        const pools = routePools(route);
+        const acquired = pools.length ? this.admission.tryAcquire(entry.holderId, pools) : { ok: true as const, reservation: { release: () => true } };
+        if (!acquired.ok) {
+          entry.exclude.add(routeKey(route));
+          if (!this.routeFor(entry)) { entry.exclude.clear(); return; }
+          continue;
+        }
+        this.queue = this.queue.filter((e) => e !== entry);
+        entry.attempts.push(routeKey(route));
+        this.registry.recordServed(entry.request.fairnessKey);
+        const sessionId = entry.request.sessionId;
+        if (sessionId) {
+          const pin = this.affinity.get(sessionId, this.now());
+          if (!pin || pin.state !== "pinned" || pin.endpointId !== route.endpoint.id || pin.deviceId !== route.device?.id || pin.instanceId !== route.instanceId || pin.modelId !== route.model.id) {
+            const moved = this.affinity.migrate(sessionId, route, { ttlMs: entry.request.affinityTtlMs, now: this.now() });
+            if (!moved.migrated) { acquired.reservation.release(); this.settle(entry, new Error(moved.reason)); return; }
+          } else if (entry.request.scratch) {
+            this.affinity.pin(sessionId, route, { ttlMs: entry.request.affinityTtlMs, scratch: entry.request.scratch, now: this.now() });
+          }
+          this.affinity.begin(sessionId, this.now());
+        }
+        const started = Date.now();
+        this.registry.recordStart(route.endpoint.id, route.device?.id, route.model.id, this.now());
+        try {
+          const result = await entry.run(route);
+          this.registry.recordEnd(route.endpoint.id, Date.now() - started, true, route.device?.id, route.model.id, this.now());
+          if (sessionId) this.affinity.end(sessionId, entry.request.affinityTtlMs, this.now());
+          acquired.reservation.release();
+          this.settle(entry, undefined, { result, route, attempts: entry.attempts });
+          return;
+        } catch (error) {
+          this.registry.recordEnd(route.endpoint.id, Date.now() - started, true, route.device?.id, route.model.id, this.now());
+          if (sessionId) this.affinity.end(sessionId, entry.request.affinityTtlMs, this.now());
+          acquired.reservation.release();
+          entry.lastError = error instanceof Error ? error : new Error(String(error));
+          if (!entry.request.idempotent || entry.request.submitted || entry.request.uncertain) { this.settle(entry, entry.lastError); return; }
+          entry.exclude.add(routeKey(route));
+          if (sessionId) this.affinity.expireSession(sessionId);
+          if (!this.routeFor(entry)) { this.settle(entry, entry.lastError); return; }
+          continue;
+        }
+      }
+    } finally {
+      (entry as { granting?: boolean }).granting = false;
+    }
+  }
+  async requestUnload(
+    target: { endpointId: string; deviceId?: string; instanceId?: string; modelId?: string },
+    unload: () => Promise<void> | void,
+  ): Promise<{ unloaded: boolean; reason: string }> {
+    const check = this.registry.canUnload(target);
+    if (!check.allowed) return { unloaded: false, reason: check.reason };
+    const busyPin = this.affinity.snapshot(this.now()).some((r) =>
+      r.endpointId === target.endpointId && r.activeRequests > 0 &&
+      (target.deviceId === undefined || r.deviceId === target.deviceId) &&
+      (target.instanceId === undefined || r.instanceId === target.instanceId) &&
+      (target.modelId === undefined || r.modelId === target.modelId));
+    if (busyPin) return { unloaded: false, reason: "affinity session active, unload refused" };
+    await unload();
+    return { unloaded: true, reason: check.reason };
+  }
+}
+export const globalFleetScheduler = new FleetScheduler();
 
 export interface ProviderModelSnapshotInput {
   model: string; title?: string; providerName: string; apiBase?: string;
@@ -212,7 +468,8 @@ export interface ProviderModelSnapshotInput {
   capabilities?: { tools?: boolean; uploadImage?: boolean; reasoning?: boolean; fim?: boolean };
   inferenceDevices?: InferenceDevice[]; detectedDevices?: InferenceDevice[];
   deviceIds?: string[]; inferenceCapacity?: number;
-  routing?: { parallelSlots?: number; deviceIds?: string[]; vramPerSlotMiB?: number; contextPerSlot?: number }; inferenceLatencyMs?: number;
+  instanceId?: string;
+  routing?: { parallelSlots?: number; deviceIds?: string[]; instanceId?: string; vramPerSlotMiB?: number; contextPerSlot?: number }; inferenceLatencyMs?: number;
   vramFreeMiB?: number; vramTotalMiB?: number;
 }
 export function providerEndpointId(model: ProviderModelSnapshotInput): string {
@@ -246,10 +503,15 @@ export function snapshotProviderModels(
     };
     endpoint.connected = endpoint.connected || !model.unavailable;
     endpoint.healthy = endpoint.healthy || !model.unavailable;
-    endpoint.devices ??= model.inferenceDevices ?? model.detectedDevices;
+    const incomingDevices = model.inferenceDevices ?? model.detectedDevices;
+    if (incomingDevices?.length) {
+      const byId = new Map((endpoint.devices ?? []).map((d) => [d.id, d]));
+      for (const d of incomingDevices) byId.set(d.id, { ...byId.get(d.id), ...d });
+      endpoint.devices = [...byId.values()];
+    }
     if (!model.unavailable && !endpoint.models.some((m) => m.selectionId === selectionIdFor(model))) {
       endpoint.models.push({
-        id: model.model, selectionId: selectionIdFor(model),
+        id: model.model, selectionId: selectionIdFor(model), instanceId: model.instanceId ?? model.routing?.instanceId,
         contextTokens: model.knownContextLength,
         capabilities: [
           ...(model.capabilities?.tools ? ["tool_use"] : []),

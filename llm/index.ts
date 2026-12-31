@@ -77,7 +77,7 @@ import {
 } from "./openaiTypeConverters.js";
 import { applyToolOverrides } from "../internal/tools/applyToolOverrides";
 import { localInferenceScheduler } from "../internal/subagents/localDelegation";
-import { globalInferenceRegistry, providerEndpointId } from "../internal/subagents/multiMachineInference";
+import { globalInferenceRegistry, providerEndpointId, routePools } from "../internal/subagents/multiMachineInference";
 import { modelSelectionKey } from "../internal/llm/modelSelection";
 
 export class LLMError extends Error {
@@ -707,11 +707,7 @@ export abstract class BaseLLM implements ILLM {
       priority: "interactive", idempotent: true,
       selectionId: modelSelectionKey(this),
     });
-    const pools = [
-      ...(route?.endpoint.capacity ? [{ poolKey: `inference-endpoint:${route.endpoint.id}`, capacity: route.endpoint.capacity }] : []),
-      ...(route?.device?.capacity ? [{ poolKey: `inference-device:${route.endpoint.id}:${route.device.id}`, capacity: route.device.capacity }] : []),
-      ...(route?.model.parallelSlots ? [{ poolKey: `inference-model:${route.endpoint.id}:${route.model.id}`, capacity: route.model.parallelSlots }] : []),
-    ];
+    const pools = route && route.endpoint.id === endpointId ? routePools(route) : [];
     const releaseScheduler = this.underlyingProviderName === "llamarack" || pools.length
       ? await localInferenceScheduler.acquire("interactive", signal, pools, modelSelectionKey(this))
       : undefined;

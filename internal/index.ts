@@ -1225,6 +1225,7 @@ export interface BaseCompletionOptions {
 export interface ModelRoutingMetadata {
   tier?: "fast" | "balanced" | "strong";
   parallelSlots?: number;
+  instanceId?: string;
   deviceIds?: string[];
   vramPerSlotMiB?: number;
   contextPerSlot?: number;

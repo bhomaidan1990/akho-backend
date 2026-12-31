@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { MultiMachineInferenceRegistry, snapshotProviderModels } from "./multiMachineInference";
+import { ConversationAffinityStore, FleetScheduler, MultiMachineInferenceRegistry, snapshotProviderModels } from "./multiMachineInference";
+import { ReservationManager } from "./admission";
 const now = Date.now();
 const ep = (id: string, active: number, latencyMs: number, ctx = 4096) => ({ id, kind: "llamarack" as const, connected: true, healthy: true, capacity: 1, active, latencyMs, observedAt: now, models: [{ id: "m", contextTokens: ctx, capabilities: ["summarization"] }] });
 describe("MultiMachineInferenceRegistry", () => {
@@ -17,7 +18,7 @@ describe("MultiMachineInferenceRegistry", () => {
   it("fails over only idempotent unsubmitted work", async () => {
     const r = new MultiMachineInferenceRegistry(); r.upsert(ep("a", 0, 1)); r.upsert(ep("b", 0, 2));
     const out = await r.execute({ priority: "background", idempotent: true }, "h", async route => { if (route.endpoint.id === "a") throw new Error("down"); return "ok"; });
-    expect(out.result).toBe("ok"); expect(out.attempts).toEqual(["a", "b"]);
+    expect(out.result).toBe("ok"); expect(out.attempts).toEqual(["a/-/-/m", "b/-/-/m"]);
     await expect(r.execute({ priority: "background", idempotent: true, uncertain: true }, "h", async () => "x")).rejects.toThrow(/Failover refused/);
     await expect(r.execute({ priority: "background", idempotent: false }, "h", async () => { throw new Error("no"); })).rejects.toThrow("no");
   });
@@ -63,5 +64,107 @@ describe("MultiMachineInferenceRegistry", () => {
     snapshotProviderModels([], r, now);
     expect(r.models(now)).toHaveLength(0);
     expect(r.snapshot(now).endpoints[0].connected).toBe(false);
+  });
+
+  it("fleet queues interactive before background and aged background is not starved", async () => {
+    const r = new MultiMachineInferenceRegistry();
+    r.upsert({ ...ep("only", 0, 1), capacity: 1 });
+    let clock = now;
+    const scheduler = new FleetScheduler(r, new ReservationManager(), new ConversationAffinityStore(), { agingMs: 1000, now: () => clock });
+    const order: string[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const first = scheduler.schedule({ priority: "background", idempotent: true }, "first", async () => { order.push("first"); await gate; });
+    const bg = scheduler.schedule({ priority: "background", idempotent: true }, "bg", async () => { order.push("bg"); });
+    const interactive = scheduler.schedule({ priority: "interactive", idempotent: true }, "ui", async () => { order.push("ui"); });
+    expect(scheduler.snapshot().queued.map((q) => q.holderId).sort()).toEqual(["bg", "ui"]);
+    release();
+    await Promise.all([first, bg, interactive]);
+    expect(order).toEqual(["first", "ui", "bg"]);
+    let release2!: () => void;
+    const gate2 = new Promise<void>((resolve) => { release2 = resolve; });
+    const order2: string[] = [];
+    const hold = scheduler.schedule({ priority: "interactive", idempotent: true }, "hold", async () => { await gate2; });
+    const aged = scheduler.schedule({ priority: "background", idempotent: true }, "aged", async () => { order2.push("aged"); });
+    clock = now + 5000;
+    const lateUi = scheduler.schedule({ priority: "interactive", idempotent: true }, "late-ui", async () => { order2.push("late-ui"); });
+    release2();
+    await Promise.all([hold, aged, lateUi]);
+    expect(order2).toEqual(["aged", "late-ui"]);
+  });
+  it("affinity pins endpoint device instance model, concurrent sessions, TTL disconnect migration", async () => {
+    const r = new MultiMachineInferenceRegistry();
+    const endpoint = (id: string, latencyMs: number) => ({
+      id, kind: "llamarack" as const, connected: true, healthy: true, capacity: 8, active: 0, latencyMs, observedAt: Date.now(),
+      devices: [
+        { id: "gpu0", capacity: 4, parallelSlots: 4, active: 0, vramFreeMiB: 16000 },
+        { id: "gpu1", capacity: 4, parallelSlots: 4, active: 0, vramFreeMiB: 16000 },
+      ],
+      models: [
+        { id: "shared", instanceId: "inst-a", contextTokens: 32768, deviceIds: ["gpu0"], parallelSlots: 4, vramPerSlotMiB: 2000, contextPerSlot: 8192 },
+        { id: "other", instanceId: "inst-b", contextTokens: 16384, deviceIds: ["gpu0"], parallelSlots: 2 },
+      ],
+    });
+    r.upsert(endpoint("near", 10)); r.upsert(endpoint("far", 900));
+    const affinity = new ConversationAffinityStore(1000);
+    const scheduler = new FleetScheduler(r, new ReservationManager(), affinity);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let started = 0;
+    const runs = [0, 1, 2].map((i) => scheduler.schedule(
+      { priority: "background", idempotent: true, modelId: "shared", sessionId: "s0", scratch: { scratchRef: "scratch-0" } },
+      `agent-${i}`, async (route) => { started++; await gate; return route.provenance; },
+    ));
+    const otherRun = scheduler.schedule(
+      { priority: "background", idempotent: true, modelId: "other", sessionId: "s-other" },
+      "agent-other", async (route) => { started++; await gate; return route.provenance; },
+    );
+    await vi.waitFor(() => expect(started).toBe(4));
+    expect(affinity.get("s0")?.activeRequests).toBe(3);
+    expect(affinity.get("s-other")?.activeRequests).toBe(1);
+    const pin = affinity.get("s0")!;
+    expect(pin).toMatchObject({ endpointId: "near", deviceId: "gpu0", instanceId: "inst-a", modelId: "shared" });
+    expect(affinity.migrate("s0", r.route({ priority: "background", idempotent: true, endpointId: "far", modelId: "shared" })!).migrated).toBe(false);
+    await expect(scheduler.requestUnload({ endpointId: "near", deviceId: "gpu0", instanceId: "inst-a", modelId: "shared" }, () => {})).resolves.toMatchObject({ unloaded: false });
+    release();
+    const provenances = (await Promise.all(runs)).map((x) => x.result);
+    await otherRun;
+    expect(provenances.every((p) => p.endpointId === "near" && p.deviceId === "gpu0" && p.instanceId === "inst-a")).toBe(true);
+    await expect(scheduler.requestUnload({ endpointId: "near", deviceId: "gpu0", instanceId: "inst-a", modelId: "shared" }, () => {})).resolves.toMatchObject({ unloaded: true });
+    const again = await scheduler.schedule(
+      { priority: "interactive", idempotent: true, modelId: "shared", sessionId: "s0" }, "agent-again",
+      async (route) => route.provenance,
+    );
+    expect(again.result).toMatchObject({ endpointId: "near", deviceId: "gpu0", instanceId: "inst-a" });
+    r.disconnect("near");
+    affinity.invalidateEndpoint("near");
+    expect(affinity.get("s0")?.state).toBe("disconnected");
+    expect(affinity.continuity("s0")).toEqual({ scratchRef: "scratch-0" });
+    const moved = await scheduler.schedule(
+      { priority: "interactive", idempotent: true, modelId: "shared", sessionId: "s0" }, "agent-moved",
+      async (route) => route.provenance,
+    );
+    expect(moved.result.endpointId).toBe("far");
+    expect(affinity.get("s0")).toMatchObject({ endpointId: "far", state: "pinned", scratch: { scratchRef: "scratch-0" } });
+    expect(affinity.get("s0", Date.now() + 60_000)?.state).toBe("expired");
+  });
+  it("fleet failover excludes failed device instance, submitted work never fails over", async () => {
+    const r = new MultiMachineInferenceRegistry();
+    r.upsert({
+      id: "multi", kind: "llamarack", connected: true, healthy: true, capacity: 4, active: 0, latencyMs: 1, observedAt: Date.now(),
+      devices: [
+        { id: "gpu0", capacity: 2, active: 0, latencyMs: 1 },
+        { id: "gpu1", capacity: 2, active: 0, latencyMs: 50 },
+      ],
+      models: [{ id: "m", instanceId: "inst", deviceIds: ["gpu0", "gpu1"], parallelSlots: 2 }],
+    });
+    const scheduler = new FleetScheduler(r, new ReservationManager(), new ConversationAffinityStore());
+    const out = await scheduler.schedule({ priority: "background", idempotent: true, modelId: "m" }, "h", async (route) => {
+      if (route.device?.id === "gpu0") throw new Error("device down");
+      return route.device?.id;
+    });
+    expect(out.result).toBe("gpu1");
+    expect(out.attempts).toEqual(["multi/gpu0/inst/m", "multi/gpu1/inst/m"]);
+    await expect(scheduler.schedule({ priority: "background", idempotent: true, submitted: true }, "h2", async () => "x")).rejects.toThrow(/Failover refused/);
   });
 });

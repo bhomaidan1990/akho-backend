@@ -205,6 +205,8 @@ export interface DelegatedResult {
   externalTaskId?: string;
   endpointId?: string;
   deviceId?: string;
+  instanceId?: string;
+  modelId?: string;
   state?: AkhoWorkerState;
 }
 
@@ -315,6 +317,8 @@ export interface DelegationDurableState {
   externalTaskId?: string;
   endpointId?: string;
   deviceId?: string;
+  instanceId?: string;
+  modelId?: string;
   state?: AkhoWorkerState;
   uncertain?: boolean;
 }

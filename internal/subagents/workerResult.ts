@@ -152,6 +152,8 @@ export const workerResultSchema = z.object({
       kind: z.string().min(1).max(80),
       endpointId: z.string().min(1).max(300).optional(),
       deviceId: z.string().min(1).max(200).optional(),
+      instanceId: z.string().min(1).max(200).optional(),
+      modelId: z.string().min(1).max(200).optional(),
     })
     .strict()
     .optional(),
