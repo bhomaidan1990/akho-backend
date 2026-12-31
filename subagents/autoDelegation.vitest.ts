@@ -166,8 +166,10 @@ describe("maybeAutoDelegate", () => {
     const dispatch = vi.fn(async (plan: unknown) => {
       expect((plan as typeof validPlan).subtasks).toHaveLength(3);
       for (const subtask of (plan as typeof validPlan).subtasks) {
-        expect(subtask.budget.contextTokens).toBeGreaterThanOrEqual(16000);
-        expect(subtask.budget.toolCalls).toBeGreaterThanOrEqual(12);
+        expect(subtask.budget.contextTokens).toBeLessThanOrEqual(16000);
+        expect(subtask.budget.contextTokens).toBeGreaterThanOrEqual(4000);
+        expect(subtask.budget.toolCalls).toBeLessThanOrEqual(10);
+        expect(subtask.budget.toolCalls).toBeGreaterThanOrEqual(4);
       }
       return [
         {
@@ -920,8 +922,8 @@ describe("worker budget allocation", () => {
     });
     expect(result.mode).toBe("decomposed");
     for (const subtask of dispatched!.subtasks) {
-      expect(subtask.budget.toolCalls).toBeGreaterThanOrEqual(20);
-      expect(subtask.budget.contextTokens).toBeGreaterThanOrEqual(30000);
+      expect(subtask.budget.toolCalls).toBeLessThanOrEqual(10);
+      expect(subtask.budget.contextTokens).toBeLessThanOrEqual(16000);
     }
   });
 
@@ -957,7 +959,7 @@ describe("worker budget allocation", () => {
     }
   });
 
-  it("preserves a larger planner budget within configured caps", () => {
+  it("bounds an inflated planner budget to a narrow worker packet", () => {
     const plan = {
       schemaVersion: 1,
       objective: "Small research",
@@ -970,8 +972,8 @@ describe("worker budget allocation", () => {
       contextLimit: 262144,
     }) as unknown as typeof plan;
     for (const subtask of allocated.subtasks) {
-      expect(subtask.budget.contextTokens).toBeGreaterThanOrEqual(50000);
-      expect(subtask.budget.toolCalls).toBeGreaterThanOrEqual(40);
+      expect(subtask.budget.contextTokens).toBeLessThanOrEqual(16000);
+      expect(subtask.budget.toolCalls).toBeLessThanOrEqual(10);
     }
   });
 
@@ -989,7 +991,7 @@ describe("worker budget allocation", () => {
       {},
     ) as unknown as typeof plan;
     for (const subtask of allocated.subtasks) {
-      expect(subtask.budget.toolCalls).toBeLessThanOrEqual(24);
+      expect(subtask.budget.toolCalls).toBeLessThanOrEqual(10);
     }
   });
 

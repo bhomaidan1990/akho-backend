@@ -394,7 +394,7 @@ export class SequentialPlanExecutor {
         toolCalls,
         contextTokens: Math.min(
           subtask.budget.contextTokens,
-          5000 + (toolCalls + 2) * 1400,
+          3000 + (toolCalls + 2) * 900,
         ),
         timeSeconds: Math.min(
           subtask.budget.timeSeconds,
@@ -407,6 +407,7 @@ export class SequentialPlanExecutor {
   private budgetBlocker(
     subtask: DecompositionSubtask,
     usage?: SubtaskUsage,
+    options: { ignoreContextEstimate?: boolean } = {},
   ): string | undefined {
     const budget = subtask.budget;
     if (!usage) {
@@ -421,7 +422,13 @@ export class SequentialPlanExecutor {
       }
       return undefined;
     }
-    if (usage.contextTokens > budget.contextTokens) {
+    // Context usage is a history-size estimate, not spend. It is
+    // recorded in usage and aggregate, but never erases typed
+    // findings or blocks a validation repair on its own.
+    if (
+      !options.ignoreContextEstimate &&
+      usage.contextTokens > budget.contextTokens
+    ) {
       return `Context usage ${usage.contextTokens} exceeds subtask budget ${budget.contextTokens}.`;
     }
     if (usage.toolCalls > budget.toolCalls) {
@@ -895,7 +902,9 @@ export class SequentialPlanExecutor {
           );
           break;
         }
-        const budgetBlocker = this.budgetBlocker(attemptSubtask, outcome.usage);
+        const budgetBlocker = this.budgetBlocker(attemptSubtask, outcome.usage, {
+          ignoreContextEstimate: true,
+        });
         if (budgetBlocker) {
           finishRepair("blocked", outcome);
           record.status = "budget_exhausted";
@@ -1062,9 +1071,17 @@ export function createPhaseASubtaskRunner(deps: {
       executeTool: deps.executeTool,
       toolAllowlist: subtask.requiredReadCapabilities,
       maxWorkers: 1,
-      maxStepsPerWorker: Math.max(2, subtask.budget.toolCalls + 3),
-      submitAfterToolSteps: Math.max(1, subtask.budget.toolCalls),
-      maxContextTokens: subtask.budget.contextTokens,
+      maxStepsPerWorker: Math.max(2, Math.min(10, subtask.budget.toolCalls) + 5),
+      submitAfterToolSteps: Math.max(1, Math.min(10, subtask.budget.toolCalls)),
+      maxContextTokens: (() => {
+        const window =
+          workerLlm.effectiveContextLength ?? workerLlm.knownContextLength;
+        const bounded =
+          typeof window === "number" && window > 0
+            ? Math.floor(window * 0.8)
+            : subtask.budget.contextTokens;
+        return Math.min(subtask.budget.contextTokens, bounded);
+      })(),
       runTimeoutMs: Math.max(1000, subtask.budget.timeSeconds * 1000),
       recordDir: deps.recordDir,
       attempt,

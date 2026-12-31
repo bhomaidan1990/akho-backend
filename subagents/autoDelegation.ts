@@ -157,7 +157,7 @@ export function buildPlannerPrompt(
     "Decide how the user request below should be handled. Reply with only one JSON object, no prose.",
     "Choose single when one agent can handle the request directly as one coherent task, when the parts depend on each other, or when splitting would not help. Reply exactly: {\"mode\":\"single\",\"reason\":\"<short reason>\"}",
     "Choose decomposed only when the request contains independent parts that separate read-only research workers can investigate in parallel before the main agent acts. Reply exactly:",
-    '{"mode":"decomposed","schemaVersion":1,"objective":"<max 600 chars>","subtasks":[{"id":"<slug>","objective":"<max 600 chars>","acceptanceCriteria":["<evidence expected>"],"dependencies":[],"requiredReadCapabilities":["read_file","grep_search"],"risk":"low","budget":{"contextTokens":16000,"toolCalls":12,"timeSeconds":300}}]}',
+    '{"mode":"decomposed","schemaVersion":1,"objective":"<max 600 chars>","subtasks":[{"id":"<slug>","objective":"<max 600 chars>","acceptanceCriteria":["<evidence expected>"],"dependencies":[],"requiredReadCapabilities":["read_file","grep_search"],"risk":"low","budget":{"contextTokens":12000,"toolCalls":8,"timeSeconds":300}}]}',
     "Decomposed rules: 2 to 4 subtasks, read-only investigation only, no write subtasks, no dependencies unless truly required, each subtask names the files or area to inspect and the evidence to return. Split any subtask naming more than 4 files or more than 4 acceptance criteria into separate subtasks. The example budget fits one small file and one criterion only: scale budget up with files, criteria, and objective scope, never copy the example budget for a larger subtask.",
   ];
   if (repair) {
@@ -380,9 +380,11 @@ export function buildAutoDelegationContextMessages(
   ];
 }
 
-const WORKER_BASE_TOOL_CALLS = 8;
-const WORKER_CONTEXT_BASE_TOKENS = 5000;
-const WORKER_CONTEXT_PER_TOOL_TOKENS = 1400;
+const WORKER_BASE_TOOL_CALLS = 4;
+const WORKER_CONTEXT_BASE_TOKENS = 3000;
+const WORKER_CONTEXT_PER_TOOL_TOKENS = 900;
+const MAX_WORKER_TOOL_CALLS = 10;
+const MAX_WORKER_CONTEXT_TOKENS = 16000;
 const MAX_FILES_OR_CRITERIA_PER_SUBTASK = 4;
 
 function splitOversizedSubtasks(plan: DecompositionPlan): DecompositionPlan {
@@ -476,14 +478,14 @@ function desiredWorkerBudget(subtask: DecompositionSubtask): {
       [],
   );
   const scopeFiles = Math.min(
-    8,
+    MAX_FILES_OR_CRITERIA_PER_SUBTASK,
     Math.max(subtask.files?.length ?? 0, paths.size, 1),
   );
   const criteria = subtask.acceptanceCriteria.length;
   const toolCalls =
     WORKER_BASE_TOOL_CALLS +
-    scopeFiles * 2 +
-    criteria * 2 +
+    scopeFiles +
+    criteria +
     Math.max(0, subtask.requiredReadCapabilities.length - 2) +
     subtask.dependencies.length +
     (subtask.risk === "high" ? 2 : subtask.risk === "normal" ? 1 : 0) +
@@ -556,11 +558,17 @@ export function allocateWorkerBudgets(
       : undefined;
   const desired = split.subtasks.map((subtask) => {
     const scope = desiredWorkerBudget(subtask);
-    let contextTokens = Math.max(
-      subtask.budget.contextTokens,
-      scope.contextTokens,
+    // Bounded packet: an inflated planner or seed budget never
+    // widens one worker. Oversized scope splits into more subtasks
+    // instead of one worker reading until budget exhaustion.
+    let contextTokens = Math.min(
+      MAX_WORKER_CONTEXT_TOKENS,
+      Math.max(subtask.budget.contextTokens, scope.contextTokens),
     );
-    let toolCalls = Math.max(subtask.budget.toolCalls, scope.toolCalls);
+    let toolCalls = Math.min(
+      MAX_WORKER_TOOL_CALLS,
+      Math.max(subtask.budget.toolCalls, scope.toolCalls),
+    );
     if (liveContextCap !== undefined) {
       contextTokens = Math.min(contextTokens, liveContextCap);
       toolCalls = Math.min(
@@ -661,7 +669,7 @@ export function fallbackDecompositionPlan(
       kind: "read" as const,
       writeCapabilities: [],
       risk: "low" as const,
-      budget: { contextTokens: 16000, toolCalls: 12, timeSeconds: 300 },
+      budget: { contextTokens: 12000, toolCalls: 8, timeSeconds: 300 },
       status: "pending" as const,
       mode: "read-only" as const,
     })),

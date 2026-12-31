@@ -156,6 +156,30 @@ describe("SubagentOrchestrator", () => {
     expect(worker.toolsAllowed.length).toBeLessThanOrEqual(8);
   });
 
+  it("does not execute a repeated identical read, it forces submit with gathered evidence", async () => {
+    let executions = 0;
+    const { orchestrator } = makeOrchestrator(
+      [
+        { tool: "read_file", args: { filepath: "backend/tools/callTool.ts" } },
+        { tool: "read_file", args: { filepath: "backend/tools/callTool.ts" } },
+        submitTurn,
+      ],
+      {
+        executeTool: async () => {
+          executions++;
+          return "line 410 switch on function name";
+        },
+      },
+    );
+    const snapshot = await orchestrator.startRun(
+      [{ title: "Trace", prompt: "Find callTool dispatch" }],
+      { sessionId: "s-dup", toolCallId: "t-dup" },
+    );
+    expect(executions).toBe(1);
+    expect(snapshot.workers[0].status).toBe("completed");
+    expect(snapshot.workers[0].result?.findings).toHaveLength(1);
+  });
+
   it("merges parallel single-worker snapshots sharing one run id", async () => {
     const dir = recordDir();
     const first = makeOrchestrator([submitTurn], {
@@ -184,7 +208,7 @@ describe("SubagentOrchestrator", () => {
     ).toEqual(["task-one", "task-two"]);
   });
 
-  it("forces a submit-only phase after 6 tool steps", async () => {
+  it("forces a submit-only phase after 6 tool steps without repeating identical reads", async () => {
     const offered: string[][] = [];
     let index = 0;
     const llm = {
@@ -245,7 +269,7 @@ describe("SubagentOrchestrator", () => {
     expect(offered[offered.length - 1]).toEqual(["submit_result"]);
     expect(
       snapshot.workers[0].toolsCalled.filter((n) => n === "grep_search"),
-    ).toHaveLength(6);
+    ).toHaveLength(1);
   });
 
   it("caps a batched tool turn at the remaining tool budget", async () => {
@@ -469,7 +493,7 @@ describe("SubagentOrchestrator", () => {
     expect(snapshot.workers[0].toolsCalled).toContain("run_terminal_command");
   });
 
-  it("repairs invalid JSON once, then fails clearly", async () => {
+  it("repairs invalid JSON twice, then fails clearly", async () => {
     const { orchestrator } = makeOrchestrator([
       { text: "I looked around and it seems fine." },
       { text: "Still prose, no typed result." },
@@ -479,12 +503,12 @@ describe("SubagentOrchestrator", () => {
     ]);
     const worker = snapshot.workers[0];
     expect(worker.status).toBe("failed");
-    expect(worker.validationFailures).toBe(2);
+    expect(worker.validationFailures).toBe(3);
     expect(worker.result?.status).toBe("failed");
     expect(worker.error).toContain("not a JSON object");
   });
 
-  it("normalizes substantive prose after one failed repair", async () => {
+  it("normalizes substantive prose after failed repairs", async () => {
     const { orchestrator } = makeOrchestrator([
       { text: "Shared GPU contention is high because parallel agents can exhaust VRAM." },
       {
@@ -496,7 +520,7 @@ describe("SubagentOrchestrator", () => {
     ]);
     const worker = snapshot.workers[0];
     expect(worker.status).toBe("completed");
-    expect(worker.validationFailures).toBe(2);
+    expect(worker.validationFailures).toBe(3);
     expect(worker.result?.findings).toHaveLength(2);
     expect(worker.result?.blockers[0]).toContain("normalized");
   });
@@ -667,7 +691,7 @@ describe("SubagentOrchestrator", () => {
       { title: "Loop", prompt: "loop" },
     ]);
     expect(snapshot.workers[0].status).toBe("budget_exhausted");
-    expect(snapshot.workers[0].toolsCalled).toHaveLength(3);
+    expect(snapshot.workers[0].toolsCalled).toHaveLength(1);
   });
 
   it("deduplicates a repeated launch for the same tool call", async () => {

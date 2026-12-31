@@ -172,6 +172,7 @@ export function chooseFleetModel(args: {
   selected: ILLM;
   assignedByMachine: ReadonlyMap<string, number>;
   capacityForMachine: (machine: string, llm: ILLM) => number;
+  workerCount?: number;
 }): ILLM {
   const candidates = fleetPlacementModels(args.models, args.selected);
   const byMachine = new Map<string, ILLM[]>();
@@ -179,10 +180,14 @@ export function chooseFleetModel(args: {
     const machine = fleetMachineForModel(llm);
     if (!machine) continue;
     const context = fleetModelContext(llm);
+    // A worker packet is bounded to the assigned model window, so a
+    // smaller live window is usable. Only a window too small for a
+    // narrow packet is excluded; the full task budget must not pin
+    // every worker to the selected model, which is exempt here.
     if (
       llm !== args.selected &&
       context !== undefined &&
-      context < args.task.budget.contextTokens
+      context < Math.min(args.task.budget.contextTokens, 4096)
     ) {
       continue;
     }
@@ -214,7 +219,19 @@ export function chooseFleetModel(args: {
       return (
         a.load - b.load ||
         a.assigned - b.assigned ||
-        (a.machine === selectedMachine ? -1 : b.machine === selectedMachine ? 1 : 0) ||
+        // Multi-worker ties keep the selected coordinator free for
+        // synthesis; a single worker stays on the selected model.
+        (args.workerCount === 1
+          ? a.machine === selectedMachine
+            ? -1
+            : b.machine === selectedMachine
+              ? 1
+              : 0
+          : a.machine === selectedMachine
+            ? 1
+            : b.machine === selectedMachine
+              ? -1
+              : 0) ||
         a.machine.localeCompare(b.machine)
       );
     });
@@ -296,6 +313,7 @@ export const delegateResearchImpl: ToolImpl = async (args, extras) => {
               models: fleetModels,
               selected: extras.llm,
               assignedByMachine,
+              workerCount: tasks.length,
               capacityForMachine: (_machine, candidate) =>
                 capacitySnapshotForModel(candidate, extras.config, {
                   explicitMaxWorkers:
@@ -643,6 +661,7 @@ async function delegatePlanImpl(
         models: fleetModels(),
         selected: extras.llm,
         assignedByMachine,
+        workerCount: validation.plan.subtasks.length,
         capacityForMachine: (_machine, candidate) =>
           capacitySnapshotForModel(candidate, extras.config, {
             explicitMaxWorkers: explicitWorkerLimit,

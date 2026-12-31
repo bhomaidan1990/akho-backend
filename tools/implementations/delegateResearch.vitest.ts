@@ -1086,3 +1086,50 @@ describe("delegate_research auto fleet placement", () => {
     expect(singleParsed.workers[0].fleet.machine).toBe("gpu-box");
   });
 });
+
+describe("chooseFleetModel placement discipline", () => {
+  it("uses a live local tool model with a smaller window instead of pinning every worker to the selected SSH model", async () => {
+    const { chooseFleetModel } = await import("./delegateResearch");
+    const base = {
+      providerName: "ollama",
+      capabilities: { tools: true, uploadImage: false },
+      getConfigurationStatus: () => LLMConfigurationStatuses.VALID,
+      countTokens: (text: string) => Math.ceil(text.length / 4),
+    };
+    const ssh = {
+      ...base,
+      title: "lfm3 ssh",
+      model: "lfm3",
+      apiBase: "http://127.0.0.1:18100",
+      origin: "ssh",
+      originName: "ai-pc",
+      knownContextLength: 32768,
+      effectiveContextLength: 32768,
+    };
+    const local = {
+      ...base,
+      title: "lfm3 local",
+      model: "lfm3-local",
+      apiBase: "http://localhost:11434",
+      knownContextLength: 8192,
+      effectiveContextLength: 8192,
+    };
+    const assigned = new Map<string, number>();
+    const picks: string[] = [];
+    for (let i = 0; i < 3; i++) {
+      const picked = chooseFleetModel({
+        task: { budget: { contextTokens: 16000 } },
+        models: [ssh, local] as never,
+        selected: ssh as never,
+        assignedByMachine: assigned,
+        capacityForMachine: () => 1,
+      }) as unknown as { title: string; origin?: string; originName?: string };
+      picks.push(picked.origin === "ssh" ? picked.originName! : "local");
+      const machine = picks[picks.length - 1];
+      assigned.set(machine, (assigned.get(machine) ?? 0) + 1);
+    }
+    expect(picks).toContain("local");
+    expect(picks).toContain("ai-pc");
+    expect(picks.filter((pick) => pick === "local").length).toBeGreaterThanOrEqual(1);
+  });
+});
