@@ -352,16 +352,17 @@ function normalizeInferenceSetting(
     devices = record.devices.map((device) => {
       if (!device || typeof device !== "object" || Array.isArray(device)) throw bad();
       const item = device as Record<string, unknown>;
-      const deviceAllowed = new Set(["id", "name", "capacity", "parallelSlots", "vramFreeMiB", "vramTotalMiB"]);
+      const deviceAllowed = new Set(["id", "resourceId", "name", "capacity", "parallelSlots", "vramFreeMiB", "vramTotalMiB"]);
       if (typeof item.id !== "string" || !item.id.trim() || item.id.length > 200 || Object.keys(item).some((key) => !deviceAllowed.has(key))) throw bad();
       if (item.name !== undefined && (typeof item.name !== "string" || item.name.length > 200)) throw bad();
+      if (item.resourceId !== undefined && (typeof item.resourceId !== "string" || !item.resourceId.trim() || item.resourceId.length > 300)) throw bad();
       const vram = (key: string, positive: boolean) => {
         const amount = item[key];
         if (amount === undefined) return undefined;
         if (typeof amount !== "number" || !Number.isFinite(amount) || amount > 1048576 || (positive ? amount <= 0 : amount < 0)) throw bad();
         return amount;
       };
-      return { id: item.id.trim(), name: item.name as string | undefined, capacity: count(item, "capacity"), parallelSlots: count(item, "parallelSlots"), vramFreeMiB: vram("vramFreeMiB", false), vramTotalMiB: vram("vramTotalMiB", true) };
+      return { id: item.id.trim(), resourceId: typeof item.resourceId === "string" ? item.resourceId.trim() : undefined, name: item.name as string | undefined, capacity: count(item, "capacity"), parallelSlots: count(item, "parallelSlots"), vramFreeMiB: vram("vramFreeMiB", false), vramTotalMiB: vram("vramTotalMiB", true) };
     });
   }
   const deviceId = text("deviceId", 200);

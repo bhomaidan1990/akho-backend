@@ -61,7 +61,7 @@ describe("normalizeMcpServerInput", () => {
       modelId: "m-b",
       capacity: 2,
       parallelSlots: 2,
-      devices: [{ id: "machine-b:gpu0", capacity: 2, parallelSlots: 2, vramFreeMiB: 12000, vramTotalMiB: 20000 }],
+      devices: [{ id: "machine-b:gpu0", resourceId: "machine-b:gpu0", capacity: 2, parallelSlots: 2, vramFreeMiB: 12000, vramTotalMiB: 20000 }],
     };
     const input = normalizeMcpServerInput({ name: "swarm-b", url: "http://machine-b:18091/mcp", inference });
     expect(input.inference).toEqual(inference);
