@@ -297,6 +297,21 @@ export default async function doLoadConfig(options: {
     }
   }
 
+  // Fleet workers are zero-config: on unless the user explicitly turned
+  // a capability off in center settings. Host test execution stays opt-in.
+  newConfig.experimental = {
+    ...newConfig.experimental,
+    enableSubagentsPhaseA:
+      newConfig.experimental?.enableSubagentsPhaseA ?? true,
+    enableSubagentsPhaseB:
+      newConfig.experimental?.enableSubagentsPhaseB ?? true,
+    enableSubagentsPhaseC:
+      newConfig.experimental?.enableSubagentsPhaseC ?? true,
+    enableDecompositionPlanning:
+      newConfig.experimental?.enableDecompositionPlanning ?? true,
+    enableParallelReadOnlyWorkers:
+      newConfig.experimental?.enableParallelReadOnlyWorkers ?? true,
+  };
   newConfig.tools.push(
     ...(await getConfigDependentToolDefinitions({
       configErrors: errors,
@@ -307,12 +322,9 @@ export default async function doLoadConfig(options: {
         newConfig.experimental,
       ).enabled,
       enableSkillCatalog: newConfig.experimental?.enableSkillCatalog,
-      enableSubagentsPhaseA:
-        newConfig.experimental?.enableSubagentsPhaseA ?? false,
-      enableSubagentsPhaseB:
-        newConfig.experimental?.enableSubagentsPhaseB ?? false,
-      enableSubagentsPhaseC:
-        newConfig.experimental?.enableSubagentsPhaseC ?? false,
+      enableSubagentsPhaseA: newConfig.experimental.enableSubagentsPhaseA,
+      enableSubagentsPhaseB: newConfig.experimental.enableSubagentsPhaseB,
+      enableSubagentsPhaseC: newConfig.experimental.enableSubagentsPhaseC,
       isRemote: await ide.isWorkspaceRemote(),
       modelName: newConfig.selectedModelByRole.chat?.model,
       modelCapabilities: newConfig.selectedModelByRole.chat?.capabilities,
