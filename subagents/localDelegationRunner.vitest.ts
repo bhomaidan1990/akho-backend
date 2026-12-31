@@ -460,6 +460,9 @@ describe("local delegation journal recovery", () => {
       .toBe("machine-b:swarm");
     expect(findLocalSwarmEndpoint([], "lightweight-analysis", "machine-b:swarm")?.endpointId)
       .toBe("machine-b:swarm");
+    globalInferenceRegistry.recordStart("machine-b:swarm", "machine-b:gpu0", "model-b", "inst-b");
+    globalInferenceRegistry.recordStart("machine-b:swarm", "machine-b:gpu0", "model-b", "inst-b");
+    expect(findLocalSwarmEndpoint([], "transformation")?.endpointId).toBe("machine-b:swarm");
   });
 
   it("does not rediscover swarm exposing agent task tools after reconnect", async () => {

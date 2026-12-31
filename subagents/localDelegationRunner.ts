@@ -166,7 +166,16 @@ export function findLocalSwarmEndpoint(
     priority: "background", idempotent: true, kind: "local-swarm",
     capability: kind, endpointId,
   });
-  const selectedId = endpointId ?? route?.endpoint.id;
+  const registered = globalInferenceRegistry.list()
+    .filter((endpoint) => endpoint.kind === "local-swarm" &&
+      connections.some((connection) => connection.endpointId === endpoint.id) &&
+      (!endpointId || endpoint.id === endpointId) &&
+      (!kind || endpoint.models.some((model) => (model.capabilities ?? []).includes(kind))))
+    .sort((a, b) =>
+      (a.active / Math.max(1, a.capacity ?? 1)) - (b.active / Math.max(1, b.capacity ?? 1)) ||
+      (a.latencyMs ?? 1000) - (b.latencyMs ?? 1000) ||
+      a.id.localeCompare(b.id));
+  const selectedId = endpointId ?? route?.endpoint.id ?? registered[0]?.id;
   if (!selectedId || !connections.some((c) => c.endpointId === selectedId)) return undefined;
   const callTool: McpToolCaller = async (tool, args) => {
     const current = localSwarmConnections(workspaceDirs).find((c) => c.endpointId === selectedId);
