@@ -5,6 +5,7 @@ import { asyncRunRegistry } from "../../subagents/registry";
 import {
   findLocalSwarmEndpoint,
   findLocalSwarmToolCaller,
+  probeLocalSwarmEndpoints,
   recoverLocalDelegations,
 } from "../../subagents/localDelegationRunner";
 
@@ -53,6 +54,7 @@ export const delegateStatusImpl: ToolImpl = async (args, extras) => {
       const workspaceDirs = await extras.ide
         .getWorkspaceDirs()
         .catch(() => []);
+      await probeLocalSwarmEndpoints(workspaceDirs);
       const callTool = findLocalSwarmToolCaller(workspaceDirs);
       if (!callTool) return;
       await recoverLocalDelegations({

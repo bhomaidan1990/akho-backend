@@ -36,6 +36,38 @@ export interface LocalSwarmEndpoint {
   callTool: McpToolCaller;
 }
 const DELEGATION_CAPABILITIES = ["summarization", "formatting", "structured-extraction", "classification", "text-transformation"];
+const unhealthyLocalSwarmEndpoints = new Map<string, number>();
+function markLocalSwarmUnhealthy(endpointId: string): void {
+  unhealthyLocalSwarmEndpoints.set(endpointId, Date.now() + 15_000);
+  globalInferenceRegistry.disconnect(endpointId);
+}
+async function probeLocalSwarmHealth(callTool: McpToolCaller): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      callTool("health_check", {}),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error("Local delegation health check timed out.")), 5_000);
+        timer.unref?.();
+      }),
+    ]);
+    return true;
+  } catch {
+    return false;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+export async function probeLocalSwarmEndpoints(workspaceDirs: string[] = []): Promise<void> {
+  const connections = localSwarmConnections(workspaceDirs);
+  await Promise.all(connections.map(async ({ endpointId }) => {
+    const endpoint = findLocalSwarmEndpoint(workspaceDirs, undefined, endpointId);
+    if (!endpoint || !(await probeLocalSwarmHealth(endpoint.callTool))) {
+      markLocalSwarmUnhealthy(endpointId);
+    }
+  }));
+  localSwarmConnections(workspaceDirs);
+}
 function localSwarmConnections(workspaceDirs: string[] = []) {
   const disabled = new Set(readDisabledMcpServers());
   const found = [];
@@ -54,7 +86,13 @@ function localSwarmConnections(workspaceDirs: string[] = []) {
   }
   const endpointCounts = new Map<string, number>();
   for (const item of found) endpointCounts.set(item.endpointId, (endpointCounts.get(item.endpointId) ?? 0) + 1);
-  const unique = found.filter((item) => endpointCounts.get(item.endpointId) === 1);
+  const now = Date.now();
+  for (const [endpointId, expiresAt] of unhealthyLocalSwarmEndpoints) {
+    if (expiresAt <= now) unhealthyLocalSwarmEndpoints.delete(endpointId);
+  }
+  const unique = found.filter((item) =>
+    endpointCounts.get(item.endpointId) === 1 &&
+    !unhealthyLocalSwarmEndpoints.has(item.endpointId));
   globalInferenceRegistry.replaceSource("local-swarm-discovery", unique.map(({ connection, endpointId }) => {
     const inference = connection.options.inference;
     const devices = inference?.devices?.map((device) => ({ ...device, active: 0 })) ??
@@ -761,6 +799,25 @@ export function createLocalDelegationSubtaskRunner(deps: {
           instanceId: grant.route.instanceId,
           modelId: grant.route.model.id,
         };
+        if (!(await probeLocalSwarmHealth(endpoint.callTool))) {
+          markLocalSwarmUnhealthy(endpoint.endpointId);
+          try {
+            deps.journal?.append({
+              runId: deps.runId, workerId, attempt: args.attempt, type: "worker_state",
+              payload: {
+                status: "unsubmitted", unsubmitted: true, provenance: "local-swarm-mcp",
+                endpointId: endpoint.endpointId, deviceId: endpoint.deviceId,
+                instanceId: endpoint.instanceId, modelId: endpoint.modelId,
+                kind: request.kind, reason: "Local delegation health check failed before submission.",
+              },
+            });
+          } catch {
+            // Journal failure is handled by the claim path on the next route.
+          }
+          grant.fail(new Error("Local delegation health check failed before submission."), true, false);
+          excludeRoutes.push(routeKey(grant.route));
+          continue;
+        }
         args.onWorkerSnapshot?.(snapshot("running"));
         let durableState: DelegationDurableState;
         try {
@@ -793,6 +850,7 @@ export function createLocalDelegationSubtaskRunner(deps: {
           continue;
         }
         if (!result.ok && /no longer trusted|not connected|connection|ECONN|fetch failed/i.test(result.reason)) {
+          markLocalSwarmUnhealthy(endpoint.endpointId);
           grant.fail(new Error(result.reason), false, false);
         } else {
           grant.release();
