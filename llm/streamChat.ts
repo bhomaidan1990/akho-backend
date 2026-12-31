@@ -645,9 +645,10 @@ export async function* llmStreamChat(
       msg.data.mode === "plan" &&
       !!effectiveContextLength &&
       effectiveContextLength <= 8192 &&
-      !!completionOptions.tools?.some(
-        (tool) => tool.function.name === "create_plan",
-      ) &&
+      (!completionOptions.tools?.length ||
+        completionOptions.tools.some(
+          (tool) => tool.function.name === "create_plan",
+        )) &&
       !messages.some((message) =>
         ((message as { toolCalls?: ToolCallDelta[] }).toolCalls ?? []).some(
           (call) =>
@@ -720,6 +721,9 @@ export async function* llmStreamChat(
               : !bufferedPlanCall
                 ? salvageCreatePlanArgs(partialCompletion, requestText)
                 : undefined;
+          console.warn(
+            `akho small-plan salvage buffered=${!!bufferedPlanCall} salvaged=${!!salvaged} partialChars=${partialCompletion.length} tools=${completionOptions.tools?.length ?? 0}`,
+          );
           if (bufferedPlanCall || salvaged) {
             yield {
               role: "assistant",

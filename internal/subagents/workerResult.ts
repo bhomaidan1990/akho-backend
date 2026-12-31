@@ -212,7 +212,10 @@ export function normalizeProseWorkerResult(
         : clean.split(/(?<=[.!?])\s+/)
   )
     .map((part) => part.trim())
-    .filter((part) => part.length >= 8)
+    .filter(
+      (part) =>
+        part.length >= 8 && !/^(short claim|short answer)\b/i.test(part),
+    )
     .slice(0, RESULT_CAPS.maxFindings);
   if (claims.length === 0) return undefined;
   return capWorkerResult({
