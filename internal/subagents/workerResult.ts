@@ -530,6 +530,12 @@ export function parseWorkerResult(
     ),
     ...(truncated ? { truncated: true } : {}),
   };
+  if (declaredStatus === "completed" && findings.length === 0) {
+    return {
+      ok: false,
+      error: "Completed result must contain at least one finding.",
+    };
+  }
   const parsed = workerResultSchema.safeParse(normalized);
   if (!parsed.success) {
     const issue = parsed.error.issues[0];

@@ -598,7 +598,7 @@ describe("SubagentOrchestrator", () => {
   it("accepts fenced JSON with trailing tokens as the result", async () => {
     const { orchestrator } = makeOrchestrator([
       {
-        text: '```json\n{"summary":"ok","findings":[],"filesRead":[],"blockers":[]}\n```\ndone }',
+        text: '```json\n{"summary":"ok","findings":[{"claim":"ok finding","evidence":[]}],"filesRead":[],"blockers":[]}\n```\ndone }',
       },
     ]);
     const snapshot = await orchestrator.startRun([

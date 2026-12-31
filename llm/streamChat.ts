@@ -27,6 +27,7 @@ import { callTool } from "../tools/callTool";
 import { bindSessionToolAuthorization } from "../internal/tools/permissions/permissionModes";
 import type { ContextItem, Tool, ToolCallDelta } from "../internal/index";
 import { loadToolsTool, normalizeLoadToolNames } from "../internal/tools/definitions/loadTools";
+import { createPlanTool } from "../internal/tools/definitions/createPlan";
 import { fetchwithRequestOptions } from "./openai-adapters/fetch";
 
 import { TTS } from "../util/tts";
@@ -627,6 +628,28 @@ export async function* llmStreamChat(
       model.effectiveContextLength ?? model.knownContextLength,
       messages,
     );
+    const planToolAllowed =
+      !msg.data.toolAuthorization?.effectiveTools ||
+      msg.data.toolAuthorization.effectiveTools.includes("create_plan");
+    if (
+      msg.data.mode === "plan" &&
+      planToolAllowed &&
+      (model.effectiveContextLength ?? model.knownContextLength ?? 0) > 0 &&
+      (model.effectiveContextLength ?? model.knownContextLength ?? 0) <= 8192 &&
+      !completionOptions.tools?.some(
+        (tool) => tool.function.name === "create_plan",
+      )
+    ) {
+      // The GUI sends Plan tools as system text, not native tools, so
+      // a small model has no native create_plan to call and writes
+      // prose instead. Offer the compact native tool directly.
+      completionOptions.tools = toolsForSmallContext(
+        [createPlanTool],
+        "plan",
+        model.effectiveContextLength ?? model.knownContextLength,
+        messages,
+      );
+    }
     completionOptions.toolChoice =
       toolChoiceForSmallContext(
         completionOptions.tools,
@@ -642,6 +665,7 @@ export async function* llmStreamChat(
       effectiveContextLength,
     );
     const smallPlanRequired =
+      planToolAllowed &&
       msg.data.mode === "plan" &&
       !!effectiveContextLength &&
       effectiveContextLength <= 8192 &&
