@@ -803,3 +803,183 @@ describe("delegate_research decomposition plan path", () => {
     expect(JSON.stringify(partials)).toContain("Waiting for replan approval");
   });
 });
+
+describe("delegate_research auto fleet placement", () => {
+  it("runs independent workers concurrently across live local and SSH machines only", async () => {
+    process.env.CONTINUE_GLOBAL_DIR = "/tmp/akho-fleet-test-empty";
+    const { delegateResearchImpl, fleetPlacementModels } = await import(
+      "./delegateResearch"
+    );
+    let active = 0;
+    let maxActive = 0;
+    const started: string[] = [];
+    const makeModel = (overrides: Record<string, unknown>) => ({
+      title: "model-local",
+      model: "model-local",
+      providerName: "ollama",
+      apiBase: "http://localhost:11434",
+      contextLength: 32768,
+      knownContextLength: 32768,
+      capabilities: { tools: true, uploadImage: false },
+      getConfigurationStatus: () => LLMConfigurationStatuses.VALID,
+      countTokens: (text: string) => Math.ceil(text.length / 4),
+      async *streamChat(messages: { content: unknown; role?: string }[]) {
+        const text = JSON.stringify(messages);
+        const taskId = text.includes("Trace b")
+          ? "b"
+          : text.includes("Trace c")
+            ? "c"
+            : "a";
+        const alreadyRead = messages.some((message) => message.role === "tool");
+        if (!alreadyRead) {
+          started.push(taskId);
+          active += 1;
+          maxActive = Math.max(maxActive, active);
+          await new Promise((resolve) => setTimeout(resolve, 60));
+          active -= 1;
+          yield {
+            role: "assistant",
+            content: "",
+            toolCalls: [
+              {
+                id: `read-${taskId}`,
+                type: "function",
+                function: {
+                  name: "read_file",
+                  arguments: JSON.stringify({ filepath: "a.ts" }),
+                },
+              },
+            ],
+          };
+          return { role: "assistant", content: "" };
+        }
+        yield {
+          role: "assistant",
+          content: "",
+          toolCalls: [
+            {
+              id: `call-${taskId}`,
+              type: "function",
+              function: {
+                name: "submit_result",
+                arguments: JSON.stringify({
+                  status: "completed",
+                  summary: `done ${taskId}`,
+                  findings: [
+                    {
+                      claim: `finding ${taskId}`,
+                      evidence: [
+                        { path: "a.ts", line: 1, observation: "seen" },
+                      ],
+                    },
+                  ],
+                  filesRead: ["a.ts"],
+                  blockers: [],
+                }),
+              },
+            },
+          ],
+        };
+        return { role: "assistant", content: "" };
+      },
+      ...overrides,
+    });
+    const local = makeModel({});
+    const ssh = makeModel({
+      title: "model-ssh",
+      model: "model-ssh",
+      apiBase: "http://127.0.0.1:18100",
+      origin: "ssh",
+      originName: "gpu-box",
+    });
+    const disconnected = makeModel({
+      title: "model-off",
+      model: "model-off",
+      apiBase: "http://127.0.0.1:18101",
+      origin: "ssh",
+      originName: "off-box",
+      unavailable: true,
+    });
+    const missingMachine = makeModel({
+      title: "model-anon",
+      model: "model-anon",
+      apiBase: "http://127.0.0.1:18102",
+      origin: "ssh",
+    });
+    const noTools = makeModel({
+      title: "model-notools",
+      model: "model-notools",
+      capabilities: { tools: false, uploadImage: false },
+    });
+    const models = [local, ssh, disconnected, missingMachine, noTools];
+    expect(
+      fleetPlacementModels(models as never, local as never).map(
+        (model: { model: string }) => model.model,
+      ),
+    ).toEqual(["model-local", "model-ssh"]);
+
+    const fleetPlan = {
+      schemaVersion: 1,
+      objective: "Trace areas",
+      subtasks: ["a", "b", "c"].map((id) => ({
+        id,
+        objective: `Trace ${id}`,
+        acceptanceCriteria: ["evidence"],
+        dependencies: id === "b" ? ["a"] : [],
+        requiredReadCapabilities: ["read_file"],
+        risk: "low",
+        budget: { contextTokens: 8000, toolCalls: 8, timeSeconds: 300 },
+      })),
+    };
+    const partials: { contextItems: { content: string }[] }[] = [];
+    const items = await delegateResearchImpl({ plan: fleetPlan }, {
+      config: {
+        modelsByRole: { chat: models },
+        selectedModelByRole: { chat: local },
+        experimental: {
+          enableSubagentsPhaseA: true,
+          enableDecompositionPlanning: true,
+          enableParallelReadOnlyWorkers: false,
+        },
+      },
+      sessionId: "fleet-session",
+      toolCallId: "fleet-tool",
+      abortSignal: new AbortController().signal,
+      internalOptions: { waitForCompletion: true, autoFleet: true },
+      onPartialOutput: (output: never) => partials.push(output),
+      ide: {
+        getWorkspaceDirs: async () => ["/tmp/ws"],
+        readFile: async () => "line1\nline2",
+        fileExists: async () => true,
+        showToast: async () => "Deny",
+      },
+      llm: local,
+    } as never);
+    const parsed = JSON.parse(items[0].content);
+    expect(maxActive).toBe(2);
+    expect(started.indexOf("b")).toBeGreaterThan(started.indexOf("a"));
+    expect(parsed.workersStarted).toBe(3);
+    const machines = parsed.workers.map(
+      (worker: { fleet?: { machine: string } }) => worker.fleet?.machine,
+    );
+    expect(new Set(machines)).toEqual(new Set(["local", "gpu-box"]));
+    for (const worker of parsed.workers) {
+      expect(worker.fleet).toMatchObject({
+        agentId: worker.workerId,
+        task: `Trace ${worker.workerId}`,
+        status: "completed",
+        resultSummary: `done ${worker.workerId}`,
+      });
+      expect(worker.fleet.modelId).toBeTruthy();
+      expect(worker.fleet.endpointId).toBeTruthy();
+    }
+    const firstSnapshot = JSON.parse(partials[0].contextItems[0].content);
+    expect(
+      firstSnapshot.workers.map(
+        (worker: { fleet?: { machine: string; status: string } }) =>
+          worker.fleet?.machine,
+      ),
+    ).toContain("gpu-box");
+    expect(firstSnapshot.blockers).toEqual([]);
+  });
+});

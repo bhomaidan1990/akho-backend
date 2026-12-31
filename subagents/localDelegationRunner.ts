@@ -19,6 +19,7 @@ import {
 } from "../internal/context/mcp/mcpPresets";
 import {
   emptyWorkerResult,
+  workerFleetProvenance,
   WorkerResult,
   WorkerSnapshot,
 } from "../internal/subagents/workerResult";
@@ -697,6 +698,19 @@ export function createLocalDelegationSubtaskRunner(deps: {
           modelTitle: prior.endpointId ?? "local-swarm-mcp", modelLocation: "local",
           startedAt: Date.now(), endedAt: Date.now(), elapsedMs: 0, tokensUsed: 0,
           contextTokens: 0, toolsAllowed: [], toolsCalled: [], validationFailures: 0,
+          fleet: workerFleetProvenance({
+            agentId: args.subtask.id,
+            task: args.subtask.objective,
+            status: "blocked",
+            machine: prior.deviceId ?? prior.endpointId ?? "local",
+            origin: "local",
+            endpointId: prior.endpointId,
+            deviceId: prior.deviceId,
+            instanceId: prior.instanceId,
+            modelId: prior.modelId ?? prior.endpointId ?? "local-swarm",
+            modelTitle: prior.modelId ?? prior.endpointId ?? "local-swarm",
+            result,
+          }),
           result, mode: "read",
         };
         args.onWorkerSnapshot?.(worker);
@@ -728,6 +742,19 @@ export function createLocalDelegationSubtaskRunner(deps: {
       toolsAllowed: [],
       toolsCalled: ["spawn_task", "wait_task"],
       validationFailures: result && !result.summary ? 1 : 0,
+      fleet: workerFleetProvenance({
+        agentId: workerId,
+        task: args.subtask.objective,
+        status,
+        machine: endpoint.deviceId ?? endpoint.endpointId,
+        origin: "local",
+        endpointId: endpoint.endpointId,
+        deviceId: endpoint.deviceId,
+        instanceId: endpoint.instanceId,
+        modelId: endpoint.modelId ?? endpoint.endpointId,
+        modelTitle: endpoint.modelId ?? endpoint.endpointId,
+        result,
+      }),
       result,
       mode: "read",
     });

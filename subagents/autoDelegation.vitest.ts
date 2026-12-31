@@ -10,7 +10,7 @@ import {
   autoDelegationIdForCurrentTurn,
   buildAutoDelegationContextMessages,
   decideAutoDelegationAuthorization,
-  deriveComplexitySignals,
+  buildPlannerPrompt,
   evaluateAutoDelegationGate,
   hasAutoDelegationInCurrentTurn,
   maybeAutoDelegate,
@@ -46,18 +46,12 @@ const enabledFlags = {
 
 const authorize = () => ({ allowed: true });
 
-describe("deriveComplexitySignals", () => {
-  it("scores a multi-area request with criteria as complex", () => {
-    const signals = deriveComplexitySignals(complexRequest);
-    expect(signals.independentAreas).toBeGreaterThanOrEqual(2);
-    expect(signals.acceptanceCriteria).toBeGreaterThanOrEqual(2);
-    expect(signals.taskType).toBe("complex");
-  });
-
-  it("scores a short request as simple", () => {
-    const signals = deriveComplexitySignals("Fix the typo in README.md");
-    expect(signals.taskType).toBe("simple");
-    expect(signals.independentAreas).toBeLessThan(2);
+describe("buildPlannerPrompt", () => {
+  it("asks the selected model to decide single or decomposed with no user hint", () => {
+    const prompt = buildPlannerPrompt("Fix the typo in README.md");
+    expect(prompt).toContain('"mode":"single"');
+    expect(prompt).toContain('"mode":"decomposed"');
+    expect(prompt).not.toMatch(/fleet|spawn|parallel agents|user asked/i);
   });
 });
 
@@ -78,8 +72,11 @@ describe("maybeAutoDelegate", () => {
     expect(dispatch).not.toHaveBeenCalled();
   });
 
-  it("keeps a simple request single-agent without calling the planner", async () => {
-    const planner = vi.fn(async () => validPlan);
+  it("selected model keeps a simple request single with zero workers", async () => {
+    const planner = vi.fn(async () => ({
+      mode: "single",
+      reason: "one typo fix",
+    }));
     const dispatch = vi.fn(async () => [{ content: "{}" }]);
     const result = await maybeAutoDelegate({
       flags: enabledFlags,
@@ -89,9 +86,44 @@ describe("maybeAutoDelegate", () => {
       authorize,
     });
     expect(result.mode).toBe("single-agent");
+    expect(result.workersStarted).toBe(0);
     expect(result.contextText).toBeUndefined();
-    expect(planner).not.toHaveBeenCalled();
+    expect(planner).toHaveBeenCalledTimes(1);
     expect(dispatch).not.toHaveBeenCalled();
+  });
+
+  it("model decision wins over request appearance in both directions", async () => {
+    const dispatch = vi.fn(async () => [
+      {
+        content: JSON.stringify({
+          workers: [
+            { workerId: "auth", status: "completed" },
+            { workerId: "billing", status: "completed" },
+            { workerId: "search", status: "completed" },
+          ],
+          synthesis: { status: "completed" },
+          workersStarted: 3,
+        }),
+      },
+    ]);
+    const shortButDecomposed = await maybeAutoDelegate({
+      flags: enabledFlags,
+      requestText: "Check it",
+      planner: async () => ({ mode: "decomposed", ...validPlan }),
+      dispatch,
+      authorize,
+    });
+    expect(shortButDecomposed.mode).toBe("decomposed");
+    const longButSingle = await maybeAutoDelegate({
+      flags: enabledFlags,
+      requestText: complexRequest,
+      planner: async () => ({ mode: "single", reason: "parts are coupled" }),
+      dispatch,
+      authorize,
+    });
+    expect(longButSingle.mode).toBe("single-agent");
+    expect(longButSingle.workersStarted).toBe(0);
+    expect(dispatch).toHaveBeenCalledTimes(1);
   });
 
   it("auto-decomposes a complex request and injects validated findings", async () => {

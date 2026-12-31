@@ -13,6 +13,7 @@ import {
   SUBAGENT_PHASE_A_LIMITS,
   TERMINAL_WORKER_STATUSES,
   transitionWorker,
+  workerFleetProvenance,
   WorkerResult,
   WorkerRunSnapshot,
   WorkerSnapshot,
@@ -22,7 +23,9 @@ import type { CapacitySnapshot } from "../internal/subagents/capacityTelemetry";
 import { resolveModelOrigin } from "../internal/llm/modelOrigin";
 import { redactSecrets } from "../internal/util/errorReport";
 
+import { providerEndpointId } from "../internal/subagents/multiMachineInference";
 import { getContinueGlobalPath } from "../util/paths";
+import { readFleetBlockers } from "./fleetBlockers";
 import { makeCheckpoint, WorkerJournal } from "./journal";
 
 /**
@@ -610,7 +613,26 @@ export class SubagentOrchestrator {
   }
 
   private emit(snapshot: WorkerRunSnapshot): void {
-    this.persist(snapshot);
+    for (const worker of snapshot.workers) {
+      if (!worker.fleet) continue;
+      worker.fleet = workerFleetProvenance({
+        agentId: worker.fleet.agentId,
+        task: worker.fleet.task,
+        status: worker.status,
+        machine: worker.fleet.machine,
+        origin: worker.fleet.origin,
+        endpointId: worker.fleet.endpointId,
+        deviceId: worker.fleet.deviceId,
+        instanceId: worker.fleet.instanceId,
+        modelId: worker.fleet.modelId,
+        modelTitle: worker.fleet.modelTitle,
+        result: worker.result,
+        waitingReason: worker.waitingReason,
+        error: worker.error,
+      });
+    }
+    this.persist({ ...snapshot, blockers: undefined });
+    snapshot.blockers = readFleetBlockers();
     // Persist durable journal before notify (issue #443). Compact
     // lifecycle summary only: no token deltas, no tool output.
     // A journal failure does not fail the run, but it is never
@@ -798,6 +820,23 @@ export class SubagentOrchestrator {
         toolsAllowed,
         toolsCalled: [],
         validationFailures: 0,
+        fleet: workerFleetProvenance({
+          agentId: task.workerId ?? `w${index + 1}`,
+          task: task.title,
+          status: "queued",
+          machine:
+            resolveModelOrigin(this.deps.llm) === "ssh"
+              ? this.deps.llm.originName
+              : resolveModelOrigin(this.deps.llm),
+          origin: resolveModelOrigin(this.deps.llm),
+          endpointId: providerEndpointId(this.deps.llm as never),
+          deviceId:
+            this.deps.llm.routing?.deviceIds?.[0] ??
+            this.deps.llm.routing?.devices?.[0]?.id,
+          instanceId: this.deps.llm.routing?.instanceId,
+          modelId: this.deps.llm.model,
+          modelTitle: this.deps.llm.title ?? this.deps.llm.model,
+        }),
         mode: this.deps.mode ?? "read",
         ...(this.deps.mode === "write" ? { applyState: "none" as const } : {}),
       })),

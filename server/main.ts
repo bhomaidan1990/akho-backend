@@ -35,6 +35,12 @@ import { installBundledSkills } from "../host/main/bundledSkills";
 import { handleGitRequest, type GitRequest } from "../host/main/gitService";
 import { ShellRunManager, ShellServiceError } from "../host/main/shellService";
 import { purgeSshProviderModels } from "../config/customProvider";
+import {
+  clearFleetBlocker,
+  readFleetBlockers,
+  recordTailscaleApprovalBlocker,
+} from "../subagents/fleetBlockers";
+import { validateTailscaleApprovalUrl } from "../internal/subagents/workerResult";
 import { createWorkspaceFsPolicy } from "../host/security/workspaceFsPolicy";
 import {
   deleteAuthorized,
@@ -459,6 +465,16 @@ export function validateSshMachine(input: any): SshMachine {
 
 export function sshMachineKey(machine: SshMachine): string {
   return `${machine.user ?? ""}@${machine.host}:${machine.sshPort}/${machine.remotePort}`;
+}
+
+export function extractTailscaleApprovalUrl(text: string): string | undefined {
+  for (const candidate of text.match(/https:\/\/[^\s"'<>]+/g) ?? []) {
+    const validated = validateTailscaleApprovalUrl(
+      candidate.replace(/[).,;]+$/, ""),
+    );
+    if (validated) return validated;
+  }
+  return undefined;
 }
 
 export function parseSshHosts(configText: string): string[] {
@@ -1226,13 +1242,23 @@ export function createBackendServer(options: ServerOptions) {
         return sendJson(res, 200, capabilities());
       }
       if (url.pathname === "/api/ssh/status" && req.method === "GET") {
+        const blockers = readFleetBlockers();
         return sendJson(res, 200, {
           capability: true,
           configPath: options.sshConfigPath,
+          blockers,
           hosts: knownSshMachines().map((machine) => {
             const key = sshMachineKey(machine);
             const tunnel = sshTunnels.get(key);
             const last = tunnel ? undefined : sshLastResult.get(key);
+            const approvalUrl = validateTailscaleApprovalUrl(last?.approvalUrl);
+            const blocker = blockers.find(
+              (entry) =>
+                entry.machine === machine.host &&
+                (entry.user ?? "") === (machine.user ?? "") &&
+                entry.sshPort === machine.sshPort &&
+                entry.remotePort === machine.remotePort,
+            );
             return {
               ...machine,
               connected: Boolean(tunnel),
@@ -1244,11 +1270,10 @@ export function createBackendServer(options: ServerOptions) {
                 ? {
                     state: last.state,
                     error: last.error,
-                    ...(last.approvalUrl
-                      ? { approvalUrl: last.approvalUrl }
-                      : {}),
+                    ...(approvalUrl ? { approvalUrl } : {}),
                   }
                 : {}),
+              ...(blocker ? { blocker } : {}),
             };
           }),
           warning: HOST_WARNING,
@@ -1284,6 +1309,7 @@ export function createBackendServer(options: ServerOptions) {
           sshTunnels.get(key)?.child.kill();
           sshTunnels.delete(key);
           sshLastResult.delete(key);
+          clearFleetBlocker(machine);
           try {
             purgeSshProviderModels(machine.host);
           } catch {}
@@ -1299,6 +1325,7 @@ export function createBackendServer(options: ServerOptions) {
         }
         const existing = sshTunnels.get(key);
         if (existing) {
+          clearFleetBlocker(machine);
           return sendJson(res, 200, {
             ok: true,
             ...machine,
@@ -1354,9 +1381,7 @@ export function createBackendServer(options: ServerOptions) {
         let approvalUrl: string | undefined;
         for (let attempt = 0; attempt < 40 && !models; attempt++) {
           if (child.exitCode !== null) break;
-          approvalUrl = stderr.match(
-            /https:\/\/(?:login\.tailscale\.com|[^\s]*tailscale[^\s]*)\/[^\s]+/,
-          )?.[0];
+          approvalUrl = extractTailscaleApprovalUrl(stderr);
           if (approvalUrl) break;
           try {
             const response = await fetch(
@@ -1376,9 +1401,7 @@ export function createBackendServer(options: ServerOptions) {
         }
         if (!models) {
           child.kill();
-          approvalUrl ??= stderr.match(
-            /https:\/\/(?:login\.tailscale\.com|[^\s]*tailscale[^\s]*)\/[^\s]+/,
-          )?.[0];
+          approvalUrl ??= extractTailscaleApprovalUrl(stderr);
           const detail = stderr
             .split(/\r?\n/)
             .filter(
@@ -1409,6 +1432,10 @@ export function createBackendServer(options: ServerOptions) {
             error: message,
             ...(approvalUrl ? { approvalUrl } : {}),
           });
+          const blocker = approvalUrl
+            ? recordTailscaleApprovalBlocker(machine, approvalUrl)
+            : undefined;
+          if (!blocker) clearFleetBlocker(machine);
           // Expected connect outcomes are structured 200 results, not
           // HTTP errors: a 502 only adds console noise in the browser.
           return sendJson(res, 200, {
@@ -1418,15 +1445,18 @@ export function createBackendServer(options: ServerOptions) {
             state,
             models: [],
             ...(approvalUrl ? { approvalUrl } : {}),
+            ...(blocker ? { blocker } : {}),
             message,
             error: message,
           });
         }
         sshLastResult.delete(key);
+        clearFleetBlocker(machine);
         sshTunnels.set(key, { child, localPort, models, machine });
         child.on("exit", () => {
           if (sshTunnels.get(key)?.child !== child) return;
           sshTunnels.delete(key);
+          clearFleetBlocker(machine);
           try {
             purgeSshProviderModels(machine.host);
           } catch {}

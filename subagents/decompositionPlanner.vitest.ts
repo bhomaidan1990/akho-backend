@@ -2,16 +2,6 @@ import { describe, expect, it, vi } from "vitest";
 
 import { planDecomposition } from "./decompositionPlanner";
 
-const complexSignals = {
-  taskType: "complex" as const,
-  scopeFiles: 30,
-  contextTokens: 80000,
-  contextLimit: 100000,
-  independentAreas: 3,
-  acceptanceCriteria: 4,
-  risk: "normal" as const,
-};
-
 const task = (id: string, dependencies: string[] = []) => ({
   id,
   objective: `Investigate ${id}`,
@@ -33,7 +23,6 @@ describe("planDecomposition", () => {
     const planner = vi.fn(async () => validPlan);
     const result = await planDecomposition({
       enabled: false,
-      signals: complexSignals,
       planner,
     });
     expect(result.mode).toBe("single-agent");
@@ -41,29 +30,45 @@ describe("planDecomposition", () => {
     expect(result.workersStarted).toBe(0);
   });
 
-  it("simple task bypasses without calling the planner", async () => {
-    const planner = vi.fn(async () => validPlan);
-    const result = await planDecomposition({
-      enabled: true,
-      signals: {
-        taskType: "simple",
-        scopeFiles: 100,
-        independentAreas: 1,
-        acceptanceCriteria: 1,
-        risk: "low",
-      },
-      planner,
-    });
+  it("selected model single decision starts zero workers", async () => {
+    const planner = vi.fn(async () => ({
+      mode: "single",
+      reason: "one coherent task",
+    }));
+    const result = await planDecomposition({ enabled: true, planner });
     expect(result.mode).toBe("single-agent");
-    expect(planner).not.toHaveBeenCalled();
-    expect(result.notice).toContain("single-agent");
+    expect(result.decision).toBe("single");
+    expect(planner).toHaveBeenCalledTimes(1);
+    expect(result.workersStarted).toBe(0);
+    expect(result.notice).toContain("one coherent task");
   });
 
-  it("valid plan decomposes in sequential order, zero workers started", async () => {
+  it("rejects a single decision carrying subtasks or extra fields", async () => {
+    const planner = vi.fn(async () => ({
+      mode: "single",
+      reason: "x",
+      subtasks: validPlan.subtasks,
+    }));
+    const result = await planDecomposition({ enabled: true, planner });
+    expect(result.mode).toBe("single-agent");
+    expect(result.decision).toBe("fallback");
+    expect(planner).toHaveBeenCalledTimes(2);
+  });
+
+  it("accepts an explicit decomposed decision and strips the mode", async () => {
+    const result = await planDecomposition({
+      enabled: true,
+      planner: async () => ({ mode: "decomposed", ...validPlan }),
+    });
+    expect(result.mode).toBe("decomposed");
+    expect(result.decision).toBe("decomposed");
+    expect(result.plan).not.toHaveProperty("mode");
+  });
+
+  it("valid plan decomposes in dependency order, zero workers started", async () => {
     const notices: string[] = [];
     const result = await planDecomposition({
       enabled: true,
-      signals: complexSignals,
       planner: async () => JSON.stringify(validPlan),
       onNotice: (notice) => notices.push(notice),
     });
@@ -80,7 +85,6 @@ describe("planDecomposition", () => {
       .mockResolvedValueOnce(validPlan);
     const result = await planDecomposition({
       enabled: true,
-      signals: complexSignals,
       planner,
     });
     expect(result.mode).toBe("decomposed");
@@ -98,7 +102,6 @@ describe("planDecomposition", () => {
     }));
     const result = await planDecomposition({
       enabled: true,
-      signals: complexSignals,
       planner,
       onNotice: (notice) => notices.push(notice),
     });
@@ -113,7 +116,6 @@ describe("planDecomposition", () => {
   it("planner failure and unavailability fall back, never throw", async () => {
     const throwing = await planDecomposition({
       enabled: true,
-      signals: complexSignals,
       planner: async () => {
         throw new Error("model down");
       },
@@ -123,7 +125,6 @@ describe("planDecomposition", () => {
 
     const empty = await planDecomposition({
       enabled: true,
-      signals: complexSignals,
       planner: async () => null,
     });
     expect(empty.mode).toBe("single-agent");
@@ -140,7 +141,6 @@ describe("planDecomposition", () => {
     };
     const result = await planDecomposition({
       enabled: true,
-      signals: complexSignals,
       planner: async () => escalated,
     });
     expect(result.mode).toBe("single-agent");

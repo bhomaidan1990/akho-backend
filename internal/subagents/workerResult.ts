@@ -616,6 +616,145 @@ export interface WorkerRoutingTrace {
   }>;
 }
 
+
+export interface WorkerFleetProvenance {
+  agentId: string;
+  machine: string;
+  origin: "local" | "ssh" | "remote" | "cloud" | "unknown";
+  endpointId?: string;
+  deviceId?: string;
+  instanceId?: string;
+  modelId: string;
+  modelTitle: string;
+  task: string;
+  status: WorkerStatus;
+  resultSummary?: string;
+  blocker?: string;
+}
+
+
+export function workerFleetProvenance(args: {
+  agentId: string;
+  task: string;
+  status: WorkerStatus;
+  machine?: string;
+  origin: WorkerFleetProvenance["origin"];
+  endpointId?: string;
+  deviceId?: string;
+  instanceId?: string;
+  modelId?: string;
+  modelTitle?: string;
+  result?: WorkerResult;
+  waitingReason?: string;
+  error?: string;
+}): WorkerFleetProvenance | undefined {
+  const bounded = (value: string | undefined, max: number) => {
+    const text = value?.trim().slice(0, max);
+    return text ? text : undefined;
+  };
+  const agentId = bounded(args.agentId, 128);
+  const task = bounded(args.task, 600);
+  const modelId = bounded(args.modelId, 300);
+  const modelTitle = bounded(args.modelTitle, 300) ?? modelId;
+  const machine = bounded(args.machine, 128) ?? args.origin;
+  if (!agentId || !task || !modelId || !modelTitle) return undefined;
+  const blocker = bounded(
+    args.result?.blockers[0] ?? args.waitingReason ?? args.error,
+    1024,
+  );
+  return {
+    agentId,
+    machine,
+    origin: args.origin,
+    ...(bounded(args.endpointId, 512)
+      ? { endpointId: bounded(args.endpointId, 512) }
+      : {}),
+    ...(bounded(args.deviceId, 200)
+      ? { deviceId: bounded(args.deviceId, 200) }
+      : {}),
+    ...(bounded(args.instanceId, 200)
+      ? { instanceId: bounded(args.instanceId, 200) }
+      : {}),
+    modelId,
+    modelTitle,
+    task,
+    status: args.status,
+    ...(bounded(args.result?.summary, 1200)
+      ? { resultSummary: bounded(args.result?.summary, 1200) }
+      : {}),
+    ...(blocker ? { blocker } : {}),
+  };
+}
+
+export interface FleetBlocker {
+  kind: "tailscale-approval";
+  machine: string;
+  user?: string;
+  sshPort: number;
+  remotePort: number;
+  approvalUrl: string;
+  recordedAt: number;
+  expiresAt: number;
+}
+
+export function validateTailscaleApprovalUrl(value: unknown): string | undefined {
+  if (typeof value !== "string" || value.length > 512) return undefined;
+  let url: URL;
+  try {
+    url = new URL(value.trim());
+  } catch {
+    return undefined;
+  }
+  if (
+    url.protocol !== "https:" ||
+    url.hostname !== "login.tailscale.com" ||
+    url.port !== "" ||
+    url.username !== "" ||
+    url.password !== "" ||
+    url.search !== "" ||
+    url.hash !== "" ||
+    !/^\/a\/[A-Za-z0-9_-]{1,256}$/.test(url.pathname)
+  ) {
+    return undefined;
+  }
+  return url.toString();
+}
+
+export function normalizeFleetBlocker(value: unknown): FleetBlocker | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const record = value as Record<string, unknown>;
+  const approvalUrl = validateTailscaleApprovalUrl(record.approvalUrl);
+  const machine = typeof record.machine === "string" ? record.machine.trim() : "";
+  const user = typeof record.user === "string" && record.user.trim() ? record.user.trim() : undefined;
+  const sshPort = record.sshPort;
+  const remotePort = record.remotePort;
+  const recordedAt = record.recordedAt;
+  const expiresAt = record.expiresAt;
+  if (
+    record.kind !== "tailscale-approval" ||
+    !approvalUrl ||
+    !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(machine) ||
+    machine.includes("..") ||
+    (user !== undefined && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(user)) ||
+    !Number.isInteger(sshPort) || (sshPort as number) < 1 || (sshPort as number) > 65535 ||
+    !Number.isInteger(remotePort) || (remotePort as number) < 1 || (remotePort as number) > 65535 ||
+    typeof recordedAt !== "number" || !Number.isFinite(recordedAt) || recordedAt <= 0 ||
+    typeof expiresAt !== "number" || !Number.isFinite(expiresAt) || expiresAt <= recordedAt
+  ) {
+    return undefined;
+  }
+  return {
+    kind: "tailscale-approval",
+    machine,
+    ...(user ? { user } : {}),
+    sshPort: sshPort as number,
+    remotePort: remotePort as number,
+    approvalUrl,
+    recordedAt,
+    expiresAt,
+  };
+}
+
 export interface WorkerSnapshot {
   workerId: string;
   /** Execution attempt, 1-based. Retry creates a new attempt (442). */
@@ -628,6 +767,7 @@ export interface WorkerSnapshot {
   waitingReason?: string;
   scheduling?: WorkerSchedulingState;
   routing?: WorkerRoutingTrace;
+  fleet?: WorkerFleetProvenance;
   repairAttempts?: number;
   decisionReason?: string;
   title: string;
@@ -679,6 +819,7 @@ export interface WorkerRunSnapshot {
   repairReplan?: RepairReplanState;
   /** Bounded capacity snapshot behind scheduling, issue #21. */
   capacity?: CapacitySnapshot;
+  blockers?: FleetBlocker[];
 }
 
 export const workerSnapshotSchema = z.object({
@@ -722,6 +863,23 @@ export const workerSnapshotSchema = z.object({
         )
         .max(2),
     })
+    .optional(),
+  fleet: z
+    .object({
+      agentId: z.string().min(1).max(128),
+      machine: z.string().min(1).max(128),
+      origin: z.enum(["local", "ssh", "remote", "cloud", "unknown"]),
+      endpointId: z.string().min(1).max(512).optional(),
+      deviceId: z.string().min(1).max(200).optional(),
+      instanceId: z.string().min(1).max(200).optional(),
+      modelId: z.string().min(1).max(300),
+      modelTitle: z.string().min(1).max(300),
+      task: z.string().min(1).max(600),
+      status: workerStatusSchema,
+      resultSummary: z.string().max(1200).optional(),
+      blocker: z.string().max(1024).optional(),
+    })
+    .strict()
     .optional(),
   repairAttempts: z.number().int().min(0).max(32).optional(),
   decisionReason: z.string().max(512).optional(),
@@ -795,6 +953,7 @@ export const workerRunSnapshotSchema = z.object({
     .optional(),
   repairReplan: z.record(z.string(), z.unknown()).optional(),
   capacity: z.record(z.string(), z.unknown()).optional(),
+  blockers: z.array(z.record(z.string(), z.unknown())).max(32).optional(),
 });
 
 /** Parse a run snapshot from tool output text, for the chat UI. */
@@ -823,6 +982,9 @@ export function parseWorkerRunSnapshot(
     capacity: parsed.data.capacity
       ? parseCapacitySnapshot(parsed.data.capacity)
       : undefined,
+    blockers: parsed.data.blockers
+      ?.map((blocker) => normalizeFleetBlocker(blocker))
+      .filter((blocker): blocker is FleetBlocker => blocker !== undefined),
   };
 }
 

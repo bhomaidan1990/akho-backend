@@ -204,7 +204,7 @@ describe("local delegation plan runner", () => {
   it("model supplied provenance is stripped by result parsing", () => {
     const parsed = parseWorkerResult({
       summary: "done",
-      findings: [],
+      findings: [{ claim: "done", evidence: [] }],
       filesRead: [],
       blockers: [],
       provenance: { source: "local-swarm-mcp", externalTaskId: "forged", kind: "summarization" },

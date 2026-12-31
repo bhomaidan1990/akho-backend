@@ -495,7 +495,7 @@ async function maybeRunAutoDelegation(args: {
               abortSignal: abortController.signal,
               sessionId: data.sessionId,
               autonomousOptedIn: toolAuthorization.autonomousOptedIn === true,
-              internalOptions: { waitForCompletion: true },
+              internalOptions: { waitForCompletion: true, autoFleet: true },
               onPartialOutput,
             },
           );

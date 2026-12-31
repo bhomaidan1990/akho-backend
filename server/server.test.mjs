@@ -116,6 +116,7 @@ test("backend server health, auth, workspace files, websocket streamChat", async
       "#!/bin/sh",
       'case "$*" in',
       '  *approval-box*) echo "Tailscale check: https://login.tailscale.com/a/test-approval" >&2 ;;',
+      '  *evil-box*) echo "Tailscale check: https://login.tailscale.com.evil.example/a/test-approval" >&2 ;;',
       '  *) echo "ssh: connect to host gpu-box port 2222: Connection timed out" >&2 ;;',
       "esac",
       "exit 255",
@@ -428,6 +429,35 @@ test("backend server health, auth, workspace files, websocket streamChat", async
       "https://login.tailscale.com/a/test-approval",
     );
     assert.ok(approvalBody.error.includes(approvalBody.approvalUrl));
+    assert.equal(approvalBody.blocker.kind, "tailscale-approval");
+    assert.equal(approvalBody.blocker.machine, "approval-box");
+    assert.equal(approvalBody.blocker.approvalUrl, approvalBody.approvalUrl);
+    const sshAfterApproval = await (
+      await fetch(`${base}/api/ssh/status`, { headers: auth })
+    ).json();
+    assert.equal(sshAfterApproval.blockers.length, 1);
+    assert.equal(sshAfterApproval.blockers[0].machine, "approval-box");
+    assert.ok(
+      sshAfterApproval.hosts.some(
+        (entry) =>
+          entry.host === "approval-box" &&
+          entry.blocker?.approvalUrl === approvalBody.approvalUrl,
+      ),
+    );
+    const evil = await fetch(`${base}/api/ssh/connect`, {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({ host: "evil-box", save: true }),
+    });
+    const evilBody = await evil.json();
+    assert.notEqual(evilBody.state, "approval-needed");
+    assert.equal(evilBody.approvalUrl, undefined);
+    assert.equal(evilBody.blocker, undefined);
+    const sshAfterEvil = await (
+      await fetch(`${base}/api/ssh/status`, { headers: auth })
+    ).json();
+    assert.equal(sshAfterEvil.blockers.length, 1);
+    assert.equal(sshAfterEvil.blockers[0].machine, "approval-box");
     const missingFolder = await fetch(
       `${base}/api/folders?path=${encodeURIComponent(join(root, "no-such-folder"))}`,
       { headers: auth },

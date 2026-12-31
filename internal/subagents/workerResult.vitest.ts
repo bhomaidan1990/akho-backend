@@ -289,3 +289,83 @@ describe("normalizeProseWorkerResult salvage", () => {
     expect(normalizeProseWorkerResult("Still prose.")).toBeUndefined();
   });
 });
+
+describe("fleet provenance and tailscale blockers in snapshots", () => {
+  const worker = {
+    workerId: "a",
+    title: "Trace a",
+    status: "blocked",
+    modelTitle: "model-a",
+    modelLocation: "SSH",
+    elapsedMs: 1,
+    tokensUsed: 0,
+    contextTokens: 0,
+    toolsAllowed: ["read_file"],
+    toolsCalled: [],
+    validationFailures: 0,
+    fleet: {
+      agentId: "a",
+      machine: "gpu-box",
+      origin: "ssh",
+      endpointId: "ssh:gpu-box:ollama:http%3A%2F%2F127.0.0.1%3A18100",
+      deviceId: "gpu0",
+      modelId: "model-a",
+      modelTitle: "model-a",
+      task: "Trace a fully",
+      status: "blocked",
+      blocker: "evidence unavailable",
+    },
+  };
+
+  it("parses fleet provenance and only validated blockers", () => {
+    const snapshot = parseWorkerRunSnapshot(
+      JSON.stringify({
+        runId: "run-1",
+        createdAt: 1,
+        workers: [worker],
+        blockers: [
+          {
+            kind: "tailscale-approval",
+            machine: "gpu-box",
+            user: "gpu-user",
+            sshPort: 22,
+            remotePort: 11434,
+            approvalUrl: "https://login.tailscale.com/a/abc_123",
+            recordedAt: 10,
+            expiresAt: 9999999999999,
+          },
+          {
+            kind: "tailscale-approval",
+            machine: "evil-box",
+            sshPort: 22,
+            remotePort: 11434,
+            approvalUrl: "https://login.tailscale.com.evil.example/a/abc",
+            recordedAt: 10,
+            expiresAt: 9999999999999,
+          },
+          {
+            kind: "tailscale-approval",
+            machine: "../escape",
+            sshPort: 22,
+            remotePort: 11434,
+            approvalUrl: "https://login.tailscale.com/a/abc",
+            recordedAt: 10,
+            expiresAt: 9999999999999,
+          },
+        ],
+      }),
+    );
+    expect(snapshot?.workers[0].fleet).toMatchObject({
+      agentId: "a",
+      machine: "gpu-box",
+      origin: "ssh",
+      deviceId: "gpu0",
+      modelId: "model-a",
+      task: "Trace a fully",
+      status: "blocked",
+      blocker: "evidence unavailable",
+    });
+    expect(snapshot?.blockers).toHaveLength(1);
+    expect(snapshot?.blockers?.[0].machine).toBe("gpu-box");
+  });
+});

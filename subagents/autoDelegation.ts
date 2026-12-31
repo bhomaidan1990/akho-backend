@@ -2,7 +2,6 @@ import type { ChatMessage } from "../internal/index";
 import {
   DECOMPOSITION_CAPS,
   DEFAULT_DECOMPOSITION_LIMITS,
-  type ComplexitySignals,
   type DecompositionBudgetLimits,
   type DecompositionPlan,
   type DecompositionSubtask,
@@ -150,81 +149,20 @@ export function decideAutoDelegationAuthorization(
 
 const MAX_CONTEXT_CHARS = 24000;
 
-export function deriveComplexitySignals(
-  requestText: string,
-  context?: { contextTokens?: number; contextLimit?: number },
-): ComplexitySignals {
-  const text = requestText.trim();
-  const paths = new Set(
-    text.match(/[\w.-]+\/[\w./-]+/g)?.map((p) => p.replace(/[.,;:)]+$/, "")) ??
-      [],
-  );
-  const dirs = new Set([...paths].map((p) => p.split("/")[0]));
-  const listItems = text
-    .split("\n")
-    .filter((line) => /^\s*(?:[-*]|\d+[.)])\s+\S/.test(line)).length;
-  const separators =
-    text.match(/\b(?:and also|additionally|separately|as well as)\b/gi)
-      ?.length ?? 0;
-  const semicolons = text.split(";").length - 1;
-  const independentAreas = Math.min(
-    4,
-    Math.max(
-      dirs.size,
-      listItems,
-      separators > 0 ? separators + 1 : 0,
-      semicolons >= 2 ? semicolons + 1 : 0,
-      paths.size >= 3 ? 2 : 0,
-      1,
-    ),
-  );
-  const sentences = text.split(/[.!?\n]+/).filter((s) => s.trim().length > 0);
-  const acceptanceCriteria = Math.min(
-    6,
-    sentences.filter((s) =>
-      /\b(must|should|ensure|verify|preserve|never|always|without|pass|support|handle|confirm|correct)\b/i.test(
-        s,
-      ),
-    ).length,
-  );
-  const taskType =
-    text.length >= 800 ||
-    independentAreas >= 3 ||
-    (independentAreas >= 2 && acceptanceCriteria >= 2 && text.length >= 300)
-      ? "complex"
-      : text.length >= 300 || independentAreas >= 2
-        ? "standard"
-        : "simple";
-  const risk =
-    /\b(delete|migration|security|payment|production|credential)\b/i.test(text)
-      ? "high"
-      : taskType === "simple"
-        ? "low"
-        : "normal";
-  return {
-    taskType,
-    scopeFiles: paths.size,
-    contextTokens: context?.contextTokens,
-    contextLimit: context?.contextLimit,
-    independentAreas,
-    acceptanceCriteria,
-    risk,
-  };
-}
-
 export function buildPlannerPrompt(
   requestText: string,
   repair?: { errors: string[]; previousOutput: string },
 ): string {
   const lines = [
-    "Decompose the user request below into 2 to 4 independent read-only research subtasks that can be investigated separately before the main agent acts.",
-    "Reply with only a JSON object, no prose, matching exactly:",
-    '{"schemaVersion":1,"objective":"<max 600 chars>","subtasks":[{"id":"<slug>","objective":"<max 600 chars>","acceptanceCriteria":["<evidence expected>"],"dependencies":[],"requiredReadCapabilities":["read_file","grep_search"],"risk":"low","budget":{"contextTokens":16000,"toolCalls":12,"timeSeconds":300}}]}',
-    "Rules: read-only investigation only, no write subtasks, no dependencies unless truly required, each subtask names the files or area to inspect and the evidence to return. Split any subtask naming more than 4 files or more than 4 acceptance criteria into separate subtasks. The example budget fits one small file and one criterion only: scale budget up with files, criteria, and objective scope, never copy the example budget for a larger subtask.",
+    "Decide how the user request below should be handled. Reply with only one JSON object, no prose.",
+    "Choose single when one agent can handle the request directly as one coherent task, when the parts depend on each other, or when splitting would not help. Reply exactly: {\"mode\":\"single\",\"reason\":\"<short reason>\"}",
+    "Choose decomposed only when the request contains independent parts that separate read-only research workers can investigate in parallel before the main agent acts. Reply exactly:",
+    '{"mode":"decomposed","schemaVersion":1,"objective":"<max 600 chars>","subtasks":[{"id":"<slug>","objective":"<max 600 chars>","acceptanceCriteria":["<evidence expected>"],"dependencies":[],"requiredReadCapabilities":["read_file","grep_search"],"risk":"low","budget":{"contextTokens":16000,"toolCalls":12,"timeSeconds":300}}]}',
+    "Decomposed rules: 2 to 4 subtasks, read-only investigation only, no write subtasks, no dependencies unless truly required, each subtask names the files or area to inspect and the evidence to return. Split any subtask naming more than 4 files or more than 4 acceptance criteria into separate subtasks. The example budget fits one small file and one criterion only: scale budget up with files, criteria, and objective scope, never copy the example budget for a larger subtask.",
   ];
   if (repair) {
     lines.push(
-      `Your previous plan was invalid: ${repair.errors.join("; ")}. Return a corrected JSON object only.`,
+      `Your previous decision was invalid: ${repair.errors.join("; ")}. Return a corrected JSON object only, either the single form or the decomposed form.`,
     );
   }
   lines.push(`User request:\n${requestText.slice(0, 6000)}`);
@@ -698,13 +636,8 @@ export async function maybeAutoDelegate(args: {
       failures: [],
     };
   }
-  const signals = deriveComplexitySignals(args.requestText, {
-    contextTokens: args.contextTokens,
-    contextLimit: args.contextLimit,
-  });
   const decision = await planDecomposition({
     enabled: true,
-    signals,
     limits: args.limits,
     planner: async (repair) => {
       throwIfAborted(args.signal);
@@ -718,17 +651,23 @@ export async function maybeAutoDelegate(args: {
   });
   throwIfAborted(args.signal);
   if (decision.mode !== "decomposed" || !decision.plan) {
-    const complex = decision.assessment.decompose;
-    if (complex) args.onNotice?.(decision.notice);
+    if (decision.decision === "single") {
+      return {
+        mode: "single-agent",
+        outcome: "not-started",
+        notice: decision.notice,
+        workersStarted: 0,
+        failures: [],
+      };
+    }
+    args.onNotice?.(decision.notice);
     return {
       mode: "single-agent",
       outcome: "not-started",
       notice: decision.notice,
       workersStarted: 0,
       failures: [],
-      contextText: complex
-        ? `Automatic delegation outcome: not-started. Automatic delegation was attempted but did not start workers: ${decision.notice} Continue as a single agent and tell the user delegation did not run.`
-        : undefined,
+      contextText: `Automatic delegation outcome: not-started. Automatic delegation was attempted but did not start workers: ${decision.notice} Continue as a single agent and tell the user delegation did not run.`,
     };
   }
   const plan = allocateWorkerBudgets(decision.plan, {

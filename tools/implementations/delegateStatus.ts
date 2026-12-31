@@ -11,6 +11,7 @@ import {
 
 import { ToolImpl } from ".";
 import { globalFleetScheduler, globalInferenceRegistry } from "../../internal/subagents/multiMachineInference";
+import { readFleetBlockers } from "../../subagents/fleetBlockers";
 
 let restoredFromJournal = false;
 let localRecoveryInflight: Promise<void> | undefined;
@@ -81,7 +82,7 @@ export const delegateStatusImpl: ToolImpl = async (args, extras) => {
   const journalHealth = new WorkerJournal().health();
   let payload: unknown;
   if (!runRef || action === "list") {
-    payload = { runs: asyncRunRegistry.list(), journalHealth, inference: globalInferenceRegistry.snapshot(), fleet: globalFleetScheduler.snapshot() };
+    payload = { runs: asyncRunRegistry.list(), journalHealth, inference: globalInferenceRegistry.snapshot(), fleet: globalFleetScheduler.snapshot(), blockers: readFleetBlockers() };
   } else if (action === "cancel") {
     payload = {
       cancelled: asyncRunRegistry.cancel(runRef, workerId),
@@ -98,7 +99,7 @@ export const delegateStatusImpl: ToolImpl = async (args, extras) => {
   } else if (action === "inspect" || action === undefined) {
     const found = asyncRunRegistry.inspect(runRef);
     payload = found
-      ? { ...found, journalHealth }
+      ? { ...found, journalHealth, blockers: readFleetBlockers() }
       : { error: `Unknown run ${runRef}.`, journalHealth };
   } else {
     payload = {
