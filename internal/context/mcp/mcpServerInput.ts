@@ -8,7 +8,7 @@
  * This module must stay free of Node/fs imports: the GUI imports it too.
  */
 
-import type { McpServerOrigin } from "../..";
+import type { McpInferenceMetadata, McpServerOrigin } from "../..";
 import {
   resolveMcpSessionRecoverySetting,
   type McpSessionRecoverySetting,
@@ -35,6 +35,7 @@ export interface McpServerInput {
   apiKey?: string;
   /** Declared session recovery metadata (issue 440). */
   sessionRecovery?: McpSessionRecoverySetting;
+  inference?: McpInferenceMetadata;
 }
 
 /**
@@ -324,6 +325,48 @@ export function dedupeMcpAuth(input: McpServerInput): McpServerInput {
   return input;
 }
 
+function normalizeInferenceSetting(
+  value: unknown,
+): McpInferenceMetadata | undefined {
+  if (value === undefined) return undefined;
+  const bad = () => new Error("Invalid inference: expected local-swarm metadata");
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw bad();
+  const record = value as Record<string, unknown>;
+  const allowed = new Set(["kind", "endpointId", "deviceId", "instanceId", "modelId", "capacity", "parallelSlots", "devices"]);
+  if (record.kind !== "local-swarm" || Object.keys(record).some((key) => !allowed.has(key))) throw bad();
+  const text = (key: string, max: number) => {
+    const item = record[key];
+    if (item === undefined) return undefined;
+    if (typeof item !== "string" || !item.trim() || item.length > max) throw bad();
+    return item.trim();
+  };
+  const count = (source: Record<string, unknown>, key: string) => {
+    const item = source[key];
+    if (item === undefined) return undefined;
+    if (!Number.isInteger(item) || (item as number) < 1 || (item as number) > 64) throw bad();
+    return item as number;
+  };
+  let devices: McpInferenceMetadata["devices"];
+  if (record.devices !== undefined) {
+    if (!Array.isArray(record.devices) || record.devices.length > 64) throw bad();
+    devices = record.devices.map((device) => {
+      if (!device || typeof device !== "object" || Array.isArray(device)) throw bad();
+      const item = device as Record<string, unknown>;
+      const deviceAllowed = new Set(["id", "name", "capacity", "parallelSlots", "vramFreeMiB", "vramTotalMiB"]);
+      if (typeof item.id !== "string" || !item.id.trim() || item.id.length > 200 || Object.keys(item).some((key) => !deviceAllowed.has(key))) throw bad();
+      if (item.name !== undefined && (typeof item.name !== "string" || item.name.length > 200)) throw bad();
+      const vram = (key: string, positive: boolean) => {
+        const amount = item[key];
+        if (amount === undefined) return undefined;
+        if (typeof amount !== "number" || !Number.isFinite(amount) || amount > 1048576 || (positive ? amount <= 0 : amount < 0)) throw bad();
+        return amount;
+      };
+      return { id: item.id.trim(), name: item.name as string | undefined, capacity: count(item, "capacity"), parallelSlots: count(item, "parallelSlots"), vramFreeMiB: vram("vramFreeMiB", false), vramTotalMiB: vram("vramTotalMiB", true) };
+    });
+  }
+  return { kind: "local-swarm", endpointId: text("endpointId", 300), deviceId: text("deviceId", 200), instanceId: text("instanceId", 200), modelId: text("modelId", 300), capacity: count(record, "capacity"), parallelSlots: count(record, "parallelSlots"), devices };
+}
+
 function normalizeSessionRecoverySetting(
   value: unknown,
 ): McpSessionRecoverySetting | undefined {
@@ -372,6 +415,9 @@ export function normalizeMcpServerInput(input: McpServerInput): McpServerInput {
         `MCP server "${name}" has both a command and a URL; keep only one`,
       );
     }
+    if (input.inference) {
+      throw new Error("Inference metadata only applies to URL MCP servers.");
+    }
     if ((input.type && input.type !== "stdio") || headers) {
       throw new Error(
         "A local command requires stdio and cannot use HTTP headers.",
@@ -411,6 +457,7 @@ export function normalizeMcpServerInput(input: McpServerInput): McpServerInput {
     url,
     headers,
     sessionRecovery: normalizeSessionRecoverySetting(input.sessionRecovery),
+    inference: normalizeInferenceSetting(input.inference),
     apiKey: input.apiKey?.trim() || undefined,
   };
 }
@@ -481,6 +528,7 @@ export function mcpServerInputToJsonConfig(
     ...(normalized.sessionRecovery !== undefined
       ? { sessionRecovery: normalized.sessionRecovery }
       : {}),
+    ...(normalized.inference ? { inference: normalized.inference } : {}),
     ...(headers ? { headers } : {}),
   };
 }
@@ -538,6 +586,7 @@ function inputFromJsonEntry(name: string, entry: unknown): McpServerInput {
     env: stringRecord(record.env, "env"),
     url: typeof record.url === "string" ? record.url : undefined,
     sessionRecovery: normalizeSessionRecoverySetting(record.sessionRecovery),
+    inference: normalizeInferenceSetting(record.inference),
     headers: stringRecord(record.headers, "headers"),
     apiKey: typeof record.apiKey === "string" ? record.apiKey : undefined,
   });

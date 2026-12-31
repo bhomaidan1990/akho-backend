@@ -1219,14 +1219,34 @@ export interface BaseCompletionOptions {
    */
   reasoningLevel?: "low" | "high";
   promptCaching?: boolean;
+  affinitySessionId?: string;
 }
 
 /** Generic routing metadata supplied in model config, never inferred from names. */
+export interface InferenceDeviceMetadata {
+  id: string;
+  name?: string;
+  capacity?: number;
+  parallelSlots?: number;
+  vramFreeMiB?: number;
+  vramTotalMiB?: number;
+}
+export interface McpInferenceMetadata {
+  kind: "local-swarm";
+  endpointId?: string;
+  deviceId?: string;
+  instanceId?: string;
+  modelId?: string;
+  capacity?: number;
+  parallelSlots?: number;
+  devices?: InferenceDeviceMetadata[];
+}
 export interface ModelRoutingMetadata {
   tier?: "fast" | "balanced" | "strong";
   parallelSlots?: number;
   instanceId?: string;
   deviceIds?: string[];
+  devices?: InferenceDeviceMetadata[];
   vramPerSlotMiB?: number;
   contextPerSlot?: number;
   pricing?: {
@@ -1456,6 +1476,7 @@ type BaseInternalMCPOptions = {
   name: string;
   /** Declared session recovery metadata or false opt-out (issue 440). */
   sessionRecovery?: McpSessionRecoverySetting;
+  inference?: McpInferenceMetadata;
   faviconUrl?: string;
   timeout?: number;
   requestOptions?: RequestOptions;
@@ -1586,6 +1607,7 @@ export interface ManagedMcpServer {
   sessionRecovery?: McpSessionRecoverySetting;
   /** Effective recovery summary including preset metadata, masked. */
   sessionRecoverySummary?: McpSessionRecoverySetting;
+  inference?: McpInferenceMetadata;
   tools: MCPTool[];
   prompts: MCPPrompt[];
   resources: MCPResource[];

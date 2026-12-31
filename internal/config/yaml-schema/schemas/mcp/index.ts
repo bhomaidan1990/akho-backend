@@ -20,7 +20,25 @@ export const mcpSessionRecoverySchema = z.union([
   mcpSessionRecoveryMetadataSchema,
 ]);
 
+export const mcpInferenceSchema = z.object({
+  kind: z.literal("local-swarm"),
+  endpointId: z.string().min(1).max(300).optional(),
+  deviceId: z.string().min(1).max(200).optional(),
+  instanceId: z.string().min(1).max(200).optional(),
+  modelId: z.string().min(1).max(300).optional(),
+  capacity: z.number().int().positive().max(64).optional(),
+  parallelSlots: z.number().int().positive().max(64).optional(),
+  devices: z.array(z.object({
+    id: z.string().min(1).max(200),
+    name: z.string().max(200).optional(),
+    capacity: z.number().int().positive().max(64).optional(),
+    parallelSlots: z.number().int().positive().max(64).optional(),
+    vramFreeMiB: z.number().nonnegative().max(1048576).optional(),
+    vramTotalMiB: z.number().positive().max(1048576).optional(),
+  }).strict()).max(64).optional(),
+}).strict();
 const baseMcpServerSchema = z.object({
+  inference: mcpInferenceSchema.optional(),
   name: z.string(),
   serverName: z.string().optional(),
   faviconUrl: z.string().optional(),

@@ -83,6 +83,7 @@ export function convertJsonMcpConfigToYamlMcpConfig(
   if ("url" in jsonConfig) {
     const sseOrHttpConfig: SseMcpServer | HttpMcpServer = {
       name,
+      inference: jsonConfig.inference,
       sessionRecovery: jsonConfig.sessionRecovery,
       url: jsonConfig.url,
     };
@@ -166,6 +167,7 @@ export function convertYamlMcpConfigToJsonMcpConfig(yamlConfig: MCPServer): {
     const httpOrSseJsonConfig: HttpMcpJsonConfig | SseMcpJsonConfig = {
       url,
       headers,
+      inference: yamlConfig.inference,
       sessionRecovery: yamlConfig.sessionRecovery,
     };
 

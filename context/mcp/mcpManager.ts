@@ -145,6 +145,7 @@ function toManaged(
     sessionRecoverySummary: maskMcpSessionRecoveryForDisplay(
       mcpSessionRecoveryForServer(options),
     ),
+    inference: options.inference,
     tools: [],
     prompts: [],
     resources: [],
@@ -548,6 +549,7 @@ function optionsFromInput(
       ? agentPluginServerDisplayName(plugin.pluginName, actualName)
       : actualName,
     sessionRecovery: input.sessionRecovery,
+    inference: input.inference,
     timeout: base.timeout,
     faviconUrl: base.faviconUrl,
     sourceFile,
@@ -692,6 +694,11 @@ export async function updateMcpServer(
     } else {
       entry.delete("sessionRecovery");
     }
+    if (withSecrets.inference !== undefined) {
+      entry.set("inference", withSecrets.inference);
+    } else {
+      entry.delete("inference");
+    }
     if (withSecrets.command) {
       entry.set("type", "stdio");
       entry.set("command", withSecrets.command);
@@ -816,6 +823,7 @@ export async function updateMcpServer(
       };
       if (withSecrets.sessionRecovery === undefined)
         delete nextEntry.sessionRecovery;
+      if (withSecrets.inference === undefined) delete nextEntry.inference;
       if (withSecrets.command) {
         delete nextEntry.url;
         delete nextEntry.headers;

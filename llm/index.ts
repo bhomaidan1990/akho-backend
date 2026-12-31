@@ -77,7 +77,7 @@ import {
 } from "./openaiTypeConverters.js";
 import { applyToolOverrides } from "../internal/tools/applyToolOverrides";
 import { localInferenceScheduler } from "../internal/subagents/localDelegation";
-import { globalInferenceRegistry, providerEndpointId, routePools } from "../internal/subagents/multiMachineInference";
+import { globalFleetScheduler, globalInferenceRegistry, providerEndpointId, routePools } from "../internal/subagents/multiMachineInference";
 import { modelSelectionKey } from "../internal/llm/modelSelection";
 
 export class LLMError extends Error {
@@ -701,26 +701,42 @@ export abstract class BaseLLM implements ILLM {
 
   private async acquireLocalInference(
     signal?: AbortSignal,
+    affinitySessionId?: string,
   ): Promise<(() => boolean) | undefined> {
     const endpointId = providerEndpointId(this as never);
-    const route = globalInferenceRegistry.route({
-      priority: "interactive", idempotent: true,
-      selectionId: modelSelectionKey(this),
-    });
-    const pools = route && route.endpoint.id === endpointId ? routePools(route) : [];
-    const releaseScheduler = this.underlyingProviderName === "llamarack" || pools.length
-      ? await localInferenceScheduler.acquire("interactive", signal, pools, modelSelectionKey(this))
-      : undefined;
-    if (!route && !releaseScheduler) return undefined;
-    const deviceId = route?.endpoint.id === endpointId ? route.device?.id : undefined;
+    if (!this.unavailable) globalInferenceRegistry.touch(endpointId);
+    const registered = globalInferenceRegistry.list().some((endpoint) => endpoint.id === endpointId);
+    if (registered) {
+      const touch = this.unavailable ? undefined : setInterval(() => globalInferenceRegistry.touch(endpointId), 20_000);
+      touch?.unref?.();
+      const fleet = await globalFleetScheduler.acquire({
+        priority: "interactive", idempotent: true, endpointId,
+        selectionId: modelSelectionKey(this), sessionId: affinitySessionId,
+        fairnessKey: modelSelectionKey(this), wait: true,
+      }, `interactive:${modelSelectionKey(this)}`, signal).finally(() => {
+        if (touch) clearInterval(touch);
+      });
+      let released = false;
+      return () => {
+        if (released) return false;
+        released = true;
+        return this.unavailable
+          ? fleet.fail(new Error("Inference endpoint unavailable."), false, false)
+          : fleet.release();
+      };
+    }
+    if (this.underlyingProviderName !== "llamarack") return undefined;
+    const releaseScheduler = await localInferenceScheduler.acquire(
+      "interactive", signal, [], modelSelectionKey(this),
+    );
     const started = Date.now();
-    globalInferenceRegistry.recordStart(endpointId, deviceId, this.model);
+    globalInferenceRegistry.recordStart(endpointId, undefined, this.model);
     let released = false;
     return () => {
       if (released) return false;
       released = true;
-      globalInferenceRegistry.recordEnd(endpointId, Date.now() - started, !this.unavailable, deviceId, this.model);
-      return releaseScheduler?.() ?? true;
+      globalInferenceRegistry.recordEnd(endpointId, Date.now() - started, !this.unavailable, undefined, this.model);
+      return releaseScheduler();
     };
   }
 
@@ -755,7 +771,7 @@ export abstract class BaseLLM implements ILLM {
     let completion = "";
     let releaseLocalInference: (() => boolean) | undefined;
     try {
-      releaseLocalInference = await this.acquireLocalInference(signal);
+      releaseLocalInference = await this.acquireLocalInference(signal, completionOptions.affinitySessionId);
       if (this.shouldUseOpenAIAdapter("streamFim") && this.openaiAdapter) {
         const stream = this.openaiAdapter.fimStream(
           toFimBody(prefix, suffix, completionOptions),
@@ -903,7 +919,7 @@ export abstract class BaseLLM implements ILLM {
     let completion = "";
     let releaseLocalInference: (() => boolean) | undefined;
     try {
-      releaseLocalInference = await this.acquireLocalInference(signal);
+      releaseLocalInference = await this.acquireLocalInference(signal, completionOptions.affinitySessionId);
       if (this.shouldUseOpenAIAdapter("streamComplete") && this.openaiAdapter) {
         if (completionOptions.stream === false) {
           // Stream false
@@ -1063,7 +1079,7 @@ export abstract class BaseLLM implements ILLM {
     let releaseLocalInference: (() => boolean) | undefined;
 
     try {
-      releaseLocalInference = await this.acquireLocalInference(signal);
+      releaseLocalInference = await this.acquireLocalInference(signal, completionOptions.affinitySessionId);
       if (this.shouldUseOpenAIAdapter("complete") && this.openaiAdapter) {
         const result = await this.openaiAdapter.completionNonStream(
           {
@@ -1431,7 +1447,7 @@ export abstract class BaseLLM implements ILLM {
     let releaseLocalInference: (() => boolean) | undefined;
 
     try {
-      releaseLocalInference = await this.acquireLocalInference(signal);
+      releaseLocalInference = await this.acquireLocalInference(signal, completionOptions.affinitySessionId);
       if (this.templateMessages) {
         for await (const chunk of this._streamComplete(
           prompt,

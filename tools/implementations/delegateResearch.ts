@@ -732,6 +732,7 @@ async function delegatePlanImpl(
     resolveEndpoint: (kind, endpointId) => findLocalSwarmEndpoint(localWorkspaceDirs, kind, endpointId),
     journal,
     runId,
+    sessionId: extras.sessionId,
   });
   const result = await executeSequentialPlan({
     enabled: true,

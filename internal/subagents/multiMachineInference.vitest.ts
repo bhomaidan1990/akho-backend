@@ -167,4 +167,59 @@ describe("MultiMachineInferenceRegistry", () => {
     expect(out.attempts).toEqual(["multi/gpu0/inst/m", "multi/gpu1/inst/m"]);
     await expect(scheduler.schedule({ priority: "background", idempotent: true, submitted: true }, "h2", async () => "x")).rejects.toThrow(/Failover refused/);
   });
+
+  it("acquire holds shared device capacity, interactive jumps queued background, affinity failover expires pin", async () => {
+    const r = new MultiMachineInferenceRegistry();
+    const endpoint = (id: string, kind: "local-swarm" | "llamarack", latencyMs: number) => ({
+      id, kind, connected: true, healthy: true, capacity: 4, active: 0, latencyMs, observedAt: Date.now(),
+      devices: [{ id: "machine-a:gpu0", capacity: 1, parallelSlots: 1, active: 0, vramFreeMiB: 8000 }],
+      models: [{ id: "shared", instanceId: "inst-shared", contextTokens: 8192, capabilities: ["summarization"], deviceIds: ["machine-a:gpu0"], parallelSlots: 4 }],
+    });
+    r.upsert(endpoint("swarm-a", "local-swarm", 1));
+    r.upsert(endpoint("direct-a", "llamarack", 2));
+    const affinity = new ConversationAffinityStore(1000);
+    const scheduler = new FleetScheduler(r, new ReservationManager(), affinity);
+    const first = await scheduler.acquire({ priority: "background", idempotent: true, kind: "local-swarm", capability: "summarization", sessionId: "s-acquire" }, "first");
+    expect(first.route.provenance).toMatchObject({ endpointId: "swarm-a", deviceId: "machine-a:gpu0", instanceId: "inst-shared", modelId: "shared" });
+    const order: string[] = [];
+    const bgPromise = scheduler.acquire({ priority: "background", idempotent: true, kind: "local-swarm", capability: "summarization" }, "bg")
+      .then((grant) => { order.push("bg"); return grant; });
+    const uiPromise = scheduler.acquire({ priority: "interactive", idempotent: true, kind: "llamarack", modelId: "shared" }, "ui")
+      .then((grant) => { order.push("ui"); return grant; });
+    await vi.waitFor(() => expect(scheduler.snapshot().queued.map((q) => q.holderId).sort()).toEqual(["bg", "ui"]));
+    first.release();
+    const ui = await uiPromise;
+    expect(order).toEqual(["ui"]);
+    ui.release();
+    const bg = await bgPromise;
+    expect(order).toEqual(["ui", "bg"]);
+    bg.release();
+    const pinned = await scheduler.acquire({ priority: "background", idempotent: true, kind: "local-swarm", capability: "summarization", sessionId: "s-acquire" }, "pinned");
+    expect(pinned.route.endpoint.id).toBe("swarm-a");
+    pinned.fail(new Error("disconnected before submission"), true, false);
+    await vi.waitFor(() => expect(affinity.get("s-acquire")?.state).toBe("disconnected"));
+    r.upsert(endpoint("swarm-b", "local-swarm", 3));
+    const moved = await scheduler.acquire({ priority: "background", idempotent: true, kind: "local-swarm", capability: "summarization", sessionId: "s-acquire", excludeRoutes: ["swarm-a/machine-a:gpu0/inst-shared/shared"] }, "moved");
+    expect(moved.route.endpoint.id).toBe("swarm-b");
+    moved.release();
+    await vi.waitFor(() => expect(affinity.get("s-acquire")?.activeRequests).toBe(0));
+    r.disconnect("swarm-b");
+    expect(affinity.get("s-acquire")?.state).toBe("disconnected");
+    expect(r.models().some((entry) => entry.endpointId === "swarm-b")).toBe(false);
+  });
+  it("routing devices snapshot and rediscovery preserves active counts", () => {
+    const r = new MultiMachineInferenceRegistry();
+    snapshotProviderModels([
+      { model: "m", title: "M", providerName: "ollama", apiBase: "http://machine-b:11434", knownContextLength: 8192, routing: { parallelSlots: 2, instanceId: "inst-b", devices: [{ id: "machine-b:gpu0", capacity: 2, parallelSlots: 2, vramFreeMiB: 12000, vramTotalMiB: 20000 }] } },
+    ], r, now, (m) => m.title ?? m.model);
+    const route = r.route({ priority: "interactive", idempotent: true, selectionId: "M" }, now)!;
+    expect(route.provenance).toMatchObject({ deviceId: "machine-b:gpu0", instanceId: "inst-b", modelId: "m" });
+    r.recordStart(route.endpoint.id, route.device?.id, route.model.id, now);
+    snapshotProviderModels([
+      { model: "m", title: "M", providerName: "ollama", apiBase: "http://machine-b:11434", knownContextLength: 8192, routing: { parallelSlots: 2, instanceId: "inst-b", devices: [{ id: "machine-b:gpu0", capacity: 2, parallelSlots: 2, vramFreeMiB: 12000, vramTotalMiB: 20000 }] } },
+    ], r, now, (m) => m.title ?? m.model);
+    expect(r.snapshot(now).endpoints[0]).toMatchObject({ active: 1, capacity: 2 });
+    expect(r.snapshot(now).endpoints[0].devices[0].active).toBe(1);
+    expect(r.snapshot(now).endpoints[0].models[0].active).toBe(1);
+  });
 });

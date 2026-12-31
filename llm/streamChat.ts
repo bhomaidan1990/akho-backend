@@ -289,7 +289,8 @@ export async function* llmStreamChat(
     void TTS.kill();
   }
 
-  const { completionOptions, messageOptions } = msg.data;
+  const { messageOptions } = msg.data;
+  const completionOptions = { ...msg.data.completionOptions, affinitySessionId: msg.data.sessionId };
   if (msg.data.toolAuthorization) {
     bindSessionToolAuthorization(msg.data.sessionId, {
       sessionMode: msg.data.mode,

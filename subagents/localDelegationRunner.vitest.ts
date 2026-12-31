@@ -8,6 +8,8 @@ import {
   createLocalDelegationSubtaskRunner,
   recoverLocalDelegations,
 } from "./localDelegationRunner";
+import { ConversationAffinityStore, FleetScheduler, MultiMachineInferenceRegistry } from "../internal/subagents/multiMachineInference";
+import { ReservationManager } from "../internal/subagents/admission";
 
 function subtask(
   overrides: Partial<DecompositionSubtask> = {},
@@ -327,5 +329,46 @@ describe("local delegation journal recovery", () => {
     const outcome = await runner({ subtask: subtask(), prompt: "prompt", attempt: 1, signal: new AbortController().signal });
     expect(outcome.result.provenance).toMatchObject({ endpointId: "mcp:swarm-a", deviceId: "gpu1", externalTaskId: "ext-fleet" });
     expect(events.every((e) => e.payload.endpointId === "mcp:swarm-a" && e.payload.deviceId === "gpu1")).toBe(true);
+  });
+
+  it("fleet failover only after proven unsubmitted disconnect, journal provenance follows route", async () => {
+    const registry = new MultiMachineInferenceRegistry();
+    const endpoint = (id: string, deviceId: string, instanceId: string, modelId: string, latencyMs: number) => ({
+      id, kind: "local-swarm" as const, connected: true, healthy: true, capacity: 2, active: 0,
+      latencyMs, observedAt: Date.now(),
+      devices: [{ id: deviceId, capacity: 2, parallelSlots: 2, active: 0 }],
+      models: [{ id: modelId, instanceId, capabilities: ["summarization"], deviceIds: [deviceId], parallelSlots: 2 }],
+    });
+    registry.upsert(endpoint("machine-a:swarm", "machine-a:gpu0", "inst-a", "model-a", 1));
+    registry.upsert(endpoint("machine-b:swarm", "machine-b:gpu0", "inst-b", "model-b", 2));
+    const affinity = new ConversationAffinityStore();
+    const fleetScheduler = new FleetScheduler(registry, new ReservationManager(), affinity);
+    const events: any[] = [];
+    const endpoints: Record<string, any> = {
+      "machine-a:swarm": {
+        endpointId: "machine-a:swarm", deviceId: "machine-a:gpu0", instanceId: "inst-a", modelId: "model-a",
+        callTool: async () => { throw new Error("Local delegation MCP server is no longer trusted, enabled and connected with the required allowlisted tools."); },
+      },
+      "machine-b:swarm": {
+        endpointId: "machine-b:swarm", deviceId: "machine-b:gpu0", instanceId: "inst-b", modelId: "model-b",
+        callTool: async (tool: string) => tool === "spawn_task" ? { task_id: "ext-b" } : { state: "completed", result: "Summary from B" },
+      },
+    };
+    const runner = createLocalDelegationSubtaskRunner({
+      nativeRunner: vi.fn(async () => { throw new Error("native should not run"); }),
+      resolveEndpoint: (_kind, endpointId) => endpoints[endpointId ?? "machine-a:swarm"],
+      journal: { append: (event: any) => { events.push({ ...event, seq: events.length + 1 }); return events[events.length - 1]; }, readAll: () => events } as any,
+      runId: "run-failover",
+      sessionId: "session-failover",
+      fleetScheduler,
+    });
+    const outcome = await runner({ subtask: subtask(), prompt: "prompt", attempt: 1, signal: new AbortController().signal });
+    expect(outcome.result).toMatchObject({
+      status: "completed", summary: "Summary from B",
+      provenance: { endpointId: "machine-b:swarm", deviceId: "machine-b:gpu0", instanceId: "inst-b", modelId: "model-b", externalTaskId: "ext-b" },
+    });
+    expect(events.some((event) => event.payload.unsubmitted && event.payload.endpointId === "machine-a:swarm")).toBe(true);
+    expect([...new Set(events.map((event) => event.payload.externalTaskId).filter(Boolean))]).toEqual(["ext-b"]);
+    expect(affinity.get("session-failover")).toMatchObject({ endpointId: "machine-b:swarm", deviceId: "machine-b:gpu0", instanceId: "inst-b", modelId: "model-b", state: "pinned" });
   });
 });

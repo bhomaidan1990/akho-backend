@@ -9,7 +9,7 @@ import {
 } from "../../subagents/localDelegationRunner";
 
 import { ToolImpl } from ".";
-import { globalInferenceRegistry } from "../../internal/subagents/multiMachineInference";
+import { globalFleetScheduler, globalInferenceRegistry } from "../../internal/subagents/multiMachineInference";
 
 let restoredFromJournal = false;
 let localRecoveryInflight: Promise<void> | undefined;
@@ -79,7 +79,7 @@ export const delegateStatusImpl: ToolImpl = async (args, extras) => {
   const journalHealth = new WorkerJournal().health();
   let payload: unknown;
   if (!runRef || action === "list") {
-    payload = { runs: asyncRunRegistry.list(), journalHealth, inference: globalInferenceRegistry.snapshot() };
+    payload = { runs: asyncRunRegistry.list(), journalHealth, inference: globalInferenceRegistry.snapshot(), fleet: globalFleetScheduler.snapshot() };
   } else if (action === "cancel") {
     payload = {
       cancelled: asyncRunRegistry.cancel(runRef, workerId),
