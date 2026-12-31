@@ -107,6 +107,8 @@ export const submitResultTool: Tool = {
 export interface WorkerTask {
   title: string;
   prompt: string;
+  llm?: ILLM;
+  capacitySnapshot?: CapacitySnapshot;
   /** Stable worker identity; retry attempts preserve original ids. */
   workerId?: string;
   /** Exclusive claimed paths for a fleet write worker. */
@@ -169,6 +171,8 @@ export interface OrchestratorDeps {
 interface WorkerState {
   snapshot: WorkerSnapshot;
   task: WorkerTask;
+  llm: ILLM;
+  capacitySnapshot?: CapacitySnapshot;
   controller: AbortController;
   cancelRequested: boolean;
   timedOut: boolean;
@@ -808,44 +812,67 @@ export class SubagentOrchestrator {
       sessionId: context.sessionId,
       toolCallId: context.toolCallId,
       createdAt: this.now(),
-      workers: accepted.map((task, index) => ({
-        workerId: task.workerId ?? `w${index + 1}`,
-        title: task.title.slice(0, 80) || `Worker ${index + 1}`,
-        status: "queued" as WorkerStatus,
-        modelTitle: this.deps.llm.title ?? this.deps.llm.model,
-        modelLocation: modelLocation(this.deps.llm),
-        elapsedMs: 0,
-        tokensUsed: 0,
-        contextTokens: 0,
-        toolsAllowed,
-        toolsCalled: [],
-        validationFailures: 0,
-        fleet: workerFleetProvenance({
-          agentId: task.workerId ?? `w${index + 1}`,
-          task: task.title,
-          status: "queued",
-          machine:
-            resolveModelOrigin(this.deps.llm) === "ssh"
-              ? this.deps.llm.originName
-              : resolveModelOrigin(this.deps.llm),
-          origin: resolveModelOrigin(this.deps.llm),
-          endpointId: providerEndpointId(this.deps.llm as never),
-          deviceId:
-            this.deps.llm.routing?.deviceIds?.[0] ??
-            this.deps.llm.routing?.devices?.[0]?.id,
-          instanceId: this.deps.llm.routing?.instanceId,
-          modelId: this.deps.llm.model,
-          modelTitle: this.deps.llm.title ?? this.deps.llm.model,
-        }),
-        mode: this.deps.mode ?? "read",
-        ...(this.deps.mode === "write" ? { applyState: "none" as const } : {}),
-      })),
+      workers: accepted.map((task, index) => {
+        const llm = task.llm ?? this.deps.llm;
+        const capacity = task.capacitySnapshot ?? this.deps.capacitySnapshot;
+        return {
+          workerId: task.workerId ?? `w${index + 1}`,
+          title: task.title.slice(0, 80) || `Worker ${index + 1}`,
+          status: "queued" as WorkerStatus,
+          modelTitle: llm.title ?? llm.model,
+          modelLocation: modelLocation(llm),
+          elapsedMs: 0,
+          tokensUsed: 0,
+          contextTokens: 0,
+          toolsAllowed,
+          toolsCalled: [],
+          validationFailures: 0,
+          ...(capacity
+            ? {
+                scheduling: {
+                  parallelEnabled: accepted.length > 1,
+                  origin: capacity.origin,
+                  resourceLimit: providerConcurrency(
+                    llm,
+                    maxWorkers,
+                    capacity,
+                  ),
+                  poolKey: capacity.poolKey,
+                  capacityStatus: capacity.status,
+                  usage: { contextTokens: 0, toolCalls: 0, tokens: 0 },
+                },
+              }
+            : {}),
+          fleet: workerFleetProvenance({
+            agentId: task.workerId ?? `w${index + 1}`,
+            task: task.title,
+            status: "queued",
+            machine:
+              resolveModelOrigin(llm) === "ssh"
+                ? llm.originName
+                : resolveModelOrigin(llm),
+            origin: resolveModelOrigin(llm),
+            endpointId: providerEndpointId(llm as never),
+            deviceId:
+              llm.routing?.deviceIds?.[0] ?? llm.routing?.devices?.[0]?.id,
+            instanceId: llm.routing?.instanceId,
+            modelId: llm.model,
+            modelTitle: llm.title ?? llm.model,
+          }),
+          mode: this.deps.mode ?? "read",
+          ...(this.deps.mode === "write"
+            ? { applyState: "none" as const }
+            : {}),
+        };
+      }),
     };
 
     const states: WorkerState[] = accepted.map((task, index) => {
       const state: WorkerState = {
         snapshot: snapshot.workers[index],
         task,
+        llm: task.llm ?? this.deps.llm,
+        capacitySnapshot: task.capacitySnapshot ?? this.deps.capacitySnapshot,
         controller: new AbortController(),
         cancelRequested: false,
         timedOut: false,
@@ -878,24 +905,51 @@ export class SubagentOrchestrator {
     }
 
     this.emit(snapshot);
-    snapshot.capacity = this.deps.capacitySnapshot;
-    const concurrency = providerConcurrency(
-      this.deps.llm,
-      maxWorkers,
-      this.deps.capacitySnapshot,
-    );
+    snapshot.capacity =
+      this.deps.capacitySnapshot ?? states[0]?.capacitySnapshot;
     try {
-      let next = 0;
-      const lanes = Array.from(
-        { length: Math.min(concurrency, states.length) },
-        async () => {
-          while (next < states.length) {
-            const state = states[next++];
-            await this.runWorker(state, snapshot);
-          }
-        },
-      );
+      const pools = new Map<string, WorkerState[]>();
+      for (const state of states) {
+        const poolKey =
+          state.capacitySnapshot?.poolKey ??
+          providerEndpointId(state.llm as never);
+        pools.set(poolKey, [...(pools.get(poolKey) ?? []), state]);
+      }
+      const poolLanes = [...pools.values()].map((queue) => ({
+        queue,
+        lanes: Math.min(
+          queue.length,
+          providerConcurrency(
+            queue[0].llm,
+            maxWorkers,
+            queue[0].capacitySnapshot,
+          ),
+        ),
+      }));
+      let laneBudget = maxWorkers;
+      const lanes: Promise<void>[] = [];
+      for (const pool of poolLanes) {
+        const count = Math.max(1, Math.min(pool.lanes, laneBudget));
+        laneBudget -= count;
+        for (let lane = 0; lane < count; lane++) {
+          lanes.push(
+            (async () => {
+              let state: WorkerState | undefined;
+              while ((state = pool.queue.shift())) {
+                await this.runWorker(state, snapshot);
+              }
+            })(),
+          );
+        }
+        if (laneBudget <= 0) break;
+      }
       await Promise.all(lanes);
+      for (const pool of poolLanes) {
+        let state: WorkerState | undefined;
+        while ((state = pool.queue.shift())) {
+          await this.runWorker(state, snapshot);
+        }
+      }
     } finally {
       clearTimeout(timer);
       context.parentSignal?.removeEventListener("abort", onParentAbort);
@@ -1000,6 +1054,7 @@ export class SubagentOrchestrator {
       },
     ];
     worker.contextTokens = this.countTokens(
+      state.llm,
       messages.map((message) => renderContent(message.content)).join("\n"),
     );
 
@@ -1039,7 +1094,7 @@ export class SubagentOrchestrator {
         let turn: CollectedTurn;
         try {
           turn = await collectTurn(
-            this.deps.llm,
+            state.llm,
             messages,
             submitOnly ? [submitResultTool] : tools,
             state.controller.signal,
@@ -1074,15 +1129,16 @@ export class SubagentOrchestrator {
         }
         worker.tokensUsed +=
           turn.usageTokens ||
-          this.countTokens(turn.text) +
+          this.countTokens(state.llm, turn.text) +
             turn.toolCalls.reduce(
-              (sum, call) => sum + this.countTokens(call.arguments),
+              (sum, call) => sum + this.countTokens(state.llm, call.arguments),
               0,
             );
         worker.elapsedMs = this.now() - (worker.startedAt ?? this.now());
         worker.contextTokens = Math.max(
           worker.contextTokens,
           this.countTokens(
+            state.llm,
             messages
               .map((message) => renderContent(message.content))
               .join("\n"),
@@ -1553,9 +1609,9 @@ export class SubagentOrchestrator {
     return result;
   }
 
-  private countTokens(text: string): number {
+  private countTokens(llm: ILLM, text: string): number {
     try {
-      return this.deps.llm.countTokens(text);
+      return llm.countTokens(text);
     } catch {
       return Math.ceil(text.length / 4);
     }

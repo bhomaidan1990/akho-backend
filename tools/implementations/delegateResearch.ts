@@ -151,6 +151,21 @@ function fleetModelContext(llm: ILLM): number | undefined {
     : undefined;
 }
 
+export function autoFleetEnabled(args: {
+  internalAutoFleet?: boolean;
+  modelRoutingEnabled?: boolean;
+  models: ILLM[];
+  selected: ILLM;
+}): boolean {
+  if (args.internalAutoFleet !== undefined) return args.internalAutoFleet;
+  if (args.modelRoutingEnabled) return false;
+  const machines = new Set(
+    fleetPlacementModels(args.models, args.selected).map(fleetMachineForModel),
+  );
+  machines.delete("");
+  return machines.size >= 2;
+}
+
 export function chooseFleetModel(args: {
   task: { budget: { contextTokens: number }; requiresVision?: boolean };
   models: ILLM[];
@@ -250,11 +265,59 @@ export const delegateResearchImpl: ToolImpl = async (args, extras) => {
     // Retry attempts relaunch only failed or interrupted workers,
     // preserving their original worker ids; completed workers and
     // their results stay in the previous attempt, never repeated.
+    const allowedOrigins =
+      extras.config.experimental?.modelRouting?.allowedOrigins;
+    const fleetModels = allowedOrigins?.length
+      ? extras.config.modelsByRole.chat.filter(
+          (llm) =>
+            llm === extras.llm ||
+            allowedOrigins.includes(modelOrigin(llm) as never),
+        )
+      : extras.config.modelsByRole.chat;
+    const autoFleet = autoFleetEnabled({
+      internalAutoFleet: extras.internalOptions?.autoFleet,
+      modelRoutingEnabled:
+        extras.config.experimental?.enableModelRouting === true,
+      models: fleetModels,
+      selected: extras.llm,
+    });
+    const assignedByMachine = new Map<string, number>();
     const attemptTasks = tasks
-      .map((task, index) => ({
-        ...task,
-        workerId: task.workerId ?? `w${index + 1}`,
-      }))
+      .map((task, index) => {
+        const llm = autoFleet
+          ? chooseFleetModel({
+              task: {
+                budget: {
+                  contextTokens:
+                    Math.ceil(task.prompt.length / 4) +
+                    WORKER_MAX_OUTPUT_TOKENS,
+                },
+              },
+              models: fleetModels,
+              selected: extras.llm,
+              assignedByMachine,
+              capacityForMachine: (_machine, candidate) =>
+                capacitySnapshotForModel(candidate, extras.config, {
+                  explicitMaxWorkers:
+                    extras.config.experimental?.subagentsMaxWorkers,
+                }).capacity,
+            })
+          : extras.llm;
+        const machine = fleetMachineForModel(llm);
+        assignedByMachine.set(
+          machine,
+          (assignedByMachine.get(machine) ?? 0) + 1,
+        );
+        return {
+          ...task,
+          workerId: task.workerId ?? `w${index + 1}`,
+          llm,
+          capacitySnapshot: capacitySnapshotForModel(llm, extras.config, {
+            explicitMaxWorkers:
+              extras.config.experimental?.subagentsMaxWorkers,
+          }),
+        };
+      })
       .filter(
         (task) => !onlyWorkerIds || onlyWorkerIds.includes(task.workerId),
       );
@@ -458,7 +521,6 @@ async function delegatePlanImpl(
   const createdAt = Date.now();
   // The feature flag controls concurrency; each worker is admitted
   // against the host pool of the model selected for that exact task.
-  const autoFleet = extras.internalOptions?.autoFleet !== false;
   const fleetModels = (): ILLM[] => {
     const allowed = extras.config.experimental?.modelRouting?.allowedOrigins;
     if (!allowed?.length) return extras.config.modelsByRole.chat;
@@ -466,6 +528,13 @@ async function delegatePlanImpl(
       (llm) => llm === extras.llm || allowed.includes(modelOrigin(llm) as never),
     );
   };
+  const autoFleet = autoFleetEnabled({
+    internalAutoFleet: extras.internalOptions?.autoFleet,
+    modelRoutingEnabled:
+      extras.config.experimental?.enableModelRouting === true,
+    models: fleetModels(),
+    selected: extras.llm,
+  });
   const parallelEnabled =
     autoFleet ||
     extras.config.experimental?.enableParallelReadOnlyWorkers === true;

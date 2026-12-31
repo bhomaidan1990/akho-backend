@@ -6,6 +6,9 @@ import {
   resolveCapacityPools,
 } from "../internal/subagents/capacityTelemetry";
 
+import { readFileSync } from "fs";
+import { dirname, join } from "path";
+
 import { ContinueConfig, ILLM } from "..";
 import { modelOrigin } from "./chatModelRouting";
 
@@ -22,11 +25,39 @@ import { modelOrigin } from "./chatModelRouting";
  */
 
 export interface CapacityAdapterOptions {
-  /** subagentsMaxWorkers value only when explicitly configured. */
   explicitMaxWorkers?: number;
-  /** Fresh telemetry signals supplied by a caller, matched by pool. */
   signals?: CapacitySignal[];
+  ollamaParallelSettings?: Record<
+    string,
+    { parallelSlots?: number } | number
+  >;
   now?: number;
+}
+
+function validSlots(value: unknown): number | undefined {
+  return typeof value === "number" &&
+    Number.isInteger(value) &&
+    value >= 1 &&
+    value <= 64
+    ? value
+    : undefined;
+}
+
+function readOllamaParallelSettings(): Record<string, unknown> {
+  const dataDir =
+    process.env.AKHO_DATA_DIR ||
+    (process.env.CONTINUE_GLOBAL_DIR
+      ? dirname(process.env.CONTINUE_GLOBAL_DIR)
+      : undefined);
+  if (!dataDir) return {};
+  try {
+    const parsed = JSON.parse(
+      readFileSync(join(dataDir, "ollama-parallel.json"), "utf8"),
+    );
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
 }
 
 export function capacitySnapshotForModel(
@@ -54,8 +85,71 @@ export function capacitySnapshotForModel(
   }
   const policy = config.experimental?.workerCapacity ?? {};
   const origin = modelOrigin(llm);
-  const configuredLimit =
-    policy.providerConcurrencyLimit ?? options.explicitMaxWorkers;
+  const deviceSlots = llm.routing?.devices?.map(
+    (device) => validSlots(device.parallelSlots ?? device.capacity) ?? 0,
+  );
+  const routingSlots =
+    validSlots(llm.routing?.parallelSlots) ??
+    (deviceSlots?.length && deviceSlots.every((slots) => slots > 0)
+      ? Math.min(64, deviceSlots.reduce((sum, slots) => sum + slots, 0))
+      : undefined);
+  const parallelSettings =
+    options.ollamaParallelSettings ?? readOllamaParallelSettings();
+  const scopeKeys = [
+    origin === "local" ? "local" : undefined,
+    origin === "ssh" ? llm.originName : undefined,
+    origin === "remote" ? endpointHost : undefined,
+    llm.apiBase?.trim().replace(/\/+$/, ""),
+  ].filter((key): key is string => Boolean(key));
+  const settingSlots = scopeKeys
+    .map((key) => {
+      const entry = parallelSettings[key] as
+        | { parallelSlots?: number }
+        | number
+        | undefined;
+      return validSlots(
+        typeof entry === "number" ? entry : entry?.parallelSlots,
+      );
+    })
+    .find((slots) => slots !== undefined);
+  const measuredSlots =
+    routingSlots !== undefined && settingSlots !== undefined
+      ? Math.min(routingSlots, settingSlots)
+      : (routingSlots ?? settingSlots);
+  const measuredSource =
+    routingSlots !== undefined && settingSlots !== undefined
+      ? "config:model.routing.parallelSlots+ollama-parallel.json"
+      : routingSlots !== undefined
+        ? "config:model.routing.parallelSlots"
+        : settingSlots !== undefined
+          ? "config:ollama-parallel.json"
+          : undefined;
+  const ollamaKnownHost =
+    llm.providerName === "ollama" &&
+    (origin === "local" || origin === "ssh" || origin === "remote");
+  const ollamaDefaultSlots =
+    ollamaKnownHost &&
+    measuredSlots === undefined &&
+    policy.providerConcurrencyLimit === undefined &&
+    policy.localConcurrencyOverride === undefined
+      ? 1
+      : undefined;
+  const limitCandidates = [
+    policy.providerConcurrencyLimit,
+    measuredSlots,
+    options.explicitMaxWorkers,
+    ollamaDefaultSlots,
+  ].filter((value): value is number => value !== undefined);
+  const configuredLimit = limitCandidates.length
+    ? Math.min(...limitCandidates)
+    : undefined;
+  const localOverrideCandidates = [
+    policy.localConcurrencyOverride,
+    measuredSlots,
+  ].filter((value): value is number => value !== undefined);
+  const localOverride = localOverrideCandidates.length
+    ? Math.min(...localOverrideCandidates)
+    : undefined;
   const base: CapacitySignal = {
     kind: "model-host",
     origin,
@@ -71,18 +165,25 @@ export function capacitySnapshotForModel(
     modelId: llm.model,
     observedAt: new Date(now).toISOString(),
     source:
-      origin === "local"
+      measuredSource ??
+      (policy.providerConcurrencyLimit !== undefined ||
+      policy.localConcurrencyOverride !== undefined
         ? "config:experimental.workerCapacity"
-        : policy.providerConcurrencyLimit !== undefined
-          ? "config:experimental.workerCapacity.providerConcurrencyLimit"
+        : ollamaDefaultSlots !== undefined
+          ? "discovery:ollama-parallel-default"
           : options.explicitMaxWorkers !== undefined
             ? "config:experimental.subagentsMaxWorkers"
-            : "config:none",
+            : origin === "local"
+              ? "config:experimental.workerCapacity"
+              : "config:none"),
     providerLimit: origin === "local" ? undefined : configuredLimit,
+    hostConcurrency: origin === "local" ? undefined : measuredSlots,
     explicitConcurrencyOverride:
-      origin === "local" ? policy.localConcurrencyOverride : undefined,
+      origin === "local" ? localOverride : undefined,
     overrideMeasurementRef:
-      origin === "local" ? policy.localOverrideMeasurementRef : undefined,
+      origin === "local"
+        ? (policy.localOverrideMeasurementRef ?? measuredSource)
+        : undefined,
   };
   const poolKey = capacityPoolKey(base);
   const supplied = (options.signals ?? []).filter(
