@@ -1166,12 +1166,14 @@ export type ToolOverride = ToolOverrideConfig & {
   name: string;
 };
 
-interface ToolChoice {
-  type: "function";
-  function: {
-    name: string;
-  };
-}
+type ToolChoice =
+  | "required"
+  | {
+      type: "function";
+      function: {
+        name: string;
+      };
+    };
 
 export interface ConfigDependentToolParams {
   configErrors?: ConfigValidationError[];

@@ -187,7 +187,10 @@ class Asksage extends BaseLLM {
       options.askSageTools;
 
     // Map standard toolChoice to AskSage format, or use askSageToolChoice if provided
-    const toolChoice = options.toolChoice ?? options.askSageToolChoice;
+    const toolChoice =
+      options.toolChoice === "required"
+        ? "auto"
+        : (options.toolChoice ?? options.askSageToolChoice);
 
     const args: AskSageRequestArgs = {
       message: formattedMessage,

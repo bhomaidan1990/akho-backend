@@ -99,7 +99,7 @@ export async function drainAbortedStream(
 }
 
 const SMALL_CONTEXT_TOOLS: Record<string, ReadonlySet<string>> = {
-  plan: new Set(["create_plan", "update_plan", "load_tools"]),
+  plan: new Set(["create_plan"]),
   chat: new Set(["read_file", "read_file_range", "ls", "grep_search", "load_tools"]),
   agent: new Set(["create_plan", "update_plan", "delegate_research", "delegate_status", "read_file", "read_file_range", "ls", "grep_search", "create_new_file", "edit_existing_file", "run_terminal_command", "load_tools"]),
 };
@@ -169,6 +169,7 @@ export function toolsForSmallContext(
     );
   const deferred = tools.filter((tool) => !kept.includes(tool));
   if (!deferred.length) return tools;
+  if (mode === "plan") return kept;
   const loader = kept.find((tool) => tool.function.name === "load_tools") ?? loadToolsTool;
   const catalog = deferred.map((tool) => tool.function.name).join(", ");
   return [
@@ -202,9 +203,7 @@ export function toolChoiceForSmallContext(
       (call) => call.function?.name === "create_plan",
     ),
   );
-  return alreadyPlanned
-    ? undefined
-    : { type: "function" as const, function: { name: "create_plan" } };
+  return alreadyPlanned ? undefined : ("required" as const);
 }
 
 const PLANNER_TIMEOUT_MS = 180000;

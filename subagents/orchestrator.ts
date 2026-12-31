@@ -344,12 +344,7 @@ async function collectTurn(
     tools,
     maxTokens: workerMaxOutputTokens(llm),
     ...(tools.length === 1 && tools[0].function.name === SUBMIT_RESULT_TOOL_NAME
-      ? {
-          toolChoice: {
-            type: "function" as const,
-            function: { name: SUBMIT_RESULT_TOOL_NAME },
-          },
-        }
+      ? { toolChoice: "required" as const }
       : {}),
   });
   const iterator = gen[Symbol.asyncIterator]();

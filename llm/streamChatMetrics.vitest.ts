@@ -222,19 +222,12 @@ test("small-context Plan defers nonessential tool schemas", () => {
   const sent = toolsForSmallContext(tools, "plan", 4096, [
     { role: "user", content: "plan" },
   ])!;
-  expect(sent.map((t) => t.function.name)).toEqual([
-    "create_plan",
-    "load_tools",
-  ]);
-  expect(sent[1].function.description).toContain("browser_click");
+  expect(sent.map((t) => t.function.name)).toEqual(["create_plan"]);
   expect(
     (sent[0].function.parameters as { properties: { tasks: { minItems: number } } })
       .properties.tasks.minItems,
   ).toBe(3);
-  expect(toolChoiceForSmallContext(sent, "plan", 4096, [])).toEqual({
-    type: "function",
-    function: { name: "create_plan" },
-  });
+  expect(toolChoiceForSmallContext(sent, "plan", 4096, [])).toBe("required");
   const loaded = toolsForSmallContext(tools, "plan", 4096, [
     {
       role: "assistant",
