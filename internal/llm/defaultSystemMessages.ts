@@ -161,6 +161,8 @@ export const DEFAULT_PLAN_SYSTEM_MESSAGE = `\
   - A concrete test and validation strategy.
   - For each task that a command can prove, a check: that command and its expected exit code. Use commands that exist in the workspace and finish on their own.
 
+  Keep create_plan compact so small-context models can finish the JSON: at most 6 tasks, short title, objective, summary, task descriptions, risks, and testing strategy, no repeated prose. If the request is self-contained and needs no workspace evidence, create the plan directly instead of investigating.
+
   The plan appears in an editable review panel. Revise it with create_plan when the approach changes. Do not claim a plan is saved unless create_plan succeeds. Use update_plan only to maintain task metadata; it never edits project files.
 
   When the user approves PLAN.md and starts implementation, each task opens a fresh Agent session in sequence with only the user's original request and PLAN.md. Those sessions cannot see this conversation, so put every fact implementation needs in the plan: exact paths and symbols, current behavior, constraints, and decisions the user made.

@@ -14,6 +14,7 @@ import {
   providerConcurrency,
   registerOrchestrator,
   SubagentOrchestrator,
+  workerMaxOutputTokens,
   WorkerToolExecutor,
 } from "./orchestrator";
 import { resolveModelOrigin } from "../internal/llm/modelOrigin";
@@ -481,6 +482,96 @@ describe("SubagentOrchestrator", () => {
     expect(worker.validationFailures).toBe(2);
     expect(worker.result?.status).toBe("failed");
     expect(worker.error).toContain("not a JSON object");
+  });
+
+  it("repairs prose into a submit-only self-contained result", async () => {
+    const offered: string[][] = [];
+    const prompts: string[] = [];
+    const maxTokens: number[] = [];
+    let index = 0;
+    const llm = {
+      title: "Fake Small",
+      model: "fake-small",
+      providerName: "llamarack",
+      apiBase: "http://llamarack:8000/v1/",
+      contextLength: 4096,
+      knownContextLength: 4096,
+      completionOptions: { maxTokens: 1024 },
+      countTokens: (text: string) => Math.ceil(text.length / 4),
+      async *streamChat(
+        messages: { content: unknown }[],
+        _signal: AbortSignal,
+        options: {
+          tools: { function: { name: string } }[];
+          maxTokens: number;
+        },
+      ): AsyncGenerator<unknown, unknown> {
+        index++;
+        offered.push(options.tools.map((tool) => tool.function.name));
+        maxTokens.push(options.maxTokens);
+        prompts.push(JSON.stringify(messages));
+        if (index === 1) {
+          yield {
+            role: "assistant",
+            content: "Contention is high. Stale affinity is medium.",
+          };
+        } else {
+          yield {
+            role: "assistant",
+            content: "",
+            toolCalls: [
+              {
+                id: "call-submit",
+                type: "function",
+                function: {
+                  name: "submit_result",
+                  arguments: JSON.stringify({
+                    summary: "Two risks classified",
+                    findings: [
+                      {
+                        claim: "Contention is high because slots are shared",
+                        evidence: [],
+                      },
+                      {
+                        claim: "Stale affinity is medium after restart",
+                        evidence: [],
+                      },
+                    ],
+                    filesRead: [],
+                    blockers: [],
+                  }),
+                },
+              },
+            ],
+          };
+        }
+        return { role: "assistant", content: "" };
+      },
+    } as never;
+    const orchestrator = new SubagentOrchestrator({
+      llm,
+      tools: [
+        {
+          type: "function",
+          function: { name: "grep_search", parameters: {} },
+        } as never,
+      ],
+      executeTool: async () => "unused",
+      recordDir: recordDir(),
+    });
+    const snapshot = await orchestrator.startRun([
+      {
+        title: "Classify two fleet risks",
+        prompt: "Classify contention and stale affinity. Do not use tools.",
+      },
+    ]);
+    expect(snapshot.workers[0].status).toBe("completed");
+    expect(snapshot.workers[0].result?.findings).toHaveLength(2);
+    expect(offered[1]).toEqual(["submit_result"]);
+    expect(prompts[0]).toContain("evidence and filesRead as empty arrays");
+    expect(prompts[1]).toContain("Call submit_result only");
+    expect(maxTokens).toEqual([1024, 1024]);
+    expect(workerMaxOutputTokens(llm)).toBe(1024);
   });
 
   it("accepts fenced JSON with trailing tokens as the result", async () => {
