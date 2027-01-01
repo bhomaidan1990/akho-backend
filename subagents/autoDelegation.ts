@@ -1341,9 +1341,12 @@ export async function maybeAutoDelegate(args: {
     }),
   };
   args.onLog?.("decomposition.auto.dispatch", {
+    subtaskCount: plan.subtasks.length,
+    contextTokens: [
+      ...new Set(plan.subtasks.map((task) => task.budget.contextTokens)),
+    ].sort((a, b) => a - b),
     subtasks: plan.subtasks.map((task) => ({
       id: task.id,
-      budget: task.budget,
       capabilities: task.requiredReadCapabilities,
     })),
   });

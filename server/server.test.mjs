@@ -272,13 +272,15 @@ test("backend server health, auth, workspace files, websocket streamChat", async
     assert.equal(toolsStatus.github.state, "error");
     assert.match(toolsStatus.github.detail, /gh auth login/);
     mkdirSync(join(dataDir, "global", "logs"), { recursive: true });
+    const dispatchLine = JSON.stringify({
+      ts: new Date(Date.now() - 60000).toISOString(),
+      event: "decomposition.plan.dispatch",
+      sessionId: "server-test",
+      detail: { contextTokens: [32768] },
+    });
     writeFileSync(
       join(dataDir, "global", "logs", "session-debug.log"),
-      JSON.stringify({
-        event: "decomposition.plan.dispatch",
-        sessionId: "server-test",
-        detail: { budgets: [{ contextTokens: 32768 }] },
-      }) + "\n",
+      dispatchLine + "\n" + dispatchLine + "\n",
     );
     const logsBody = await (
       await fetch(`${base}/api/logs`, { headers: auth })
@@ -287,6 +289,16 @@ test("backend server health, auth, workspace files, websocket streamChat", async
     assert.match(logsBody.logs, /github MCP error/);
     assert.match(logsBody.logs, /decomposition\.plan\.dispatch/);
     assert.match(logsBody.logs, /32768/);
+    assert.equal(
+      logsBody.logs.match(/decomposition\.plan\.dispatch/g).length,
+      1,
+    );
+    assert.match(logsBody.logs, /"repeatCount":2/);
+    assert.ok(
+      logsBody.logs.indexOf("decomposition.plan.dispatch") <
+        logsBody.logs.indexOf("code-review-graph ready"),
+    );
+    assert.ok(logsBody.logs.length <= 262144);
     const workspaces = await (
       await fetch(`${base}/api/workspaces`, { headers: auth })
     ).json();
@@ -695,7 +707,20 @@ test("backend server health, auth, workspace files, websocket streamChat", async
       headers: gatewayOrigin,
       body: JSON.stringify({ ...keyBox, disconnect: true }),
     });
+    await fetch(`${base}/api/ssh/status`, { headers: gatewayOrigin });
+    const servedBefore =
+      readFileSync(join(dataDir, "ssh-journal.log"), "utf8").match(
+        /ssh status served/g,
+      )?.length ?? 0;
+    await fetch(`${base}/api/ssh/status`, { headers: gatewayOrigin });
+    await fetch(`${base}/api/ssh/status`, { headers: gatewayOrigin });
+    const servedAfter =
+      readFileSync(join(dataDir, "ssh-journal.log"), "utf8").match(
+        /ssh status served/g,
+      )?.length ?? 0;
+    assert.equal(servedAfter, servedBefore);
     const journal = readFileSync(join(dataDir, "ssh-journal.log"), "utf8");
+    assert.ok(!journal.includes("preflight state=allowed"));
     assert.ok(journal.includes("ssh connect requested host=key-box"));
     assert.ok(journal.includes("ssh connect succeeded host=key-box"));
     assert.ok(journal.includes("ssh connect rejected state=unknown-route"));
@@ -706,6 +731,11 @@ test("backend server health, auth, workspace files, websocket streamChat", async
       await fetch(`${base}/api/logs`, { headers: auth })
     ).json();
     assert.ok(logsAfter.logs.includes("ssh connect rejected state=unknown-route"));
+    assert.equal(
+      logsAfter.logs.match(/ssh connect rejected state=unknown-route/g)
+        .length,
+      1,
+    );
     const missingFolder = await fetch(
       `${base}/api/folders?path=${encodeURIComponent(join(root, "no-such-folder"))}`,
       { headers: auth },

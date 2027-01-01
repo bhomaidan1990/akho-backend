@@ -2243,9 +2243,14 @@ async function delegatePlanImplInner(
     {
       runId,
       autoFleet,
+      subtaskCount: validation.plan.subtasks.length,
+      contextTokens: [
+        ...new Set(
+          validation.plan.subtasks.map((task) => task.budget.contextTokens),
+        ),
+      ].sort((a, b) => a - b),
       subtasks: validation.plan.subtasks.map((task) => ({
         id: task.id,
-        budget: task.budget,
         capabilities: task.requiredReadCapabilities,
         assignedMachine: taskAssignments.get(task.id)
           ? fleetMachineForModel(taskAssignments.get(task.id)!.llm)

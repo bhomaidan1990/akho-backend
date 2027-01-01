@@ -55,6 +55,7 @@ import {
 } from "../subagents/fleetBlockers";
 import { validateTailscaleApprovalUrl } from "../internal/subagents/workerResult";
 import { createWorkspaceFsPolicy } from "../host/security/workspaceFsPolicy";
+import { mergeLogLines } from "../util/sessionLog";
 import {
   deleteAuthorized,
   listAuthorized,
@@ -854,7 +855,7 @@ export function createBackendServer(options: ServerOptions) {
   );
   const secrets = new SecretStoreFile(options.dataDir, options.token);
   const toolLogs: string[] = [];
-  const toolLog = (line: string) => {
+  const toolLog = (line: string, record = true) => {
     const source = line.startsWith("code-review-graph")
       ? "CodeReview"
       : line.startsWith("github MCP")
@@ -862,14 +863,16 @@ export function createBackendServer(options: ServerOptions) {
         : "Backend";
     const severity = /error|failed|missing/i.test(line) ? "ERROR" : "INFO";
     const stamped = `${new Date().toISOString()} ${severity} [${source}] ${line}`;
-    toolLogs.push(stamped);
-    if (toolLogs.length > 500) toolLogs.splice(0, toolLogs.length - 500);
+    if (record) {
+      toolLogs.push(stamped);
+      if (toolLogs.length > 500) toolLogs.splice(0, toolLogs.length - 500);
+    }
     console.error(`akho-backend: ${line}`);
     return stamped;
   };
   const sshJournalFile = join(options.dataDir, "ssh-journal.log");
   const sshLog = (line: string) => {
-    const stamped = toolLog(line);
+    const stamped = toolLog(line, false);
     try {
       if (
         existsSync(sshJournalFile) &&
@@ -882,7 +885,10 @@ export function createBackendServer(options: ServerOptions) {
         writeFileSync(sshJournalFile, kept.join("\n") + "\n", { mode: 0o600 });
       }
       appendFileSync(sshJournalFile, stamped + "\n", { mode: 0o600 });
-    } catch {}
+    } catch {
+      toolLogs.push(stamped);
+      if (toolLogs.length > 500) toolLogs.splice(0, toolLogs.length - 500);
+    }
   };
   try {
     purgeSshProviderModels();
@@ -1187,7 +1193,18 @@ export function createBackendServer(options: ServerOptions) {
       };
     });
   };
-  let lastSshStatusSignature = "";
+  let lastSshStatusSignature = (() => {
+    try {
+      const lines = readFileSync(sshJournalFile, "utf8")
+        .split(/\n/)
+        .filter(Boolean);
+      for (let i = lines.length - 1; i >= 0; i -= 1) {
+        const match = lines[i].match(/ssh status served hosts=\d+ ?(.*)$/);
+        if (match) return match[1];
+      }
+    } catch {}
+    return "";
+  })();
   const ollamaParallelFile = join(options.dataDir, "ollama-parallel.json");
   const ollamaParallelSettings = (): Record<string, any> => {
     try {
@@ -1466,7 +1483,9 @@ export function createBackendServer(options: ServerOptions) {
             error: "untrusted request origin",
           });
         }
-        sshLog(`${sshLabel} preflight state=allowed origin=${req.headers.origin}`);
+        console.error(
+          `akho-backend: ${sshLabel} preflight state=allowed origin=${req.headers.origin}`,
+        );
         res.writeHead(204, {
           ...corsHeaders,
           "access-control-allow-methods": "GET, POST, OPTIONS",
@@ -2103,29 +2122,25 @@ export function createBackendServer(options: ServerOptions) {
         return sendJson(res, 200, toolStatus());
       }
       if (url.pathname === "/api/logs" && req.method === "GET") {
-        let sessionLogs = "";
+        let sessionLines: string[] = [];
         try {
-          sessionLogs = readFileSync(
+          sessionLines = readFileSync(
             join(options.dataDir, "global", "logs", "session-debug.log"),
             "utf8",
           )
             .split(/\n/)
             .filter(Boolean)
-            .slice(-500)
-            .join("\n");
+            .slice(-500);
         } catch {}
         let sshJournalLines: string[] = [];
         try {
           sshJournalLines = readFileSync(sshJournalFile, "utf8")
             .split(/\n/)
             .filter(Boolean)
-            .slice(-500)
-            .filter((line) => !toolLogs.includes(line));
+            .slice(-500);
         } catch {}
         return sendJson(res, 200, {
-          logs: [...toolLogs, ...sshJournalLines, sessionLogs]
-            .filter(Boolean)
-            .join("\n"),
+          logs: mergeLogLines([toolLogs, sshJournalLines, sessionLines]),
         });
       }
       if (url.pathname === "/api/workspaces" && req.method === "GET") {
