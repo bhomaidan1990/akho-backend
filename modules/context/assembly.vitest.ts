@@ -9,7 +9,7 @@ import {
   FileType,
   IDE,
   Tool,
-} from "../index.js";
+} from "../../index.js";
 import {
   assembleChatContext,
   preloadedSkills,
@@ -20,9 +20,9 @@ import {
   MAX_INJECTED_MEMORY_FACTS,
   MEMORY_BLOCK_HEADING,
   SKILL_BLOCK_HEADING,
-} from "./contextAssembly";
-import { llmStreamChat } from "../llm/streamChat";
-import { MemoryFact } from "./memoryStore";
+} from "./assembly";
+import { llmStreamChat } from "../../llm/streamChat";
+import { MemoryFact } from "../../memory/memoryStore";
 
 function fact(id: string, text: string, updatedAt = 1): MemoryFact {
   return { id, text, createdAt: updatedAt, updatedAt };
@@ -286,7 +286,7 @@ describe("skill preload", () => {
     // Shipped skills come from pinned akho-plugins, fixture in a checkout.
     const shippedDir = process.env.AKHO_PLUGINS_DIR
       ? join(process.env.AKHO_PLUGINS_DIR, "skills")
-      : fileURLToPath(new URL("../plugins-fixture/skills", import.meta.url));
+      : fileURLToPath(new URL("../../plugins-fixture/skills", import.meta.url));
     const names = readdirSync(shippedDir, { withFileTypes: true })
       .filter((entry) => entry.isDirectory())
       .map((entry) => entry.name);

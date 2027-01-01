@@ -10,18 +10,22 @@ import type {
   IDE,
   ILLM,
   LLMFullCompletionOptions,
-} from "../index.js";
-import { truncateSkillContent } from "../internal/tools/definitions/readSkill";
-import { loadMarkdownSkills } from "../config/markdown/loadMarkdownSkills.js";
-import { countChatMessageTokens } from "../llm/countTokens.js";
-import { TransformersJsEmbeddingsProvider } from "../llm/llms/TransformersJsEmbeddingsProvider.js";
+} from "../../index.js";
+import { truncateSkillContent } from "../../internal/tools/definitions/readSkill";
+import { loadMarkdownSkills } from "../../config/markdown/loadMarkdownSkills.js";
+import { countChatMessageTokens } from "../../llm/countTokens.js";
+import { TransformersJsEmbeddingsProvider } from "../../llm/llms/TransformersJsEmbeddingsProvider.js";
 import {
   MAX_RESULT_LIMIT,
   normalizeSearchText,
   rankSkills,
-} from "../tools/implementations/searchSkills.js";
+} from "../../tools/implementations/searchSkills.js";
 
-import { detectSecret, getMemoryStore, MemoryFact } from "./memoryStore.js";
+import {
+  detectSecret,
+  getMemoryStore,
+  MemoryFact,
+} from "../../memory/memoryStore.js";
 
 /** Hard caps on what memory may add to a request, whatever is stored. */
 export const MAX_INJECTED_MEMORY_FACTS = 50;

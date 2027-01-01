@@ -11,7 +11,7 @@ import { Message } from "../protocol/messenger";
 import {
   assembleChatContext,
   preloadedSkills,
-} from "../memory/contextAssembly";
+} from "../modules/context/assembly";
 import Ollama from "./llms/Ollama";
 import { describeAttachedImages } from "../tools/implementations/readImage";
 import {
