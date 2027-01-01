@@ -10,10 +10,12 @@ import {
   buildSubtaskPrompt,
   createPhaseASubtaskRunner,
   executeSequentialPlan,
+  PlanExecutionService,
   SequentialPlanExecutor,
   SubtaskRunner,
 } from "./sequentialExecutor";
 import { validateDecompositionPlan } from "../internal/subagents/decompositionPlan";
+import { WorkerJournal } from "./journal";
 
 function planInput() {
   return {
@@ -941,5 +943,30 @@ describe("per-task model resource admission", () => {
     // t1 was prepared once by the first run; t0 reuses its cached
     // assignment on retry and does not ask the router to reselect.
     expect(preparationCalls).toBe(2);
+  });
+});
+
+describe("PlanExecutionService gap-H", () => {
+  it("duplicate submit same run, snapshot timeline, no redispatch", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "plan-exec-"));
+    dirs.push(dir);
+    const journal = new WorkerJournal(dir);
+    let starts = 0;
+    const runSubtask: SubtaskRunner = async () => { starts++; return { result: goodResult(), usage }; };
+    const service = new PlanExecutionService({ journal });
+    const first = service.submit({ planInput: planInput(), runSubtask, idempotencyKey: "plan:1", runId: "run-plan-1", planVersion: 1 });
+    const dup = service.submit({ planInput: planInput(), runSubtask, idempotencyKey: "plan:1", runId: "run-plan-1", planVersion: 1 });
+    expect(dup.duplicate).toBe(true);
+    expect(dup.runId).toBe(first.runId);
+    await first.promise;
+    expect(starts).toBe(3);
+    const snap = service.snapshot("run-plan-1");
+    expect(snap?.records.every((r) => r.status === "completed")).toBe(true);
+    expect(snap?.timeline.length).toBeGreaterThan(0);
+    const restarted = new PlanExecutionService({ journal: new WorkerJournal(dir) });
+    const dup2 = restarted.submit({ planInput: planInput(), runSubtask, idempotencyKey: "plan:1", runId: "run-plan-1", planVersion: 1 });
+    expect(dup2.duplicate).toBe(true);
+    await dup2.promise;
+    expect(starts).toBe(3);
   });
 });

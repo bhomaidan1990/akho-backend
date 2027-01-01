@@ -611,6 +611,18 @@ export type ToCoreFromIdeOrWebviewProtocol = {
       snapshot?: import("../subagents/workerResult").WorkerRunSnapshot;
     },
   ];
+  "subagents/planExecution": [
+    { runId: string },
+    {
+      found: boolean;
+      runId?: string;
+      planVersion?: number;
+      settled?: boolean;
+      repairTurns?: number;
+      records?: import("../subagents/sequentialExecution").SubtaskExecutionRecord[];
+      timeline?: { seq: number; type: string; workerId?: string; attemptId?: string; ts: number }[];
+    },
+  ];
   "subagents/recoveredWriteRuns": [
     Record<string, never>,
     {
