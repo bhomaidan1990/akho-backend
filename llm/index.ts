@@ -553,6 +553,12 @@ export abstract class BaseLLM implements ILLM {
     return error;
   }
 
+  noteRequestId(requestId: string | undefined): void {
+    if (!requestId || this.lastRequestId === requestId) return;
+    this.lastRequestId = requestId;
+    inferenceRequestContext.getStore()?.onRequestId(requestId);
+  }
+
   fetch(url: RequestInfo | URL, init?: RequestInit): Promise<Response> {
     // Custom Node.js fetch
     const customFetch = async (input: URL | RequestInfo, init: any) => {
@@ -563,10 +569,7 @@ export abstract class BaseLLM implements ILLM {
           { ...this.requestOptions },
         );
         const requestId = extractInferenceRequestId({ headers: resp.headers });
-        if (requestId) {
-          this.lastRequestId = requestId;
-          inferenceRequestContext.getStore()?.onRequestId(requestId);
-        }
+        if (requestId) this.noteRequestId(requestId);
 
         // Error mapping to be more helpful
         if (!resp.ok) {
@@ -847,9 +850,7 @@ export abstract class BaseLLM implements ILLM {
           signal,
         );
         for await (const chunk of stream) {
-          if (!this.lastRequestId && typeof (chunk as any).id === "string") {
-            this.lastRequestId = (chunk as any).id;
-          }
+          this.noteRequestId(extractInferenceRequestId({ body: chunk }));
           const result = fromChatCompletionChunk(chunk);
           if (result) {
             const content = renderChatMessage(result);
@@ -999,7 +1000,7 @@ export abstract class BaseLLM implements ILLM {
             { ...toCompleteBody(prompt, completionOptions), stream: false },
             signal,
           );
-          this.lastRequestId = response.id ?? this.lastRequestId;
+          this.noteRequestId(response.id);
           completion = response.choices[0]?.text ?? "";
           yield completion;
         } else {
@@ -1011,9 +1012,7 @@ export abstract class BaseLLM implements ILLM {
             },
             signal,
           )) {
-            if (!this.lastRequestId && typeof (chunk as any).id === "string") {
-              this.lastRequestId = (chunk as any).id;
-            }
+            this.noteRequestId(extractInferenceRequestId({ body: chunk }));
             const content = chunk.choices[0]?.text ?? "";
             completion += content;
             interaction?.logItem({
@@ -1163,7 +1162,7 @@ export abstract class BaseLLM implements ILLM {
           },
           signal,
         );
-        this.lastRequestId = result.id ?? this.lastRequestId;
+        this.noteRequestId(result.id);
         completion = result.choices[0].text;
       } else {
         completion = await this._complete(prompt, signal, completionOptions);
@@ -1357,9 +1356,7 @@ export abstract class BaseLLM implements ILLM {
       signal,
     );
     for await (const chunk of stream) {
-      if (!this.lastRequestId && typeof (chunk as any).id === "string") {
-        this.lastRequestId = (chunk as any).id;
-      }
+      this.noteRequestId(extractInferenceRequestId({ body: chunk }));
       const chatChunk = fromChatCompletionChunk(chunk as any);
       if (chatChunk) {
         yield chatChunk;
@@ -1378,7 +1375,7 @@ export abstract class BaseLLM implements ILLM {
       { ...body, stream: false },
       signal,
     );
-    this.lastRequestId = response.id ?? this.lastRequestId;
+    this.noteRequestId(response.id);
     const messages = fromChatResponse(response as any);
     for (const msg of messages) {
       yield msg;
@@ -1610,6 +1607,7 @@ export abstract class BaseLLM implements ILLM {
             completionOptions,
             window,
           )) {
+            this.noteRequestId(extractInferenceRequestId({ body: chunk }));
             const result = this.processChatChunk(chunk, interaction, startedAt);
             completion.push(...result.completion);
             thinking.push(...result.thinking);

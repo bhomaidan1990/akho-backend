@@ -1121,6 +1121,7 @@ export function createPhaseASubtaskRunner(deps: {
   executeTool: WorkerToolExecutor;
   verifyEvidenceFile?: (path: string) => Promise<number | undefined>;
   recordDir?: string;
+  journal?: WorkerJournal;
   sessionId?: string;
   runId?: string;
   minContextTokens?: number;
@@ -1150,6 +1151,7 @@ export function createPhaseASubtaskRunner(deps: {
       minContextTokens: deps.minContextTokens,
       runTimeoutMs: Math.max(1000, subtask.budget.timeSeconds * 1000),
       recordDir: deps.recordDir,
+      journal: deps.journal,
       attempt,
       runId: deps.runId,
       verifyEvidenceFile: deps.verifyEvidenceFile,
@@ -1302,6 +1304,7 @@ export class PlanExecutionService {
     }).then((result) => {
       snapshot.records = structuredClone(result.records);
       snapshot.settled = true;
+      try { this.deps.journal?.append({ runId: args.runId, attempt: 1, type: "worker_state", payload: { planExecutionSettled: true, status: "settled" } }); } catch { /* journal health surfaces elsewhere */ }
       snapshot.repairTurns = result.records.reduce((sum, r) => sum + r.repairTurns, 0);
       return result;
     });
@@ -1332,15 +1335,27 @@ export class PlanExecutionService {
       .filter((event) => event.type === "repair_history")
       .map((event) => event.payload.entry)
       .filter((entry): entry is RepairHistoryEntry => !!entry && typeof entry === "object");
+    const planSubtasks = Array.isArray((planEvent?.payload.plan as { subtasks?: unknown[] } | undefined)?.subtasks)
+      ? ((planEvent!.payload.plan as { subtasks: Array<Record<string, unknown>> }).subtasks)
+      : [];
+    const objectiveById = new Map(planSubtasks.filter((t) => typeof t.id === "string").map((t) => [t.id as string, typeof t.objective === "string" ? t.objective : t.id as string]));
+    const latestStatus = new Map<string, string>();
+    for (const event of events) {
+      if (event.type === "worker_state" && event.workerId && typeof event.payload.status === "string")
+        latestStatus.set(event.workerId, event.payload.status);
+    }
+    const terminal = new Set(["completed", "blocked", "failed", "cancelled", "interrupted", "unknown"]);
+    const settled = events.some((e) => e.payload.planExecutionSettled === true) ||
+      (subtaskIds.length > 0 && subtaskIds.every((id) => terminal.has(latestStatus.get(id) ?? "")));
     return {
       runId,
       planVersion: typeof planEvent?.payload.planVersion === "number" ? planEvent.payload.planVersion : planVersion,
       duplicate: true,
-      settled: true,
+      settled,
       records: subtaskIds.map((id) => ({
         id,
-        objective: id,
-        status: "unknown" as const,
+        objective: objectiveById.get(id) ?? id,
+        status: (latestStatus.get(id) ?? "unknown") as never,
         attempt: 1,
         usage: { ...ZERO_USAGE },
         repairTurns: repairHistory.filter((e) => e.subtaskId === id).length,

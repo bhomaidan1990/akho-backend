@@ -40,6 +40,23 @@ describe("AsyncRunRegistry (issue 442)", () => {
     expect(starts).toBe(1);
   });
 
+  test("write claim restart duplicate, research key distinct gap-C", async () => {
+    const events: any[] = [];
+    const journal = { append: (e: any) => { events.push(e); return e; }, readAll: () => events };
+    let starts = 0;
+    const start = () => { starts++; return new Promise<WorkerRunSnapshot>(() => undefined); };
+    const first = new AsyncRunRegistry({ journal: journal as never }).launch({ idempotencyKey: "delegate_write:s:t", workerIds: ["w1"], start, cancelWorker: () => true });
+    const restarted = new AsyncRunRegistry({ journal: journal as never });
+    const dup = restarted.launch({ idempotencyKey: "delegate_write:s:t", workerIds: ["w1"], start, cancelWorker: () => true });
+    expect(dup.duplicate).toBe(true);
+    expect(dup.runRef).toBe(first.runRef);
+    const snap = await restarted.promiseFor(dup.runRef);
+    expect(snap?.workers[0].status).toBe("unknown");
+    const research = restarted.launch({ idempotencyKey: "s:t", workerIds: ["w1"], start, cancelWorker: () => true });
+    expect(research.duplicate).toBe(false);
+    expect(starts).toBe(2);
+  });
+
   test("launch returns refs immediately without waiting for workers", async () => {
     const registry = new AsyncRunRegistry();
     let resolveRun: (s: WorkerRunSnapshot) => void = () => undefined;

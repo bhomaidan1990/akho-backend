@@ -38,7 +38,7 @@ import { getAllDotContinueDefinitionFiles } from "../loadLocalAssistants";
 import { unrollLocalYamlBlocks } from "./loadLocalYamlBlocks";
 import { LocalPlatformClient } from "./LocalPlatformClient";
 import { llmsFromModelConfig } from "./models";
-import { snapshotProviderModels } from "../../internal/subagents/multiMachineInference";
+import { readQualificationArtifact, snapshotProviderModels } from "../../internal/subagents/multiMachineInference";
 import { modelSelectionKey } from "../../internal/llm/modelSelection";
 import {
   convertYamlMcpConfigToInternalMcpOptions,
@@ -327,6 +327,7 @@ export async function configYamlToContinueConfig(options: {
     undefined,
     Date.now(),
     (model) => modelSelectionKey(model as never),
+    readQualificationArtifact(config.experimental?.workerCapacity?.qualificationArtifactPath),
   );
 
   // Trigger MCP server refreshes (Config is reloaded again once connected!)

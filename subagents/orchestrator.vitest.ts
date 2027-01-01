@@ -2024,6 +2024,7 @@ describe("inference request correlation gap-I", () => {
       countTokens: (text: string) => Math.ceil(text.length / 4),
       async *streamChat(): AsyncGenerator<unknown, unknown> {
         inferenceRequestContext.getStore()?.onRequestId("req-gap-i");
+        inferenceRequestContext.getStore()?.onRequestId("req-gap-i");
         yield { role: "assistant", content: "", toolCalls: [{ id: "c1", type: "function", function: { name: "submit_result", arguments: JSON.stringify(submitTurn.args) } }] };
         return { role: "assistant", content: "" };
       },
@@ -2033,7 +2034,7 @@ describe("inference request correlation gap-I", () => {
     const events = new WorkerJournal(dir).readAll().filter((e) => e.type === "inference_request");
     expect(events).toHaveLength(1);
     expect(events[0].runId).toBe(snapshot.runId);
-    expect(events[0].payload).toMatchObject({ taskId: "a", requestId: "req-gap-i", modelId: "fake-local" });
+    expect(events[0].payload).toMatchObject({ taskId: "a", requestId: "req-gap-i", modelId: "fake-local", endpointId: "llamarack:http%3A%2F%2Flocalhost%3A8888%2Fv1" });
     expect(events[0].attemptId).toBeTruthy();
   });
 });

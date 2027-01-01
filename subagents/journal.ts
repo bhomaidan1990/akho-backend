@@ -741,6 +741,10 @@ export class WorkerJournal {
     modelId?: string;
   }): WorkerEvent | undefined {
     if (!input.requestId?.trim()) return undefined;
+    const duplicate = this.readAll().some((event) =>
+      event.type === "inference_request" && event.runId === input.runId &&
+      event.workerId === input.taskId && event.payload.requestId === input.requestId!.trim());
+    if (duplicate) return undefined;
     return this.append({
       runId: input.runId,
       workerId: input.taskId,

@@ -48,7 +48,7 @@ function markLocalSwarmUnhealthy(endpointId: string): void {
 }
 function localSwarmToolsValid(tools: Set<string>): boolean {
   return tools.has("spawn_task") && tools.has("wait_task") &&
-    tools.has("cancel_task") && tools.has("health_check") &&
+    tools.has("cancel_task") && tools.has("health_check") && tools.has("list_backends") &&
     !tools.has("spawn_agent_task") &&
     !tools.has("list_available_agent_tools");
 }
@@ -151,10 +151,12 @@ function localSwarmConnections(workspaceDirs: string[] = []) {
         instanceId: inference?.instanceId ?? endpointId,
         capabilities: DELEGATION_CAPABILITIES,
         parallelSlots: inference?.parallelSlots ?? inference?.capacity,
+        qualification: (inference as { qualification?: "qualified" | "unqualified" | "unknown" } | undefined)?.qualification ?? "unknown",
+        supervisedOnly: (inference as { supervisedOnly?: boolean } | undefined)?.supervisedOnly ?? false,
         deviceIds: inference?.deviceId ? [inference.deviceId] : inference?.devices?.map((device) => device.id),
       }],
       capacity: inference?.capacity, active: 0, devices,
-      observedAt: Date.now(), providerId: "local-swarm-mcp",
+      observedAt: Date.now(), lastHeartbeat: Date.now(), providerId: "local-swarm-mcp",
     };
   }));
   return unique;
@@ -169,17 +171,9 @@ export function findLocalSwarmEndpoint(
   const route = globalInferenceRegistry.route({
     priority: "background", idempotent: true, kind: "local-swarm",
     capability: kind, endpointId,
+    allowUnknownQualification: true, selectionOnly: true,
   });
-  const registered = globalInferenceRegistry.list()
-    .filter((endpoint) => endpoint.kind === "local-swarm" &&
-      connections.some((connection) => connection.endpointId === endpoint.id) &&
-      (!endpointId || endpoint.id === endpointId) &&
-      (!kind || endpoint.models.some((model) => (model.capabilities ?? []).includes(kind))))
-    .sort((a, b) =>
-      (a.active / Math.max(1, a.capacity ?? 1)) - (b.active / Math.max(1, b.capacity ?? 1)) ||
-      (a.latencyMs ?? 1000) - (b.latencyMs ?? 1000) ||
-      a.id.localeCompare(b.id));
-  const selectedId = endpointId ?? route?.endpoint.id ?? registered[0]?.id;
+  const selectedId = route?.endpoint.id;
   if (!selectedId || !connections.some((c) => c.endpointId === selectedId)) return undefined;
   const callTool: McpToolCaller = async (tool, args) => {
     const current = localSwarmConnections(workspaceDirs).find((c) => c.endpointId === selectedId);
@@ -207,6 +201,7 @@ export function findLocalSwarmEndpoint(
   const inference = selected?.connection.options.inference;
   return {
     endpointId: selectedId,
+    backend: inference?.backend,
     deviceId: route?.endpoint.id === selectedId ? route.device?.id : inference?.deviceId,
     instanceId: route?.endpoint.id === selectedId ? route.instanceId : inference?.instanceId,
     modelId: route?.endpoint.id === selectedId ? route.model.id : inference?.modelId,
@@ -469,7 +464,7 @@ export async function recoverLocalDelegations(deps: {
           expectedFormat: event.payload.expectedFormat,
           requiredJsonKeys: event.payload.requiredJsonKeys,
           acceptanceCriteria: event.payload.acceptanceCriteria,
-          backend: typeof event.payload.backend === "string" ? event.payload.backend : "recovery",
+          backend: typeof event.payload.backend === "string" ? event.payload.backend : "",
           maxTokens: 1024,
           maxOutputChars: 1200,
         },
@@ -661,6 +656,7 @@ function claimDelegationSubmission(
       deviceId: endpoint?.deviceId,
       instanceId: endpoint?.instanceId,
       modelId: endpoint?.modelId,
+      backend: endpoint?.backend,
       kind,
     },
   });
@@ -680,6 +676,7 @@ export function createLocalDelegationSubtaskRunner(deps: {
   deviceId?: string;
   instanceId?: string;
   modelId?: string;
+  backend?: string;
   journal?: WorkerJournal;
   runId: string;
   sessionId?: string;
@@ -697,7 +694,7 @@ export function createLocalDelegationSubtaskRunner(deps: {
       ? undefined
       : deps.resolveEndpoint?.(request.kind, prior.endpointId) ??
       (deps.resolveCallTool || deps.callTool
-        ? { endpointId: prior.endpointId ?? deps.endpointId ?? "local-swarm-mcp", deviceId: prior.deviceId ?? deps.deviceId, instanceId: prior.instanceId ?? deps.instanceId, modelId: prior.modelId ?? deps.modelId, callTool: (deps.resolveCallTool ? deps.resolveCallTool() : deps.callTool)! }
+        ? { endpointId: prior.endpointId ?? deps.endpointId ?? "local-swarm-mcp", backend: deps.backend, deviceId: prior.deviceId ?? deps.deviceId, instanceId: prior.instanceId ?? deps.instanceId, modelId: prior.modelId ?? deps.modelId, callTool: (deps.resolveCallTool ? deps.resolveCallTool() : deps.callTool)! }
         : undefined);
     if (!probe?.callTool) {
       if (prior.externalTaskId || prior.uncertain) {
@@ -755,10 +752,10 @@ export function createLocalDelegationSubtaskRunner(deps: {
       return deps.nativeRunner(args);
     }
 
-    request.backend = (probe.backend ?? probe.modelId ?? probe.instanceId ?? deps.modelId ?? deps.instanceId ?? probe.endpointId ?? "")
-      .replace(/[^A-Za-z0-9._-]/g, "-")
-      .replace(/^[^A-Za-z0-9]+/, "")
-      .slice(0, 80);
+    request.backend = probe.backend ?? "";
+    if (!request.backend) {
+      return deps.nativeRunner(args);
+    }
     if (!classifyDelegationEligibility(request).eligible) {
       return deps.nativeRunner(args);
     }
@@ -942,7 +939,7 @@ export function createLocalDelegationSubtaskRunner(deps: {
         try {
           grant = await fleet.acquire({
             priority: "background", idempotent: true, kind: "local-swarm",
-            capability: request.kind, fairnessKey: deps.runId,
+            capability: request.kind, fairnessKey: deps.runId, allowUnknownQualification: true,
             sessionId: workerSessionId, minContextTokens: deps.minContextTokens ?? 32768, endpointId: prior.externalTaskId || prior.uncertain ? prior.endpointId : undefined,
             modelId: prior.externalTaskId || prior.uncertain ? prior.modelId : undefined,
             excludeRoutes, wait: true,
@@ -971,6 +968,13 @@ export function createLocalDelegationSubtaskRunner(deps: {
           instanceId: grant.route.instanceId,
           modelId: grant.route.model.id,
         };
+        request.backend = endpoint.backend ?? "";
+        if (!prior.externalTaskId && !prior.uncertain &&
+            (!request.backend || !classifyDelegationEligibility(request).eligible)) {
+          grant.fail(new Error("Local delegation endpoint has no explicit swarm backend."), true, true);
+          excludeRoutes.push(routeKey(grant.route));
+          continue;
+        }
         if (!(await probeLocalSwarmHealth(endpoint.callTool)).healthy) {
           markLocalSwarmUnhealthy(endpoint.endpointId);
           try {
