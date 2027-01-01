@@ -529,6 +529,29 @@ describe("llmsFromModelConfig requestOptions merging", () => {
     });
   });
 
+  it("AUTODETECT expansion preserves explicit local origin from schema", async () => {
+    const parsed = modelSchema.parse({
+      name: "LlamaRack",
+      provider: "ollama",
+      model: "AUTODETECT",
+      apiBase: "http://llamarack:8000/v1",
+      origin: "local",
+      originName: "llamarack",
+    });
+    expect(parsed.origin).toBe("local");
+    const result = await llmsFromModelConfig({
+      model: parsed as ModelConfig,
+      uniqueId: "test-id",
+      llmLogger: mockLLMLogger,
+      config: mockConfig,
+    });
+    expect(result.length).toBeGreaterThan(0);
+    expect(result.every((llm: any) => llm.origin === "local")).toBe(true);
+    expect(result.every((llm: any) => llm.originName === "llamarack")).toBe(
+      true,
+    );
+  });
+
   it("unavailable AUTODETECT machine publishes zero placeholder models", async () => {
     const result = await llmsFromModelConfig({
       model: {

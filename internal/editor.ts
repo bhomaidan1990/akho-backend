@@ -5,9 +5,7 @@ import type {
 } from "./contracts/autocomplete";
 
 export type WorkbenchQuery =
-  | { kind: "current" }
-  | { kind: "open" }
-  | { kind: "terminal" };
+  { kind: "current" } | { kind: "open" } | { kind: "terminal" };
 
 export interface WorkbenchContext {
   current?: Awaited<ReturnType<IDE["getCurrentFile"]>>;
@@ -150,7 +148,7 @@ export interface ChatModel {
   title: string;
   provider: string;
   apiBase?: string;
-  origin?: "ssh";
+  origin?: "local" | "ssh" | "remote" | "cloud";
   originName?: string;
 }
 

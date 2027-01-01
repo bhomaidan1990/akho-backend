@@ -1184,8 +1184,9 @@ test("app config honors a migrated secretRef on a provider", async () => {
 });
 
 test("cleanSshTitle migrates combined machine+model label, preserves user rename", async () => {
-  const { cleanSshTitle } =
-    await import("../main/providerSettings.ts").catch(() => ({}));
+  const { cleanSshTitle } = await import("../main/providerSettings.ts").catch(
+    () => ({}),
+  );
   if (!cleanSshTitle) return; // TS source import covered by build in CI
   assert.equal(
     cleanSshTitle("Jetson Mistral", ["mistral-5-nano:latest"]),
@@ -1449,11 +1450,35 @@ test("Ollama probe timeout is offline, distinct from SSH auth failure", async (t
 
 test("default route is LlamaRack autodetect, Ollama only when explicitly configured", () => {
   const { store } = tempStore(true);
-  const models = parseYaml(appConfigYaml([], store, "http://host.docker.internal:11434")).models;
-  assert.equal(models.some((m) => m.provider === "ollama"), false);
-  assert.deepEqual(models.filter((m) => m.provider === "llamarack").map((m) => m.model), ["AUTODETECT"]);
-  const explicit = parseYaml(appConfigYaml([{ id: "o1", provider: "ollama", title: "Legacy", models: [], apiBase: "http://127.0.0.1:11434" }], store)).models;
-  assert.equal(explicit.some((m) => m.provider === "ollama"), true);
+  const models = parseYaml(
+    appConfigYaml([], store, "http://host.docker.internal:11434"),
+  ).models;
+  assert.equal(
+    models.some((m) => m.provider === "ollama"),
+    false,
+  );
+  assert.deepEqual(
+    models.filter((m) => m.provider === "llamarack").map((m) => m.model),
+    ["AUTODETECT"],
+  );
+  const explicit = parseYaml(
+    appConfigYaml(
+      [
+        {
+          id: "o1",
+          provider: "ollama",
+          title: "Legacy",
+          models: [],
+          apiBase: "http://127.0.0.1:11434",
+        },
+      ],
+      store,
+    ),
+  ).models;
+  assert.equal(
+    explicit.some((m) => m.provider === "ollama"),
+    true,
+  );
 });
 
 test("default LlamaRack entry consumes AKHO_LLAMARACK_URL and secret reference only", () => {
@@ -1467,7 +1492,10 @@ test("default LlamaRack entry consumes AKHO_LLAMARACK_URL and secret reference o
     const models = parseYaml(yaml).models;
     assert.equal(models[0].provider, "llamarack");
     assert.equal(models[0].apiBase, "http://rack:9000/v1/");
-    assert.equal(models[0].apiKey, "${{ secrets.LLAMARACK_INFERENCE_API_KEY }}");
+    assert.equal(
+      models[0].apiKey,
+      "${{ secrets.LLAMARACK_INFERENCE_API_KEY }}",
+    );
     assert.ok(!yaml.includes("env-secret-value"));
   } finally {
     if (prevUrl === undefined) delete process.env.AKHO_LLAMARACK_URL;
@@ -1477,9 +1505,65 @@ test("default LlamaRack entry consumes AKHO_LLAMARACK_URL and secret reference o
   }
 });
 
+test("default LlamaRack route is explicit local and survives harvest regeneration", () => {
+  const { store } = tempStore(true);
+  const prevUrl = process.env.AKHO_LLAMARACK_URL;
+  process.env.AKHO_LLAMARACK_URL = "http://llamarack:8000/v1";
+  try {
+    const yaml = appConfigYaml([], store);
+    const models = parseYaml(yaml).models;
+    assert.equal(models[0].provider, "llamarack");
+    assert.equal(models[0].model, "AUTODETECT");
+    assert.equal(models[0].origin, "local");
+    const harvested = harvestCustomModels(yaml, [], undefined, store);
+    const regenerated = parseYaml(
+      appConfigYaml([], store, undefined, harvested),
+    ).models;
+    assert.deepEqual(
+      regenerated
+        .filter((m) => m.provider === "llamarack")
+        .map((m) => [m.model, m.origin]),
+      [["AUTODETECT", "local"]],
+    );
+    const explicit = parseYaml(
+      appConfigYaml(
+        [
+          {
+            id: "r1",
+            provider: "llamarack",
+            title: "Remote rack",
+            models: [],
+            apiBase: "http://rack:9000/v1",
+          },
+        ],
+        store,
+      ),
+    ).models;
+    assert.equal(explicit[0].origin, undefined);
+  } finally {
+    if (prevUrl === undefined) delete process.env.AKHO_LLAMARACK_URL;
+    else process.env.AKHO_LLAMARACK_URL = prevUrl;
+  }
+});
+
 test("validateSsh generic provider, startOllama only for legacy", () => {
-  const gpu = { mode: "managed", host: "gpu-box", remotePort: 8888, autoConnect: false };
-  assert.equal(validateSsh({ ...gpu, provider: "llamarack", startOllama: true }).startOllama, false);
-  assert.equal(validateSsh({ ...gpu, provider: "ollama", startOllama: true }).startOllama, true);
-  assert.throws(() => validateSsh({ ...gpu, provider: "bogus" }), /provider must be/);
+  const gpu = {
+    mode: "managed",
+    host: "gpu-box",
+    remotePort: 8888,
+    autoConnect: false,
+  };
+  assert.equal(
+    validateSsh({ ...gpu, provider: "llamarack", startOllama: true })
+      .startOllama,
+    false,
+  );
+  assert.equal(
+    validateSsh({ ...gpu, provider: "ollama", startOllama: true }).startOllama,
+    true,
+  );
+  assert.throws(
+    () => validateSsh({ ...gpu, provider: "bogus" }),
+    /provider must be/,
+  );
 });

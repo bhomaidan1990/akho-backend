@@ -223,9 +223,16 @@ function isPrivateHost(host: string): boolean {
 }
 
 function deriveLocation(input: ModelKindInput): ModelKindLocation {
-  // Explicit SSH origin is authoritative: a loopback tunnel endpoint
-  // is not a local model, even when apiBase is missing.
-  if (input.origin === "ssh" || input.originName?.trim()) return "ssh";
+  const explicit = input.origin?.trim().toLowerCase();
+  if (
+    explicit === "local" ||
+    explicit === "ssh" ||
+    explicit === "remote" ||
+    explicit === "cloud"
+  ) {
+    return explicit;
+  }
+  if (input.originName?.trim()) return "ssh";
   const provider = normalizeProvider(input.provider);
   const host = endpointHost(input.apiBase);
   if (host) {

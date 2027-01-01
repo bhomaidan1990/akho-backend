@@ -493,30 +493,295 @@ describe("SubagentOrchestrator", () => {
     expect(snapshot.workers[0].toolsCalled).toContain("run_terminal_command");
   });
 
-  it("repairs evidence-required results by reopening read tools", async () => {
-    const { orchestrator } = makeOrchestrator([
-      { tool: "submit_result", args: { summary: "Guessed", findings: [{ claim: "high issue", evidence: [] }], filesRead: [], blockers: [] } },
-      { tool: "read_file", args: { filepath: "backend/tools/callTool.ts" } },
-      submitTurn,
-    ]);
+  it("repairs evidence-required results with a bounded packet after a guessed submit", async () => {
+    const executed: string[] = [];
+    const { orchestrator } = makeOrchestrator(
+      [
+        {
+          tool: "submit_result",
+          args: {
+            summary: "Guessed",
+            findings: [{ claim: "high issue", evidence: [] }],
+            filesRead: [],
+            blockers: [],
+          },
+        },
+        submitTurn,
+      ],
+      {
+        executeTool: async (name) => {
+          executed.push(name);
+          if (name === "file_glob_search") return "backend/tools/callTool.ts";
+          if (name === "read_file_range")
+            return "export function callTool() {}";
+          return "tool output";
+        },
+      },
+    );
     const snapshot = await orchestrator.startRun([
-      { title: "Review", prompt: "Review backend. Return exact file evidence and severity." },
+      {
+        title: "Review",
+        prompt:
+          "Review backend tools. Return exact file evidence and severity.",
+      },
     ]);
     expect(snapshot.workers[0].status).toBe("completed");
     expect(snapshot.workers[0].validationFailures).toBe(1);
-    expect(snapshot.workers[0].toolsCalled).toContain("read_file");
-    expect(snapshot.workers[0].result?.filesRead).toEqual(["backend/tools/callTool.ts"]);
+    expect(executed).toEqual(["file_glob_search", "read_file_range"]);
+    expect(snapshot.workers[0].toolsCalled).toContain("read_file_range");
+    expect(snapshot.workers[0].result?.filesRead).toEqual([
+      "backend/tools/callTool.ts",
+    ]);
   });
 
-  it("blocks evidence-required results when no files are inspected", async () => {
-    const guessed: Turn = { tool: "submit_result", args: { summary: "Guessed", findings: [{ claim: "high issue", evidence: [] }], filesRead: [], blockers: [] } };
-    const { orchestrator } = makeOrchestrator([guessed, guessed, guessed]);
+  it("blocks evidence-required results when the packet cannot gather evidence", async () => {
+    const guessed: Turn = {
+      tool: "submit_result",
+      args: {
+        summary: "Guessed",
+        findings: [{ claim: "high issue", evidence: [] }],
+        filesRead: [],
+        blockers: [],
+      },
+    };
+    const { orchestrator } = makeOrchestrator([guessed, guessed, guessed], {
+      executeTool: async (name) =>
+        name === "file_glob_search"
+          ? "The glob search returned no results."
+          : "0 entries (files and folders) in . (complete)\nNo files/folders found in .",
+    });
     const snapshot = await orchestrator.startRun([
-      { title: "Review", prompt: "Review backend. Return exact file evidence and severity." },
+      {
+        title: "Review",
+        prompt: "Review backend. Return exact file evidence and severity.",
+      },
     ]);
     expect(snapshot.workers[0].status).toBe("blocked");
     expect(snapshot.workers[0].result?.status).toBe("blocked");
-    expect(snapshot.workers[0].result?.blockers.join(" ")).toContain("no read or search tool");
+    expect(snapshot.workers[0].result?.findings).toEqual([]);
+    expect(snapshot.workers[0].result?.blockers.join(" ")).toContain(
+      "evidence packet",
+    );
+    expect(snapshot.workers[0].toolsCalled).toContain("file_glob_search");
+  });
+
+  it("forces read tools, then packet evidence, then submit-only after prose", async () => {
+    const offered: string[][] = [];
+    const toolChoices: unknown[] = [];
+    const prompts: string[] = [];
+    const executed: Array<[string, Record<string, unknown>]> = [];
+    let index = 0;
+    const llm = {
+      title: "Fake Small",
+      model: "fake-small",
+      providerName: "llamarack",
+      apiBase: "http://llamarack:8000/v1/",
+      origin: "local",
+      originName: "llamarack",
+      contextLength: 32768,
+      countTokens: (text: string) => Math.ceil(text.length / 4),
+      async *streamChat(messages: unknown, _signal: AbortSignal, options: any) {
+        index++;
+        offered.push(options.tools.map((tool: any) => tool.function.name));
+        toolChoices.push(options.toolChoice);
+        prompts.push(JSON.stringify(messages));
+        if (index === 1) {
+          yield {
+            role: "assistant",
+            content: "I cannot use tools, here is prose.",
+          };
+        } else {
+          yield {
+            role: "assistant",
+            content: "",
+            toolCalls: [
+              {
+                id: "call-submit",
+                type: "function",
+                function: {
+                  name: "submit_result",
+                  arguments: JSON.stringify({
+                    summary: "Orchestrator inspected",
+                    findings: [
+                      {
+                        claim: "Orchestrator file exists",
+                        evidence: [
+                          {
+                            path: "subagents/orchestrator.ts",
+                            line: 1,
+                            observation: "first packet line",
+                          },
+                        ],
+                      },
+                    ],
+                    filesRead: ["subagents/orchestrator.ts"],
+                    blockers: [],
+                  }),
+                },
+              },
+            ],
+          };
+        }
+        return { role: "assistant", content: "" };
+      },
+    } as never;
+    const readTools = [
+      "ls",
+      "grep_search",
+      "file_glob_search",
+      "read_file",
+      "read_file_range",
+    ].map(
+      (name) =>
+        ({ type: "function", function: { name, parameters: {} } }) as never,
+    );
+    const orchestrator = new SubagentOrchestrator({
+      llm,
+      tools: readTools,
+      executeTool: async (name, args) => {
+        executed.push([name, args]);
+        if (name === "file_glob_search")
+          return "subagents/orchestrator.ts\nsubagents/journal.ts";
+        if (name === "read_file_range")
+          return 'import { randomUUID } from "node:crypto";\nsecond line';
+        return "unused";
+      },
+      verifyEvidenceFile: async () => 100,
+      recordDir: recordDir(),
+    });
+    const snapshot = await orchestrator.startRun([
+      {
+        title: "Review subagents",
+        prompt: "Review the subagents folder. Return exact file evidence.",
+      },
+    ]);
+    const worker = snapshot.workers[0];
+    expect(offered[0]).toEqual([
+      "ls",
+      "grep_search",
+      "file_glob_search",
+      "read_file",
+      "read_file_range",
+    ]);
+    expect(toolChoices[0]).toBe("required");
+    expect(offered[1]).toEqual(["submit_result"]);
+    expect(toolChoices[1]).toBe("required");
+    expect(executed[0]).toEqual([
+      "file_glob_search",
+      { pattern: "subagents/**/*" },
+    ]);
+    expect(executed[1][0]).toBe("read_file_range");
+    expect(prompts[1]).toContain("subagents/orchestrator.ts");
+    expect(prompts[1]).toContain("1: import");
+    expect(prompts[1]).toContain("Cite only packet/inspected paths");
+    expect(worker.status).toBe("completed");
+    expect(worker.modelLocation).toBe("Local");
+    expect(worker.fleet?.origin).toBe("local");
+    expect(worker.fleet?.machine).toBe("Local");
+    expect(worker.result?.filesRead).toEqual([
+      "subagents/journal.ts",
+      "subagents/orchestrator.ts",
+    ]);
+    expect(worker.result?.findings[0].evidence[0].verified).toBe(true);
+  });
+
+  it("packet falls back to ls and read when glob is not advertised", async () => {
+    const executed: string[] = [];
+    const llm = fakeLlm([
+      { text: "prose only" },
+      {
+        tool: "submit_result",
+        args: {
+          summary: "Listed",
+          findings: [
+            {
+              claim: "present",
+              evidence: [
+                { path: "src/present.ts", line: 1, observation: "export" },
+              ],
+            },
+          ],
+          filesRead: ["src/present.ts"],
+          blockers: [],
+        },
+      },
+    ]);
+    const orchestrator = new SubagentOrchestrator({
+      llm,
+      tools: ["ls", "read_file_range"].map(
+        (name) =>
+          ({ type: "function", function: { name, parameters: {} } }) as never,
+      ),
+      executeTool: async (name) => {
+        executed.push(name);
+        return name === "ls"
+          ? "1 entries (files and folders) in src (showing 1-1 of 1, complete)\npresent.ts"
+          : "export const present = true;";
+      },
+      recordDir: recordDir(),
+    });
+    const snapshot = await orchestrator.startRun([
+      {
+        title: "Review src",
+        prompt: "Review the src folder. Return exact file evidence.",
+      },
+    ]);
+    expect(executed).toEqual(["ls", "read_file_range"]);
+    expect(snapshot.workers[0].status).toBe("completed");
+    expect(snapshot.workers[0].result?.filesRead).toEqual(["src/present.ts"]);
+  });
+
+  it("packet discovers a present file when the named relevant file is absent", async () => {
+    const executed: string[] = [];
+    const { orchestrator } = makeOrchestrator(
+      [
+        { text: "prose only" },
+        {
+          tool: "submit_result",
+          args: {
+            summary: "Present inspected",
+            findings: [
+              {
+                claim: "present",
+                evidence: [
+                  { path: "src/present.ts", line: 1, observation: "export" },
+                ],
+              },
+            ],
+            filesRead: ["src/present.ts"],
+            blockers: [],
+          },
+        },
+      ],
+      {
+        executeTool: async (name, args) => {
+          executed.push(
+            `${name}:${String(args.filepath ?? args.pattern ?? "")}`,
+          );
+          if (
+            name === "read_file_range" &&
+            args.filepath === "src/missing.ts"
+          ) {
+            return "src/missing.ts does not exist";
+          }
+          if (name === "file_glob_search") return "src/present.ts";
+          return "export const present = true;";
+        },
+      },
+    );
+    const snapshot = await orchestrator.startRun([
+      {
+        title: "Review missing",
+        prompt: "Inspect `src/missing.ts`. Return exact file evidence.",
+      },
+    ]);
+    expect(executed).toEqual([
+      "read_file_range:src/missing.ts",
+      "file_glob_search:**/*",
+      "read_file_range:src/present.ts",
+    ]);
+    expect(snapshot.workers[0].status).toBe("completed");
+    expect(snapshot.workers[0].result?.filesRead).toEqual(["src/present.ts"]);
   });
 
   it("repairs invalid JSON twice, then fails clearly", async () => {
@@ -536,7 +801,9 @@ describe("SubagentOrchestrator", () => {
 
   it("normalizes substantive prose after failed repairs", async () => {
     const { orchestrator } = makeOrchestrator([
-      { text: "Shared GPU contention is high because parallel agents can exhaust VRAM." },
+      {
+        text: "Shared GPU contention is high because parallel agents can exhaust VRAM.",
+      },
       {
         text: "Shared GPU contention is high because parallel agents can exhaust VRAM and queue interactive work.\nStale affinity is medium because restart recovery can re-pin idle sessions safely.",
       },
@@ -1528,9 +1795,7 @@ describe("worker context isolation and measured queue", () => {
       kvCacheBytesPerToken: 131072,
       routing: {
         deviceIds: ["gpu0"],
-        devices: [
-          { id: "gpu0", vramFreeMiB: 5192, vramTotalMiB: 8192 },
-        ],
+        devices: [{ id: "gpu0", vramFreeMiB: 5192, vramTotalMiB: 8192 }],
       },
       countTokens: (text: string) => Math.ceil(text.length / 4),
       async *streamChat(messages: any[], _signal: unknown, options: any) {
@@ -1602,9 +1867,9 @@ describe("worker context isolation and measured queue", () => {
       expect(worker.fleet?.context?.evidence?.measuredSlots).toBe(1);
       expect(worker.modelLocation).toBe("Local");
     }
-    const queued = snapshots.flatMap((entry) => entry.workers).find(
-      (worker) => worker.workerId === "b" && worker.waitingReason,
-    );
+    const queued = snapshots
+      .flatMap((entry) => entry.workers)
+      .find((worker) => worker.workerId === "b" && worker.waitingReason);
     expect(queued?.waitingReason).toContain("32768 token slot");
     expect(queued?.fleet?.context?.queued).toBe(true);
   });

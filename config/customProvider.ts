@@ -303,7 +303,9 @@ export function addCustomProviderModel(
 
   const modelEntry: Record<string, unknown> = {
     name: requestedName,
-    provider: ["ollama", "llamarack", "llama.cpp"].includes(input.provider ?? "")
+    provider: ["ollama", "llamarack", "llama.cpp"].includes(
+      input.provider ?? "",
+    )
       ? input.provider
       : "openai",
     model: input.model.trim(),
@@ -314,7 +316,16 @@ export function addCustomProviderModel(
       : {}),
     ...(input.origin === "ssh"
       ? { origin: "ssh", originName: input.originName?.trim() || requestedName }
-      : {}),
+      : input.origin === "local" ||
+          input.origin === "remote" ||
+          input.origin === "cloud"
+        ? {
+            origin: input.origin,
+            ...(input.originName?.trim()
+              ? { originName: input.originName.trim() }
+              : {}),
+          }
+        : {}),
     ...(input.origin === "ssh" &&
     ["llamarack", "llama.cpp"].includes(input.provider ?? "")
       ? {
@@ -439,8 +450,14 @@ function toInfo(entry: any): CustomProviderModelInfo {
     ...(typeof entry.contextLength === "number" && entry.contextLength > 0
       ? { contextLength: entry.contextLength }
       : {}),
-    ...(entry.origin === "ssh"
-      ? { origin: "ssh" as const, originName: String(entry.originName ?? "") }
+    ...(entry.origin === "ssh" ||
+    entry.origin === "local" ||
+    entry.origin === "remote" ||
+    entry.origin === "cloud"
+      ? {
+          origin: entry.origin as "local" | "ssh" | "remote" | "cloud",
+          originName: String(entry.originName ?? ""),
+        }
       : {}),
     hasKey: apiKey !== "",
     ...(apiKey !== "" && !parseSecretRefName(apiKey)

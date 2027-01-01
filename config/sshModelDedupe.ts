@@ -34,7 +34,7 @@ export function dedupeSshDuplicates(models: BaseLLM[]): BaseLLM[] {
   }
   if (!sshByKey.size) return models;
   return models.filter((m) => {
-    if (m.origin === "ssh") return true;
+    if (m.origin === "ssh" || m.origin === "local") return true;
     const hostSuffix = m.title?.match(/\(([^()]+)\)$/)?.[1]?.trim();
     const ssh =
       sshByKey.get(endpointKey(m)) ??
@@ -78,7 +78,7 @@ export function dedupeSshDuplicates(models: BaseLLM[]): BaseLLM[] {
  */
 export function markTunnelModels(models: BaseLLM[]): BaseLLM[] {
   for (const m of models) {
-    if (m.origin === "ssh" || m.providerName !== "ollama") continue;
+    if (m.origin || m.providerName !== "ollama") continue;
     try {
       const url = new URL(m.apiBase ?? "");
       const loopback = ["localhost", "127.0.0.1", "::1"].includes(url.hostname);

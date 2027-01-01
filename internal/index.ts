@@ -725,7 +725,7 @@ export interface LLMOptions {
   envSecretLocations?: Record<string, string>;
   apiBase?: string;
   /** Display-only origin, e.g. an SSH tunnel to another machine. */
-  origin?: "ssh";
+  origin?: "local" | "ssh" | "remote" | "cloud";
   originName?: string;
   unavailable?: boolean;
 
@@ -1292,7 +1292,7 @@ export interface ModelDescription {
   hasKey?: boolean;
 
   apiBase?: string;
-  origin?: "ssh";
+  origin?: "local" | "ssh" | "remote" | "cloud";
   originName?: string;
   unavailable?: boolean;
   apiKeyLocation?: string;

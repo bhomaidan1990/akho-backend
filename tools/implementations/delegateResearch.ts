@@ -50,6 +50,7 @@ import { LLMConfigurationStatuses } from "../../internal/llm/constants";
 
 import {
   fleetContextForModel,
+  fleetMachineForModel,
   modelLocation,
   registerOrchestrator,
   SubagentOrchestrator,
@@ -106,20 +107,7 @@ import { ToolImpl } from ".";
  * executor, so this never leaks capacity.
  */
 
-
-export function fleetMachineForModel(llm: ILLM): string {
-  const origin = modelOrigin(llm);
-  if (origin === "ssh") return llm.originName?.trim() ?? "";
-  if (origin === "remote") {
-    if (llm.originName?.trim()) return llm.originName.trim();
-    try {
-      return new URL(llm.apiBase ?? "").hostname || "remote";
-    } catch {
-      return "remote";
-    }
-  }
-  return origin ?? "unknown";
-}
+export { fleetMachineForModel };
 
 export function workerMinContextTokens(config: {
   experimental?: { workerCapacity?: { minContextTokens?: number } };
@@ -148,8 +136,12 @@ export function measuredCapacityForModel(
 
 function fleetModelEligible(llm: ILLM, selected: ILLM): boolean {
   const origin = modelOrigin(llm);
-  if (origin !== "local" && origin !== "ssh" && origin !== "remote") return false;
-  if (origin === "ssh" && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(llm.originName?.trim() ?? "")) {
+  if (origin !== "local" && origin !== "ssh" && origin !== "remote")
+    return false;
+  if (
+    origin === "ssh" &&
+    !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(llm.originName?.trim() ?? "")
+  ) {
     return false;
   }
   if (!llm.model?.trim() || llm.model === "AUTODETECT") return false;
@@ -157,9 +149,14 @@ function fleetModelEligible(llm: ILLM, selected: ILLM): boolean {
   const endpoint = globalInferenceRegistry
     .snapshot()
     .endpoints.find((entry) =>
-      entry.models.some((model) => model.selectionId === modelSelectionKey(llm)),
+      entry.models.some(
+        (model) => model.selectionId === modelSelectionKey(llm),
+      ),
     );
-  if (endpoint && (!endpoint.connected || !endpoint.healthy || endpoint.identityConflict)) {
+  if (
+    endpoint &&
+    (!endpoint.connected || !endpoint.healthy || endpoint.identityConflict)
+  ) {
     return false;
   }
   if (llm === selected) return true;
@@ -226,7 +223,11 @@ export function autoFleetEnabled(args: {
   if (args.internalAutoFleet !== undefined) return args.internalAutoFleet;
   if (args.modelRoutingEnabled) return false;
   const machines = new Set(
-    fleetPlacementModels(args.models, args.selected, args.allowLegacyFallback).map(fleetMachineForModel),
+    fleetPlacementModels(
+      args.models,
+      args.selected,
+      args.allowLegacyFallback,
+    ).map(fleetMachineForModel),
   );
   machines.delete("");
   return machines.size >= 2;
@@ -284,8 +285,18 @@ export function chooseFleetModel(args: {
         const measuredA = measuredCapacityForModel(a, args.minContextTokens);
         const measuredB = measuredCapacityForModel(b, args.minContextTokens);
         return (
-          providerPriorityRank(a.providerName, a.apiBase, a.origin, a.originName) -
-            providerPriorityRank(b.providerName, b.apiBase, b.origin, b.originName) ||
+          providerPriorityRank(
+            a.providerName,
+            a.apiBase,
+            a.origin,
+            a.originName,
+          ) -
+            providerPriorityRank(
+              b.providerName,
+              b.apiBase,
+              b.origin,
+              b.originName,
+            ) ||
           measuredB.score - measuredA.score ||
           measuredB.allocatedTokens - measuredA.allocatedTokens ||
           (fleetModelContext(b) ?? 0) - (fleetModelContext(a) ?? 0) ||
@@ -307,7 +318,12 @@ export function chooseFleetModel(args: {
         load: assigned / capacity,
         assigned,
         capacity,
-        providerRank: providerPriorityRank(sorted[0].providerName, sorted[0].apiBase, sorted[0].origin, sorted[0].originName),
+        providerRank: providerPriorityRank(
+          sorted[0].providerName,
+          sorted[0].apiBase,
+          sorted[0].origin,
+          sorted[0].originName,
+        ),
         score: measured.score,
         slots: measured.slots,
       };
@@ -404,8 +420,7 @@ export const delegateResearchImpl: ToolImpl = async (args, extras) => {
       models: fleetModels,
       selected: extras.llm,
       allowLegacyFallback:
-        extras.config.experimental?.modelRouting
-          ?.allowLegacyProviderFallback,
+        extras.config.experimental?.modelRouting?.allowLegacyProviderFallback,
     });
     const assignedByMachine = new Map<string, number>();
     const attemptTasks = tasks
@@ -448,8 +463,7 @@ export const delegateResearchImpl: ToolImpl = async (args, extras) => {
           ),
           llm,
           capacitySnapshot: capacitySnapshotForModel(llm, extras.config, {
-            explicitMaxWorkers:
-              extras.config.experimental?.subagentsMaxWorkers,
+            explicitMaxWorkers: extras.config.experimental?.subagentsMaxWorkers,
           }),
         };
       })
@@ -654,13 +668,19 @@ async function delegatePlanImpl(
         repairedPlan &&
         typeof repairedPlan === "object" &&
         Array.isArray((repairedPlan as { subtasks?: unknown }).subtasks)
-          ? (repairedPlan as { subtasks: { id?: string; budget?: { contextTokens?: number }; requiredReadCapabilities?: string[] }[] }).subtasks.map(
-              (task) => ({
-                id: task.id,
-                contextTokens: task.budget?.contextTokens,
-                capabilities: task.requiredReadCapabilities,
-              }),
-            )
+          ? (
+              repairedPlan as {
+                subtasks: {
+                  id?: string;
+                  budget?: { contextTokens?: number };
+                  requiredReadCapabilities?: string[];
+                }[];
+              }
+            ).subtasks.map((task) => ({
+              id: task.id,
+              contextTokens: task.budget?.contextTokens,
+              capabilities: task.requiredReadCapabilities,
+            }))
           : [],
       errors:
         initialValidation && !initialValidation.ok
@@ -714,7 +734,8 @@ async function delegatePlanImpl(
     const allowed = extras.config.experimental?.modelRouting?.allowedOrigins;
     if (!allowed?.length) return extras.config.modelsByRole.chat;
     return extras.config.modelsByRole.chat.filter(
-      (llm) => llm === extras.llm || allowed.includes(modelOrigin(llm) as never),
+      (llm) =>
+        llm === extras.llm || allowed.includes(modelOrigin(llm) as never),
     );
   };
   const autoFleet = autoFleetEnabled({
@@ -781,11 +802,8 @@ async function delegatePlanImpl(
         fleetPlacementModels(
           fleetModels(),
           extras.llm,
-          extras.config.experimental?.modelRouting
-            ?.allowLegacyProviderFallback,
-        ).includes(
-          existing.llm,
-        )
+          extras.config.experimental?.modelRouting?.allowLegacyProviderFallback,
+        ).includes(existing.llm)
       ) {
         return existing;
       }
@@ -832,15 +850,17 @@ async function delegatePlanImpl(
       const assignedByMachine = new Map<string, number>();
       for (const assignment of taskAssignments.values()) {
         const machine = fleetMachineForModel(assignment.llm);
-        assignedByMachine.set(machine, (assignedByMachine.get(machine) ?? 0) + 1);
+        assignedByMachine.set(
+          machine,
+          (assignedByMachine.get(machine) ?? 0) + 1,
+        );
       }
       llm = chooseFleetModel({
         task,
         models: fleetModels(),
         selected: extras.llm,
         allowLegacyFallback:
-          extras.config.experimental?.modelRouting
-            ?.allowLegacyProviderFallback,
+          extras.config.experimental?.modelRouting?.allowLegacyProviderFallback,
         assignedByMachine,
         workerCount: validation.plan.subtasks.length,
         minContextTokens: workerMinContextTokens(extras.config),
@@ -1035,7 +1055,11 @@ async function delegatePlanImpl(
           provenance?.endpointId,
         origin:
           live?.fleet?.origin ??
-          (workerLlm ? (modelOrigin(workerLlm) ?? "unknown") : provenance ? "local" : "unknown"),
+          (workerLlm
+            ? (modelOrigin(workerLlm) ?? "unknown")
+            : provenance
+              ? "local"
+              : "unknown"),
         endpointId:
           live?.fleet?.endpointId ??
           provenance?.endpointId ??
@@ -1050,7 +1074,8 @@ async function delegatePlanImpl(
           live?.fleet?.instanceId ??
           provenance?.instanceId ??
           workerLlm?.routing?.instanceId,
-        modelId: live?.fleet?.modelId ?? provenance?.modelId ?? workerLlm?.model,
+        modelId:
+          live?.fleet?.modelId ?? provenance?.modelId ?? workerLlm?.model,
         modelTitle:
           live?.fleet?.modelTitle ??
           workerLlm?.title ??
@@ -1102,7 +1127,9 @@ async function delegatePlanImpl(
         toolsCalled: live?.toolsCalled ?? [],
         validationFailures: live?.validationFailures ?? 0,
         waitingReason:
-          record?.waitingReason ?? live?.fleet?.context?.queueReason ?? fleet?.context?.queueReason,
+          record?.waitingReason ??
+          live?.fleet?.context?.queueReason ??
+          fleet?.context?.queueReason,
         ...((live?.scheduling ?? assignment?.scheduling)
           ? {
               scheduling: {
@@ -1204,16 +1231,23 @@ async function delegatePlanImpl(
     const depthOf = (taskId: string, seen = new Set<string>()): number => {
       if (seen.has(taskId)) return 0;
       seen.add(taskId);
-      const task = validation.plan.subtasks.find((entry) => entry.id === taskId);
+      const task = validation.plan.subtasks.find(
+        (entry) => entry.id === taskId,
+      );
       if (!task || task.dependencies.length === 0) return 0;
-      return 1 + Math.max(...task.dependencies.map((dep) => depthOf(dep, seen)));
+      return (
+        1 + Math.max(...task.dependencies.map((dep) => depthOf(dep, seen)))
+      );
     };
     const assignmentOrder = [...validation.order].sort(
       (a, b) => depthOf(a) - depthOf(b),
     );
     for (const taskId of assignmentOrder) {
-      const task = validation.plan.subtasks.find((entry) => entry.id === taskId);
-      if (!task || isLocalDelegationEligible(task, task.context ?? "")) continue;
+      const task = validation.plan.subtasks.find(
+        (entry) => entry.id === taskId,
+      );
+      if (!task || isLocalDelegationEligible(task, task.context ?? ""))
+        continue;
       try {
         await resolveTaskAssignment(task, recordsById);
       } catch {
@@ -1223,7 +1257,9 @@ async function delegatePlanImpl(
   }
   emit();
 
-  const localWorkspaceDirs = await extras.ide.getWorkspaceDirs().catch(() => []);
+  const localWorkspaceDirs = await extras.ide
+    .getWorkspaceDirs()
+    .catch(() => []);
   const resolveLocalSwarmCallTool = () =>
     findLocalSwarmToolCaller(localWorkspaceDirs);
   const nativeRunner = createPhaseASubtaskRunner({
@@ -1265,7 +1301,8 @@ async function delegatePlanImpl(
   const runner = createLocalDelegationSubtaskRunner({
     nativeRunner,
     resolveCallTool: resolveLocalSwarmCallTool,
-    resolveEndpoint: (kind, endpointId) => findLocalSwarmEndpoint(localWorkspaceDirs, kind, endpointId),
+    resolveEndpoint: (kind, endpointId) =>
+      findLocalSwarmEndpoint(localWorkspaceDirs, kind, endpointId),
     journal,
     runId,
     sessionId: extras.sessionId,

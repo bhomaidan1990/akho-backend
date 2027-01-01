@@ -256,7 +256,9 @@ describe("delegate_research decomposition plan path", () => {
       expect(parsed.workers).toHaveLength(3);
       for (const worker of parsed.workers) {
         expect(worker.toolsAllowed).not.toContain("file_glob_search");
-        expect(worker.fleet.context.allocatedTokens).toBeGreaterThanOrEqual(32768);
+        expect(worker.fleet.context.allocatedTokens).toBeGreaterThanOrEqual(
+          32768,
+        );
       }
       expect(toolsSeen.flat()).not.toContain("file_glob_search");
     } finally {
@@ -850,9 +852,8 @@ describe("delegate_research decomposition plan path", () => {
 describe("delegate_research auto fleet placement", () => {
   it("runs independent workers concurrently across live local and SSH machines only", async () => {
     process.env.CONTINUE_GLOBAL_DIR = "/tmp/akho-fleet-test-empty";
-    const { delegateResearchImpl, fleetPlacementModels } = await import(
-      "./delegateResearch"
-    );
+    const { delegateResearchImpl, fleetPlacementModels } =
+      await import("./delegateResearch");
     let active = 0;
     let maxActive = 0;
     const started: string[] = [];
@@ -970,9 +971,10 @@ describe("delegate_research auto fleet placement", () => {
       capabilities: undefined,
     });
     expect(
-      fleetPlacementModels([local, sshUnknownTools, noTools] as never, local as never).map(
-        (model: { model: string }) => model.model,
-      ),
+      fleetPlacementModels(
+        [local, sshUnknownTools, noTools] as never,
+        local as never,
+      ).map((model: { model: string }) => model.model),
     ).toEqual(["model-local", "model-ssh-unknown-tools"]);
 
     const fleetPlan = {
@@ -1019,7 +1021,7 @@ describe("delegate_research auto fleet placement", () => {
     const machines = parsed.workers.map(
       (worker: { fleet?: { machine: string } }) => worker.fleet?.machine,
     );
-    expect(new Set(machines)).toEqual(new Set(["local", "gpu-box"]));
+    expect(new Set(machines)).toEqual(new Set(["Local", "gpu-box"]));
     for (const worker of parsed.workers) {
       expect(worker.fleet).toMatchObject({
         agentId: worker.workerId,
@@ -1121,7 +1123,7 @@ describe("delegate_research auto fleet placement", () => {
     expect(maxActive).toBe(2);
     expect(
       new Set(parsed.workers.map((worker: any) => worker.fleet?.machine)),
-    ).toEqual(new Set(["gpu-box", "local"]));
+    ).toEqual(new Set(["gpu-box", "Local"]));
     expect(
       new Set(parsed.workers.map((worker: any) => worker.scheduling?.poolKey)),
     ).toEqual(
@@ -1146,7 +1148,8 @@ describe("delegate_research auto fleet placement", () => {
 
 describe("chooseFleetModel placement discipline", () => {
   it("uses a live local tool model with a smaller window instead of pinning every worker to the selected SSH model", async () => {
-    const { chooseFleetModel } = await import("./delegateResearch");
+    const { chooseFleetModel, fleetMachineForModel } =
+      await import("./delegateResearch");
     const base = {
       providerName: "ollama",
       capabilities: { tools: true, uploadImage: false },
@@ -1181,13 +1184,15 @@ describe("chooseFleetModel placement discipline", () => {
         assignedByMachine: assigned,
         capacityForMachine: () => 1,
       }) as unknown as { title: string; origin?: string; originName?: string };
-      picks.push(picked.origin === "ssh" ? picked.originName! : "local");
+      picks.push(fleetMachineForModel(picked as never));
       const machine = picks[picks.length - 1];
       assigned.set(machine, (assigned.get(machine) ?? 0) + 1);
     }
-    expect(picks).toContain("local");
+    expect(picks).toContain("Local");
     expect(picks).toContain("ai-pc");
-    expect(picks.filter((pick) => pick === "local").length).toBeGreaterThanOrEqual(1);
+    expect(
+      picks.filter((pick) => pick === "Local").length,
+    ).toBeGreaterThanOrEqual(1);
   });
 });
 
@@ -1242,20 +1247,62 @@ describe("measured fleet placement majority", () => {
       assigned.set(machine, (assigned.get(machine) ?? 0) + 1);
     }
     expect(picks.filter((pick) => pick === "remote-box").length).toBe(3);
-    expect(picks.filter((pick) => pick === "local").length).toBe(1);
+    expect(picks.filter((pick) => pick === "Local").length).toBe(1);
   });
 });
 
 describe("fleet provider priority", () => {
   it("auto fleet chooses preferred over legacy and does not silently fall back", async () => {
     const { chooseFleetModel } = await import("./delegateResearch");
-    const base = { capabilities: { tools: true }, getConfigurationStatus: () => LLMConfigurationStatuses.VALID, trainedContextLength: 128000, knownContextLength: 32768 };
-    const legacy = { ...base, title: "legacy", model: "m-legacy", providerName: "ollama", apiBase: "http://127.0.0.1:18100", origin: "ssh", originName: "remote-box" };
-    const preferred = { ...base, title: "preferred", model: "m-pref", providerName: "llamarack", apiBase: "http://llamarack:8000/v1/" };
-    const args = { task: { budget: { contextTokens: 32768 } }, assignedByMachine: new Map(), capacityForMachine: () => 4, workerCount: 3 };
-    expect(chooseFleetModel({ ...args, models: [legacy, preferred] as never, selected: preferred as never })).toBe(preferred);
+    const base = {
+      capabilities: { tools: true },
+      getConfigurationStatus: () => LLMConfigurationStatuses.VALID,
+      trainedContextLength: 128000,
+      knownContextLength: 32768,
+    };
+    const legacy = {
+      ...base,
+      title: "legacy",
+      model: "m-legacy",
+      providerName: "ollama",
+      apiBase: "http://127.0.0.1:18100",
+      origin: "ssh",
+      originName: "remote-box",
+    };
+    const preferred = {
+      ...base,
+      title: "preferred",
+      model: "m-pref",
+      providerName: "llamarack",
+      apiBase: "http://llamarack:8000/v1/",
+    };
+    const args = {
+      task: { budget: { contextTokens: 32768 } },
+      assignedByMachine: new Map(),
+      capacityForMachine: () => 4,
+      workerCount: 3,
+    };
+    expect(
+      chooseFleetModel({
+        ...args,
+        models: [legacy, preferred] as never,
+        selected: preferred as never,
+      }),
+    ).toBe(preferred);
     const down = { ...preferred, unavailable: true };
-    expect(chooseFleetModel({ ...args, models: [legacy, down] as never, selected: preferred as never })).toBe(preferred);
-    expect(chooseFleetModel({ ...args, models: [legacy, down] as never, selected: legacy as never })).toBe(legacy);
+    expect(
+      chooseFleetModel({
+        ...args,
+        models: [legacy, down] as never,
+        selected: preferred as never,
+      }),
+    ).toBe(preferred);
+    expect(
+      chooseFleetModel({
+        ...args,
+        models: [legacy, down] as never,
+        selected: legacy as never,
+      }),
+    ).toBe(legacy);
   });
 });

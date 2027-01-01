@@ -41,7 +41,7 @@ export interface AddCustomProviderModelInput {
    * "llama.cpp" preserve the preferred local inference provider for
    * SSH-tunneled llama.cpp. Default "openai". */
   provider?: "openai" | "ollama" | "llamarack" | "llama.cpp";
-  origin?: "ssh";
+  origin?: "local" | "ssh" | "remote" | "cloud";
   originName?: string;
 }
 
@@ -74,7 +74,7 @@ export interface CustomProviderIdentity {
 export interface CustomProviderModelInfo extends CustomProviderIdentity {
   provider?: string;
   contextLength?: number;
-  origin?: "ssh";
+  origin?: "local" | "ssh" | "remote" | "cloud";
   originName?: string;
   hasKey: boolean;
   plaintextKey?: boolean;

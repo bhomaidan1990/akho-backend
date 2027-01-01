@@ -473,6 +473,8 @@ function detailLines(
 ): Record<string, unknown> {
   if (!detail && !override) return {};
   const extra = { ...(detail?.extra ?? {}) };
+  delete extra.origin;
+  delete extra.originName;
   const defaultCompletionOptions = {
     ...((extra.defaultCompletionOptions as
       Record<string, unknown> | undefined) ?? {}),
@@ -517,6 +519,7 @@ function modelIdentity(entry: Record<string, unknown>): string {
     entry.model,
     entry.name,
     entry.apiBase ?? "",
+    entry.origin ?? "",
     entry.originName ?? "",
   ].join("|");
 }
@@ -555,6 +558,7 @@ export function appConfigYaml(
       ...(llamarackUrl ? { apiBase: llamarackUrl } : {}),
       ...(hasLlamarackKey ? { apiKey: secretRef(llamarackKeyName) } : {}),
       ...detailLines(appConfig?.localModelDetail, undefined),
+      origin: "local",
     });
   }
   for (const provider of providers) {
