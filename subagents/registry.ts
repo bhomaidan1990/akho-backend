@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import type { WorkerRunSnapshot } from "../internal/subagents/workerResult";
 import {
+  deriveAttemptId,
   emptyWorkerResult,
   TERMINAL_WORKER_STATUSES,
 } from "../internal/subagents/workerResult";
@@ -33,6 +34,7 @@ import type { ReconciledRun } from "./journal";
 export interface AsyncRunRef {
   runRef: string;
   runId?: string;
+  attemptIds: Record<string, string>;
   attempt: number;
   parentRunRef?: string;
   /** Parent chat session that launched the run, when known. */
@@ -61,7 +63,7 @@ interface RegistryEntry {
 }
 
 function cloneRef(ref: AsyncRunRef): AsyncRunRef {
-  return { ...ref, workerIds: [...ref.workerIds] };
+  return { ...ref, workerIds: [...ref.workerIds], attemptIds: { ...ref.attemptIds } };
 }
 
 const RETRYABLE_STATUSES = new Set([
@@ -117,6 +119,7 @@ export class AsyncRunRegistry {
     }
     const ref: AsyncRunRef = {
       runRef: randomUUID(),
+      attemptIds: {},
       attempt: input.attempt ?? 1,
       parentRunRef: input.parentRunRef,
       parentSessionId: input.parentSessionId,
@@ -268,7 +271,7 @@ export class AsyncRunRegistry {
         const before = previous.get(worker.workerId);
         return before && TERMINAL_WORKER_STATUSES.has(before.status)
           ? before
-          : { ...worker, attempt: entry.ref.attempt };
+          : { ...worker, attempt: entry.ref.attempt, attemptId: worker.attemptId ?? deriveAttemptId(snapshot.runId, worker.workerId, entry.ref.attempt) };
       });
     for (const workerId of entry.ref.workerIds) {
       const before = previous.get(workerId);
@@ -283,6 +286,7 @@ export class AsyncRunRegistry {
     );
     entry.snapshot = structuredClone({ ...snapshot, workers });
     entry.ref.runId = snapshot.runId;
+    entry.ref.attemptIds = Object.fromEntries(workers.map((w) => [w.workerId, w.attemptId ?? deriveAttemptId(snapshot.runId, w.workerId, entry.ref.attempt)]));
     this.byRunId.set(snapshot.runId, entry);
   }
 
@@ -478,6 +482,7 @@ export class AsyncRunRegistry {
         });
         existing.snapshot = structuredClone({ ...input.snapshot, workers });
         existing.ref.workerIds = workers.map((worker) => worker.workerId);
+        existing.ref.attemptIds = Object.fromEntries(workers.map((w) => [w.workerId, w.attemptId ?? deriveAttemptId(input.runId, w.workerId, input.attempt)]));
         existing.settled = true;
         existing.settledAt ??= Date.now();
       }
@@ -486,6 +491,7 @@ export class AsyncRunRegistry {
     const ref: AsyncRunRef = {
       runRef: input.runRef ?? randomUUID(),
       runId: input.runId,
+      attemptIds: Object.fromEntries(input.snapshot.workers.map((w) => [w.workerId, w.attemptId ?? deriveAttemptId(input.runId, w.workerId, input.attempt)])),
       attempt: input.attempt,
       workerIds: input.snapshot.workers.map((worker) => worker.workerId),
       duplicate: false,
@@ -529,6 +535,7 @@ export class AsyncRunRegistry {
           createdAt: run.createdAt,
           workers: run.workers.map((worker) => ({
             workerId: worker.workerId,
+            attemptId: worker.attemptId ?? deriveAttemptId(run.runId, worker.workerId, run.attempt),
             attempt: run.attempt,
             title: worker.title,
             status: (TERMINAL_WORKER_STATUSES.has(worker.status as never)

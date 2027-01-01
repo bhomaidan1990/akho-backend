@@ -202,6 +202,7 @@ export interface DelegatedResult {
   text: string;
   reason: string;
   provenance: "local-swarm-mcp";
+  attemptId?: string;
   externalTaskId?: string;
   endpointId?: string;
   deviceId?: string;
@@ -314,6 +315,7 @@ export interface DelegationHooks {
 }
 
 export interface DelegationDurableState {
+  attemptId?: string;
   externalTaskId?: string;
   endpointId?: string;
   deviceId?: string;
