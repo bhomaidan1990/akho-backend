@@ -380,6 +380,7 @@ export function backendNamesFromToolResult(result: unknown): string[] {
       const text = value.replace(/^\[UNTRUSTED[^\]]*\]\s*/, "");
       try { collect(JSON.parse(text)); } catch {
         for (const line of text.split(/\r?\n/)) {
+          if (/\b(unhealthy|disabled|offline|unavailable)\b/i.test(line)) continue;
           const match = line.trim().match(/^(?:[-*]\s*)?(?:backend[:=]\s*)?([A-Za-z0-9][A-Za-z0-9._-]{0,79})(?:\s*\(|\s+-\s|\s*:|\s*$)/);
           if (match && !/^(backends?|available|name|model|status)$/i.test(match[1])) names.add(match[1]);
         }
@@ -387,8 +388,14 @@ export function backendNamesFromToolResult(result: unknown): string[] {
     } else if (Array.isArray(value)) value.forEach(collect);
     else if (value && typeof value === "object") {
       const record = value as Record<string, unknown>;
-      for (const key of ["name", "backend", "id"]) {
-        if (valid(record[key]) && (key !== "id" || record.backend !== undefined || record.name !== undefined)) names.add(record[key]);
+      const negative = record.healthy === false || record.enabled === false ||
+        record.available === false || record.connected === false || record.disabled === true ||
+        ["status", "state", "health"].some((key) =>
+          typeof record[key] === "string" &&
+          /^(unhealthy|disabled|down|offline|unavailable|error)$/i.test(record[key] as string));
+      if (!negative && (record.name !== undefined || record.backend !== undefined)) {
+        const candidates = [record.backend, record.name].filter((v) => v !== undefined);
+        if (candidates.every(valid) && new Set(candidates).size === 1) names.add(candidates[0] as string);
       }
       for (const key of ["backends", "result", "output", "text", "content", "structuredContent"]) collect(record[key]);
     }

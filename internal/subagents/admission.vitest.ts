@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { ReservationManager, requirementFromSnapshot } from "./admission";
+import { globalAdmissionManager, ReservationManager, requirementFromSnapshot } from "./admission";
 import { resolveCapacity } from "./capacityTelemetry";
 
 describe("ReservationManager", () => {
@@ -20,6 +20,24 @@ describe("ReservationManager", () => {
     expect(manager.activeCount("p")).toBe(0);
     const b = manager.tryAcquire("b", [{ poolKey: "p", capacity: 1 }]);
     expect(b.ok).toBe(true);
+  });
+
+  it("per-reservation lease on global manager, interactive no lease gap-D", () => {
+    let now = 1000;
+    const manager = new ReservationManager({ now: () => now });
+    const bg = manager.tryAcquire("bg", [{ poolKey: "p", capacity: 2 }], { leaseMs: 100, priority: "background" });
+    const interactive = manager.tryAcquire("interactive", [{ poolKey: "p", capacity: 2 }], { leaseMs: 0, priority: "interactive" });
+    expect(bg.ok && interactive.ok).toBe(true);
+    now = 1200;
+    expect(manager.activeCount("p")).toBe(1);
+    expect(manager.snapshot()[0].holders).toEqual(["interactive"]);
+    const global = globalAdmissionManager.tryAcquire("gap-d-global", [{ poolKey: "gap-d-pool", capacity: 1 }], { priority: "background" });
+    expect(global.ok).toBe(true);
+    if (global.ok) {
+      expect(global.reservation.leaseExpiresAt).toBeGreaterThan(Date.now());
+      expect(global.reservation.renew()).toBe(true);
+      global.reservation.release();
+    }
   });
 
   it("acquires all pools atomically or none, with a wait reason", () => {
