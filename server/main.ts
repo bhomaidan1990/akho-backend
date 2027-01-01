@@ -1744,7 +1744,7 @@ export function createBackendServer(options: ServerOptions) {
             purgeSshProviderModels(machine.host);
           } catch {}
           for (const manager of managers.values()) {
-            void manager.restart().catch(() => undefined);
+            void manager.restartWhenIdle().catch(() => undefined);
           }
           sshLog(`ssh disconnect succeeded host=${machine.host}`);
           return sendJson(res, 200, {
@@ -2038,7 +2038,7 @@ export function createBackendServer(options: ServerOptions) {
           } catch {}
         }
         for (const manager of managers.values()) {
-          void manager.restart().catch(() => undefined);
+          void manager.restartWhenIdle().catch(() => undefined);
         }
         child.on("exit", () => {
           if (sshTunnels.get(key)?.child !== child) return;
@@ -2049,7 +2049,7 @@ export function createBackendServer(options: ServerOptions) {
             purgeSshProviderModels(machine.host);
           } catch {}
           for (const manager of managers.values()) {
-            void manager.restart().catch(() => undefined);
+            void manager.restartWhenIdle().catch(() => undefined);
           }
         });
         return sendJson(res, 200, {
@@ -2090,7 +2090,7 @@ export function createBackendServer(options: ServerOptions) {
           });
         }
         for (const manager of managers.values()) {
-          void manager.restart().catch(() => undefined);
+          void manager.restartWhenIdle().catch(() => undefined);
         }
         return sendJson(res, 201, { ok: true, names: secrets.names() });
       }

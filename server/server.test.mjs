@@ -49,16 +49,21 @@ function mockOllama() {
             done: false,
           }) + "\n",
         );
-        return res.end(
-          JSON.stringify({
-            model: "mock-model",
-            message: { role: "assistant", content: "reply" },
-            done: true,
-            done_reason: "stop",
-            prompt_eval_count: 3,
-            eval_count: 2,
-          }) + "\n",
-        );
+        const finish = () =>
+          res.end(
+            JSON.stringify({
+              model: "mock-model",
+              message: { role: "assistant", content: "reply" },
+              done: true,
+              done_reason: "stop",
+              prompt_eval_count: 3,
+              eval_count: 2,
+            }) + "\n",
+          );
+        if (body.includes("slow-ssh-restart")) {
+          return setTimeout(finish, 1500);
+        }
+        return finish();
       }
       res.statusCode = 404;
       res.end("{}");
@@ -1037,6 +1042,99 @@ test("backend server health, auth, workspace files, websocket streamChat", async
       0,
       "stream chunks must go only to the requesting client",
     );
+    const generationBefore = Math.max(
+      0,
+      ...messages
+        .filter((m) => m.messageType === "akho/engineState")
+        .map((m) => m.data?.generation ?? 0),
+    );
+    const waitForMessage = async (predicate, label) => {
+      for (let i = 0; i < 150; i++) {
+        const found = messages.find(predicate);
+        if (found) return found;
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      throw new Error(
+        `${label} timeout; messages: ${JSON.stringify(messages).slice(-2000)} log: ${log.slice(-2000)}`,
+      );
+    };
+    ws.send(
+      JSON.stringify({
+        messageType: "llm/streamChat",
+        messageId: "req-slow",
+        data: {
+          messages: [{ role: "user", content: "slow-ssh-restart" }],
+          completionOptions: {},
+          title: "Mock Model",
+        },
+        schemaVersion: 1,
+        workspaceId: id,
+      }),
+    );
+    await waitForMessage(
+      (m) => m.messageId === "req-slow" && m.data?.done === false,
+      "slow stream chunk",
+    );
+    const disconnectDuring = await fetch(`${base}/api/ssh/connect`, {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({
+        host: "key-box",
+        user: "key-user",
+        provider: "llamarack",
+        remotePort: 8888,
+        disconnect: true,
+      }),
+    });
+    assert.equal(disconnectDuring.status, 200);
+    const secretDuring = await fetch(`${base}/api/secrets`, {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({ name: "CUSTOM_TEST_API_KEY", value: "rotated" }),
+    });
+    assert.equal(secretDuring.status, 201);
+    const slowFinal = await waitForMessage(
+      (m) => m.messageId === "req-slow" && m.data?.done,
+      "slow stream final",
+    );
+    assert.equal(
+      slowFinal.data.status,
+      "success",
+      JSON.stringify(messages).slice(-2000) + " log: " + log.slice(-2000),
+    );
+    assert.ok(
+      !messages.some(
+        (m) =>
+          m.messageId === "req-slow" &&
+          /Engine (stopped|restarting)/.test(m.data?.error ?? ""),
+      ),
+      "SSH disconnect and secrets save must not reject a pending request",
+    );
+    await waitForMessage(
+      (m) =>
+        m.messageType === "akho/engineState" &&
+        m.data?.state === "ready" &&
+        (m.data?.generation ?? 0) > generationBefore,
+      "engine restart after settle",
+    );
+    ws.send(
+      JSON.stringify({
+        messageType: "llm/streamChat",
+        messageId: "req-after-restart",
+        data: {
+          messages: [{ role: "user", content: "hello again" }],
+          completionOptions: {},
+          title: "Mock Model",
+        },
+        schemaVersion: 1,
+        workspaceId: id,
+      }),
+    );
+    const afterFinal = await waitForMessage(
+      (m) => m.messageId === "req-after-restart" && m.data?.done,
+      "post-restart stream final",
+    );
+    assert.equal(afterFinal.data.status, "success");
     ws.close();
     otherWs.close();
   } finally {
