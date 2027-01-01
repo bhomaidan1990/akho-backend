@@ -1196,6 +1196,64 @@ describe("chooseFleetModel placement discipline", () => {
   });
 });
 
+describe("fleet instance placement", () => {
+  it("spreads workers across distinct model instances on one machine", async () => {
+    const { chooseFleetModel } = await import("./delegateResearch");
+    const base = {
+      providerName: "llamarack",
+      capabilities: { tools: true },
+      getConfigurationStatus: () => LLMConfigurationStatuses.VALID,
+      trainedContextLength: 32768,
+      knownContextLength: 32768,
+      routing: { parallelSlots: 1, contextPerSlot: 32768 },
+    };
+    const local = {
+      ...base,
+      title: "local-instance",
+      model: "local-instance",
+      apiBase: "http://llamarack:8000/v1/",
+      origin: "local",
+      originName: "Local",
+    };
+    const instanceA = {
+      ...base,
+      title: "instance-a (gpu-box)",
+      model: "instance-a",
+      apiBase: "http://127.0.0.1:18250/v1/",
+      origin: "ssh",
+      originName: "gpu-box",
+    };
+    const instanceB = {
+      ...base,
+      title: "instance-b (gpu-box)",
+      model: "instance-b",
+      apiBase: "http://127.0.0.1:18250/v1/",
+      origin: "ssh",
+      originName: "gpu-box",
+    };
+    const assigned = new Map<string, number>();
+    const picks: string[] = [];
+    for (let i = 0; i < 3; i++) {
+      const picked = chooseFleetModel({
+        task: { budget: { contextTokens: 32768 } },
+        models: [local, instanceA, instanceB] as never,
+        selected: local as never,
+        assignedByMachine: assigned,
+        capacityForMachine: () => 1,
+        workerCount: 3,
+        minContextTokens: 32768,
+      }) as unknown as { model: string; originName?: string };
+      picks.push(picked.model);
+      const machine = picked.originName ?? "Local";
+      assigned.set(machine, (assigned.get(machine) ?? 0) + 1);
+    }
+    expect(new Set(picks).size).toBe(3);
+    expect(picks).toContain("instance-a");
+    expect(picks).toContain("instance-b");
+    expect(picks).toContain("local-instance");
+  });
+});
+
 describe("measured fleet placement majority", () => {
   it("gives the stronger measured device the majority at 32K", async () => {
     const { chooseFleetModel, fleetMachineForModel } =

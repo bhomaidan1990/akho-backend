@@ -303,18 +303,42 @@ export function chooseFleetModel(args: {
           (a.title ?? a.model).localeCompare(b.title ?? b.model)
         );
       });
+      const assigned = args.assignedByMachine.get(machine) ?? 0;
+      const bestRank = providerPriorityRank(
+        sorted[0].providerName,
+        sorted[0].apiBase,
+        sorted[0].origin,
+        sorted[0].originName,
+      );
+      const instances = sorted.filter(
+        (llm) =>
+          providerPriorityRank(
+            llm.providerName,
+            llm.apiBase,
+            llm.origin,
+            llm.originName,
+          ) === bestRank,
+      );
+      const chosen = instances[assigned % instances.length];
       const measured = measuredCapacityForModel(
-        sorted[0],
+        chosen,
         args.minContextTokens,
       );
       const capacity = Math.max(
         1,
-        measured.slots ?? args.capacityForMachine(machine, sorted[0]),
+        instances.reduce((sum, llm) => {
+          const slots = measuredCapacityForModel(
+            llm,
+            args.minContextTokens,
+          ).slots;
+          return (
+            sum + Math.max(1, slots ?? args.capacityForMachine(machine, llm))
+          );
+        }, 0),
       );
-      const assigned = args.assignedByMachine.get(machine) ?? 0;
       return {
         machine,
-        llm: sorted[0],
+        llm: chosen,
         load: assigned / capacity,
         assigned,
         capacity,
