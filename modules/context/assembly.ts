@@ -11,21 +11,11 @@ import type {
   ILLM,
   LLMFullCompletionOptions,
 } from "../../index.js";
-import { truncateSkillContent } from "../../internal/tools/definitions/readSkill";
-import { loadMarkdownSkills } from "../../config/markdown/loadMarkdownSkills.js";
-import { countChatMessageTokens } from "../../llm/countTokens.js";
-import { TransformersJsEmbeddingsProvider } from "../../llm/llms/TransformersJsEmbeddingsProvider.js";
-import {
-  MAX_RESULT_LIMIT,
-  normalizeSearchText,
-  rankSkills,
-} from "../../tools/implementations/searchSkills.js";
-
-import {
-  detectSecret,
-  getMemoryStore,
-  MemoryFact,
-} from "../../memory/memoryStore.js";
+import { detectSecret } from "../../shared/contracts/secretScreen.js";
+import type {
+  ContextAssemblyPorts,
+  MemoryFactLike as MemoryFact,
+} from "./ports";
 
 /** Hard caps on what memory may add to a request, whatever is stored. */
 export const MAX_INJECTED_MEMORY_FACTS = 50;
@@ -77,6 +67,7 @@ export function assembleContextWithMemory(
   messages: ChatMessage[],
   facts: MemoryFact[],
   fits: (block: string) => boolean = () => true,
+  isSecret: (text: string) => boolean = (text) => Boolean(detectSecret(text)),
 ): ContextAssemblyResult {
   const systemIndex = messages.findIndex((m) => m.role === "system");
   const existingSystem =
@@ -103,7 +94,7 @@ export function assembleContextWithMemory(
   for (const fact of ordered) {
     // Defense in depth: MemoryStore.add/update already refuse secrets,
     // but a hand-edited memory.json must not smuggle one into a request.
-    if (detectSecret(fact.text)) {
+    if (isSecret(fact.text)) {
       rejectedSecretFactIds.push(fact.id);
       continue;
     }
@@ -182,14 +173,13 @@ function withoutMemory(messages: ChatMessage[]) {
   });
 }
 
-const localEmbedder = new TransformersJsEmbeddingsProvider();
 const factVectors = new Map<string, number[]>();
 
-async function similarFacts(facts: MemoryFact[], question: string) {
+async function similarFacts(facts: MemoryFact[], question: string, ports: ContextAssemblyPorts) {
   const missing = facts
     .map(({ text }) => text)
     .filter((text) => !factVectors.has(text));
-  const [target, ...vectors] = await localEmbedder.embed([
+  const [target, ...vectors] = await ports.memory.embed([
     question,
     ...missing,
   ]);
@@ -207,11 +197,11 @@ async function similarFacts(facts: MemoryFact[], question: string) {
     .map(({ fact }) => fact);
 }
 
-async function relevantFacts(facts: MemoryFact[], question: string) {
+async function relevantFacts(facts: MemoryFact[], question: string, ports: ContextAssemblyPorts) {
   if (!facts.length) return [];
   let timer: NodeJS.Timeout | undefined;
   const similar = await Promise.race([
-    similarFacts(facts, question),
+    similarFacts(facts, question, ports),
     new Promise<MemoryFact[]>((resolve) => {
       timer = setTimeout(resolve, MEMORY_EMBED_TIMEOUT_MS, []);
     }),
@@ -295,7 +285,8 @@ function systemBlockFits(
   messages: ChatMessage[],
   model: Pick<ILLM, "compileChatMessages" | "model">,
   options: LLMFullCompletionOptions,
-  window?: ChatContextWindow,
+  window: ChatContextWindow | undefined,
+  ports: ContextAssemblyPorts,
 ) {
   const { breakdown } = model.compileChatMessages(messages, options, window);
   if (!breakdown) return undefined;
@@ -303,11 +294,11 @@ function systemBlockFits(
   const budget =
     breakdown.availableTokens -
     breakdown.totalTokens +
-    (system ? countChatMessageTokens(model.model, system) : 0);
+    (system ? ports.tokens.count(model.model, system) : 0);
   return {
     availableTokens: breakdown.availableTokens,
     fits: (block: string) =>
-      countChatMessageTokens(model.model, {
+      ports.tokens.count(model.model, {
         role: "system",
         content: system?.content ? `${system.content}\n\n${block}` : block,
       }) <= budget,
@@ -332,7 +323,8 @@ async function preloadSkills(
   ide: IDE,
   model: Pick<ILLM, "compileChatMessages" | "model">,
   options: LLMFullCompletionOptions,
-  window?: ChatContextWindow,
+  window: ChatContextWindow | undefined,
+  ports: ContextAssemblyPorts,
 ): Promise<ChatMessage[]> {
   if (!options.tools?.length) return messages;
   const system = messages.find((message) => message.role === "system");
@@ -349,19 +341,18 @@ async function preloadSkills(
           .flatMap((part) => (part.type === "text" ? [part.text] : []))
           .join("\n");
   if (!text.trim()) return messages;
-  const { skills } = await loadMarkdownSkills(ide, { includeContent: false });
+  const skills = await ports.skills.list(ide);
   const query = `${text} ${model.model}`;
-  const words = new Set(normalizeSearchText(query).split(" "));
-  const userWords = new Set(normalizeSearchText(text).split(" "));
-  const ranked = rankSkills(
+  const words = new Set(ports.skills.normalize(query).split(" "));
+  const userWords = new Set(ports.skills.normalize(text).split(" "));
+  const ranked = ports.skills.rankExact(
     skills.filter(
       (skill) =>
         skillDeclaresPreload(skill) ||
         skill.name.split("-").every((word) => words.has(word)),
     ),
     query,
-    MAX_RESULT_LIMIT,
-  ).flatMap((match) => (match.exactNameMatch ? [match.skill.name] : []));
+  );
   if (!ranked.length) return messages;
   // Task skills (named in the user request) outrank model-only skills
   // (matched only through the model name), so a
@@ -373,21 +364,18 @@ async function preloadSkills(
     ...ranked.filter((name) => !isTaskSkill(name)),
   ];
   const hasTaskSkill = names.some(isTaskSkill);
-  const budget = systemBlockFits(messages, model, options, window);
+  const budget = systemBlockFits(messages, model, options, window, ports);
   if (!budget) return messages;
   const { fits, availableTokens } = budget;
   const smallContext = availableTokens <= SMALL_CONTEXT_AVAILABLE_TOKENS;
   const blockTokens = (block: string) =>
-    countChatMessageTokens(model.model, { role: "system", content: block });
+    ports.tokens.count(model.model, { role: "system", content: block });
   const sections: string[] = [];
   const deferred: string[] = [];
   for (const skillName of names) {
-    const { skills: loaded } = await loadMarkdownSkills(ide, {
-      includeContent: { skillName },
-    });
-    const skill = loaded.find((candidate) => candidate.name === skillName);
+    const skill = await ports.skills.load(ide, skillName);
     if (!skill?.content) continue;
-    const section = `## Skill: ${skill.name}\n${truncateSkillContent(skill.content)}`;
+    const section = `## Skill: ${skill.name}\n${ports.skills.truncate(skill.content)}`;
     const candidate = skillBlock([...sections, section], deferred);
     // On a small context, defer a model-only skill that would push the
     // block over budget: one pointer line, full text via read_skill.
@@ -442,11 +430,15 @@ export async function assembleChatContext(
   mode: "compile" | "stream" | "precompiled" = "compile",
   window?: ChatContextWindow,
   recallText?: string,
+  providedPorts?: ContextAssemblyPorts,
 ): Promise<ChatMessage[]> {
+  const ports =
+    providedPorts ??
+    (await import("./adapters")).defaultContextPorts();
   const messages =
     mode === "precompiled"
       ? original
-      : await preloadSkills(original, ide, model, options, window).catch(
+      : await preloadSkills(original, ide, model, options, window, ports).catch(
           (error) => {
             console.warn(`Skill preload skipped: ${error}`);
             return original;
@@ -459,10 +451,10 @@ export async function assembleChatContext(
   const question = recallText?.trim() || submitted;
   if (!question) return clean;
   try {
-    const store = await getMemoryStore(ide);
+    const store = await ports.memory.store(ide);
     if (!store.enabled) return clean;
     if (mode === "compile" && submitted) store.capture(submitted);
-    const facts = await relevantFacts(store.recall(), question);
+    const facts = await relevantFacts(store.recall(), question, ports);
     if (!facts.length) return clean;
     if (mode === "precompiled") {
       const previous = recalledMemory(messages);
@@ -473,9 +465,9 @@ export async function assembleChatContext(
         ? messages
         : clean;
     }
-    const budget = systemBlockFits(clean, model, options, window);
+    const budget = systemBlockFits(clean, model, options, window, ports);
     if (!budget) return clean;
-    return assembleContextWithMemory(clean, facts, budget.fits).messages;
+    return assembleContextWithMemory(clean, facts, budget.fits, ports.memory.isSecret).messages;
   } catch (e) {
     console.warn(`Memory injection skipped: ${e}`);
     return clean;
