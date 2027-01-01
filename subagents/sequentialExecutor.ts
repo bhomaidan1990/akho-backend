@@ -958,6 +958,12 @@ export class SequentialPlanExecutor {
         }
         record.status = "verifying";
         this.emit();
+        outcome.result = {
+          ...outcome.result,
+          taskId: outcome.result.taskId ?? envelope.taskId,
+          attemptId: outcome.result.attemptId ?? envelope.attemptId,
+        };
+        record.result = outcome.result;
         const check = checkTypedWorkerResult(outcome.result, subtask, envelope);
         if (check.ok) {
           outcome.result = { ...outcome.result, taskId: envelope.taskId, attemptId: envelope.attemptId, artifacts: outcome.result.artifacts ?? [], tests: outcome.result.tests ?? [] };

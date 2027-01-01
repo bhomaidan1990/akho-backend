@@ -701,7 +701,8 @@ export function createLocalDelegationSubtaskRunner(deps: {
         : undefined);
     if (!probe?.callTool) {
       if (prior.externalTaskId || prior.uncertain) {
-        const result = emptyWorkerResult(
+        const result = {
+          ...emptyWorkerResult(
           "blocked",
           "Local delegation submission already exists or is uncertain, but its endpoint is unavailable. Refusing native or cross-endpoint resubmission.",
           ["Delegated endpoint unavailable for existing or uncertain submission."],
@@ -715,7 +716,10 @@ export function createLocalDelegationSubtaskRunner(deps: {
             instanceId: prior.instanceId,
             modelId: prior.modelId,
           },
-        );
+          ),
+          taskId: args.subtask.id,
+          attemptId: deriveAttemptId(deps.runId, args.subtask.id, args.attempt),
+        };
         const worker: WorkerSnapshot = {
           workerId: args.subtask.id, subtaskId: args.subtask.id, attemptId: deriveAttemptId(deps.runId, args.subtask.id, args.attempt), attempt: args.attempt,
           runId: deps.runId, title: args.subtask.objective.slice(0, 80), status: "blocked",
@@ -1065,7 +1069,8 @@ export function createLocalDelegationSubtaskRunner(deps: {
       summary = `Delegated result was not accepted because Akho journal persistence failed: ${error instanceof Error ? error.message : String(error)}`;
       blockers = [summary];
     }
-    const result = emptyWorkerResult(effectiveStatus, summary, blockers, {
+    const result = {
+      ...emptyWorkerResult(effectiveStatus, summary, blockers, {
       source: "local-swarm-mcp",
       attemptId,
       externalTaskId: delegated.externalTaskId,
@@ -1074,7 +1079,10 @@ export function createLocalDelegationSubtaskRunner(deps: {
       deviceId: endpoint.deviceId,
       instanceId: endpoint.instanceId,
       modelId: endpoint.modelId,
-    });
+      }),
+      taskId: workerId,
+      attemptId,
+    };
     const worker = snapshot(effectiveStatus === "blocked" ? "blocked" : effectiveStatus, result);
     args.onWorkerSnapshot?.(worker);
     return {
