@@ -48,6 +48,12 @@ vi.mock("../../llm/llms", () => ({
         return ["claude-3-5-sonnet-20241022", "claude-3-haiku-20240307"];
       }
     },
+    class MockLlamaRack {
+      static providerName = "llamarack";
+      static defaultOptions = {};
+      constructor(options: any) { Object.assign(this, options); }
+      async listModels() { return ["local-model"]; }
+    },
     class MockOllama {
       static providerName = "ollama";
       static defaultOptions = {};
@@ -559,7 +565,7 @@ describe("llmsFromModelConfig requestOptions merging", () => {
       const result = await llmsFromModelConfig({
         model: {
           name: "Autodetect",
-          provider: "ollama",
+          provider: "llamarack",
           model: "AUTODETECT",
           apiBase: "http://llamarack:8000/v1",
         } as ModelConfig,
