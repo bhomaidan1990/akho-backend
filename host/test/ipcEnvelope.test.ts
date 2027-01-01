@@ -12,7 +12,7 @@ import {
   PendingRequests,
   stampEnvelope,
   validateEnvelope,
-} from "../ipc/envelope.ts";
+} from "../../shared/contracts/envelope.ts";
 import { IPCMessengerBase } from "../../runtime/engine/IpcMessenger.ts";
 
 const good = { messageType: "chat", messageId: "m1", data: { x: 1 } };

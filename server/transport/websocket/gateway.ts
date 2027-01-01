@@ -2,7 +2,7 @@ import type { IncomingMessage, Server } from "node:http";
 
 import { WebSocketServer, type WebSocket } from "ws";
 
-import type { EngineMessage } from "../../../runtime/engine/EngineManager";
+import type { EngineMessage } from "../../../shared/contracts/envelope.ts";
 import {
   isAllowedHost,
   isAllowedOrigin,

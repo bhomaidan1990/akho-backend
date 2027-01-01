@@ -53,7 +53,7 @@ async function startEngine(workspaceDir: string) {
     import("./applyEdits"),
     import("../../runtime/engine/IpcMessenger"),
     import("./NodeIde"),
-    import("../ipc/workspaceId"),
+    import("../../shared/contracts/workspaceId"),
   ]);
 
   const ide = new NodeIde(pathToFileURL(resolve(workspaceDir)).href);

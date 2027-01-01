@@ -45,9 +45,12 @@ import {
   stampEnvelope,
   validateEnvelope,
   MAX_MESSAGE_BYTES,
-} from "../../host/ipc/envelope.ts";
-import { killProcessTree } from "../../host/security/processExecution.ts";
-import { canonicalWorkspacePath } from "../../host/ipc/workspaceId.ts";
+  type EngineMessage,
+} from "../../shared/contracts/envelope.ts";
+
+export type { EngineMessage };
+import { killProcessTree } from "./processTree.ts";
+import { canonicalWorkspacePath } from "../../shared/contracts/workspaceId.ts";
 
 export { canonicalWorkspacePath };
 
@@ -60,14 +63,6 @@ export type EngineState =
   | "crashed"
   | "restarting";
 
-export interface EngineMessage {
-  messageType: string;
-  messageId: string;
-  data: any;
-  engineGeneration?: number;
-  workspaceId?: string;
-  schemaVersion?: number;
-}
 
 export type EngineStoppedCode =
   | "engine-stopped"

@@ -36,8 +36,8 @@ import {
 export { wsProtocols };
 import * as pty from "node-pty";
 
-import { validateEnvelope, IPC_SCHEMA_VERSION } from "../../host/ipc/envelope";
-import { workspaceIdForPath } from "../../host/ipc/workspaceId";
+import { validateEnvelope, IPC_SCHEMA_VERSION } from "../../shared/contracts/envelope";
+import { workspaceIdForPath } from "../../shared/contracts/workspaceId";
 import {
   EngineManager,
   type EngineMessage,

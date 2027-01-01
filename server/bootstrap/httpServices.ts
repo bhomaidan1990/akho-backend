@@ -30,12 +30,12 @@ import { WebSocketServer, type WebSocket } from "ws";
 import type { ServerOptions } from "./configuration";
 import * as pty from "node-pty";
 
-import { validateEnvelope, IPC_SCHEMA_VERSION } from "../../host/ipc/envelope";
-import { workspaceIdForPath } from "../../host/ipc/workspaceId";
+import { validateEnvelope, IPC_SCHEMA_VERSION } from "../../shared/contracts/envelope";
+import { workspaceIdForPath } from "../../shared/contracts/workspaceId";
 import {
   EngineManager,
   type EngineMessage,
-} from "../../host/main/engineManager";
+} from "../../runtime/engine/EngineManager";
 import { installBundledSkills } from "../../host/main/bundledSkills";
 import { handleGitRequest, type GitRequest } from "../../host/main/gitService";
 import {

@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import { MAX_MESSAGE_BYTES } from "../ipc/envelope.ts";
+import { MAX_MESSAGE_BYTES } from "../../shared/contracts/envelope.ts";
 import {
   EngineManager,
   EngineManagerRegistry,

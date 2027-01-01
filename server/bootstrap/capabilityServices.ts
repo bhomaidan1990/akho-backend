@@ -1,4 +1,4 @@
-import { IPC_SCHEMA_VERSION } from "../../host/ipc/envelope";
+import { IPC_SCHEMA_VERSION } from "../../shared/contracts/envelope";
 import { HOST_WARNING } from "./workspaceServices";
 
 export const BINARY_TYPES: Record<
