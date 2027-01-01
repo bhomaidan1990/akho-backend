@@ -1929,6 +1929,7 @@ export interface ExperimentalConfig {
     /** Minimum worker context window, default 32768. */
     minContextTokens?: number;
     leaseMs?: number;
+    qualificationArtifactPath?: string;
   };
   onlyUseSystemMessageTools?: boolean;
 

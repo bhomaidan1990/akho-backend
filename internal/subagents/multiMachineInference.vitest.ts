@@ -5,6 +5,7 @@ import {
   MultiMachineInferenceRegistry,
   providerEndpointId,
   routeKeyParts,
+  parseQualificationArtifact,
   snapshotProviderModels,
 } from "./multiMachineInference";
 import { ReservationManager } from "./admission";
@@ -30,6 +31,22 @@ describe("MultiMachineInferenceRegistry", () => {
     expect(route?.endpoint.id).toBe("qualified");
     expect(route?.reason).toContain("qualification qualified");
     expect(r.route({ priority: "interactive", idempotent: true, endpointId: "unqualified" }, now)?.endpoint.id).toBe("unqualified");
+  });
+
+  it("qualification artifact producer format, stale fail-closed gap-E", () => {
+    const fresh = parseQualificationArtifact({ generatedAt: now, results: [
+      { model: "good", status: "PASS", score: 0.9, repeats: 3 },
+      { artifactId: "weak", status: "PASS", score: 0.5, repeats: 3 },
+      { instanceId: "few", status: "qualified", score: 0.95, repeats: 1 },
+    ] }, now);
+    expect(fresh.get("good")).toEqual({ qualification: "qualified", supervisedOnly: false });
+    expect(fresh.get("weak")?.qualification).toBe("unqualified");
+    expect(fresh.get("few")?.supervisedOnly).toBe(true);
+    const stale = parseQualificationArtifact({ expiresAt: now - 1, results: [{ model: "good", status: "qualified" }] }, now);
+    expect(stale.get("good")).toEqual({ qualification: "unknown", supervisedOnly: true });
+    const r = new MultiMachineInferenceRegistry();
+    snapshotProviderModels([{ model: "good", providerName: "llamarack", knownContextLength: 32768 } as never], r, now, undefined, { generatedAt: now, results: [{ model: "good", status: "qualified", score: 0.9, repeats: 3 }] });
+    expect(r.route({ priority: "background", idempotent: true }, now)?.reason).toContain("qualification qualified");
   });
 
   it("routes interactive to lowest latency available endpoint", () => {
