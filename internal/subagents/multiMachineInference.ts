@@ -288,7 +288,12 @@ export class MultiMachineInferenceRegistry {
         if (request.selectionId && model.selectionId !== request.selectionId) continue;
         if (request.instanceId && model.instanceId !== request.instanceId) continue;
         if (request.capability && !(model.capabilities ?? []).includes(request.capability)) continue;
-        const hardContext = model.trainedContextTokens ?? model.configuredContextTokens ?? model.contextPerSlot ?? model.contextTokens;
+        const fixedContext = endpointKindRank(endpoint.kind) === 0
+          ? [model.loadedContextTokens, model.effectiveContextTokens]
+          : [];
+        const hardContextValues = [model.trainedContextTokens, model.configuredContextTokens, model.contextPerSlot, ...fixedContext]
+          .filter((value): value is number => value !== undefined && value > 0);
+        const hardContext = hardContextValues.length ? Math.min(...hardContextValues) : model.contextTokens;
         if (request.minContextTokens !== undefined && hardContext !== undefined && hardContext < request.minContextTokens) continue;
         const placed = model.deviceIds?.length
           ? (endpoint.devices ?? []).filter((d) => model.deviceIds!.includes(d.id))

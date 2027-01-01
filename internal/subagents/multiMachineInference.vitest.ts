@@ -26,6 +26,12 @@ it("provider priority: preferred kind beats legacy latency, no silent legacy fal
     const r = new MultiMachineInferenceRegistry(); r.upsert(ep("small", 0, 1, 4096)); r.upsert({ ...ep("stale", 0, 1, 131072), observedAt: now - 120000 });
     expect(r.route({ priority: "background", idempotent: true, minContextTokens: 32768 }, now)).toBeUndefined();
   });
+  it("does not route a 32K worker to a llama.cpp instance loaded at 8192", () => {
+    const r = new MultiMachineInferenceRegistry();
+    r.upsert({ ...ep("fixed", 0, 1, 8192), models: [{ id: "m", contextTokens: 8192, trainedContextTokens: 128000, loadedContextTokens: 8192, effectiveContextTokens: 8192, capabilities: ["summarization"] }] });
+    expect(r.route({ priority: "background", idempotent: true, minContextTokens: 32768 }, now)).toBeUndefined();
+    expect(r.route({ priority: "background", idempotent: true, minContextTokens: 8192 }, now)?.endpoint.id).toBe("fixed");
+  });
   it("fails over only idempotent unsubmitted work", async () => {
     const r = new MultiMachineInferenceRegistry(); r.upsert(ep("a", 0, 1)); r.upsert(ep("b", 0, 2));
     const out = await r.execute({ priority: "background", idempotent: true }, "h", async route => { if (route.endpoint.id === "a") throw new Error("down"); return "ok"; });

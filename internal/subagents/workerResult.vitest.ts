@@ -401,6 +401,17 @@ describe("worker fleet context allocation", () => {
     expect(ctx.fallbackReason).toBeUndefined();
     expect(ctx.evidence?.loadedContextTokens).toBe(8192);
   });
+  it("queues a llama.cpp worker when loaded context is below the floor", () => {
+    const ctx = allocateWorkerFleetContext({
+      ...base,
+      workerId: "a",
+      provider: "llamarack",
+    });
+    expect(ctx.allocatedTokens).toBe(32768);
+    expect(ctx.queued).toBe(true);
+    expect(ctx.queueReason).toContain("hard limit is 8192");
+    expect(ctx.queueReason).toContain("below the worker floor");
+  });
   it("isolates session and allocation key per worker on one model", () => {
     const a = allocateWorkerFleetContext({ ...base, workerId: "a" });
     const b = allocateWorkerFleetContext({ ...base, workerId: "b" });

@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+import { isPreferredProvider } from "../llm/modelKind";
 import { CapacitySnapshot, parseCapacitySnapshot } from "./capacityTelemetry";
 import { parseRepairReplanState, RepairReplanState } from "./repairReplan";
 import { CheckOutcome, CheckRecord, parseCheckRecords } from "./verification";
@@ -831,9 +832,10 @@ export function allocateWorkerFleetContext(args: {
     parallelSlots,
     activeSlots,
   });
-  // Hard caps only: trained max, explicit user window, per-slot window.
-  // Loaded or effective below the floor can grow on request when the
-  // trained max allows it, so they are evidence, not a cap.
+  // Hard caps: trained max, explicit user window, per-slot window.
+  // Ollama can grow num_ctx per request, so its loaded window is
+  // evidence only. llama.cpp context is fixed at instance load, so
+  // loaded and effective windows cap preferred providers.
   const hardCaps: Array<{
     value: number;
     source: WorkerFleetContext["source"];
@@ -841,6 +843,10 @@ export function allocateWorkerFleetContext(args: {
   if (trained) hardCaps.push({ value: trained, source: "model" });
   if (configured) hardCaps.push({ value: configured, source: "configured" });
   if (perSlot) hardCaps.push({ value: perSlot, source: "context-per-slot" });
+  if (isPreferredProvider(args.provider)) {
+    if (loaded) hardCaps.push({ value: loaded, source: "loaded" });
+    if (effective) hardCaps.push({ value: effective, source: "effective" });
+  }
   const hardCap = hardCaps.sort((a, b) => a.value - b.value)[0];
   const knownWindow = effective ?? loaded ?? modelContext;
   // Allocation never shrinks below the requested floor. A hard cap
