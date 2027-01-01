@@ -18,6 +18,7 @@ export interface InferenceDevice {
   vramFreeMiB?: number;
   vramTotalMiB?: number;
   observedAt?: number;
+  lastHeartbeat?: number;
 }
 export interface InferenceModel {
   id: string;
@@ -39,6 +40,8 @@ export interface InferenceModel {
   contextPerSlot?: number;
   modelWeightsMiB?: number;
   kvCacheBytesPerToken?: number;
+  qualification?: "qualified" | "unqualified" | "unknown";
+  supervisedOnly?: boolean;
 }
 export interface InferenceProvenance {
   endpointId: string;
@@ -60,6 +63,7 @@ export interface InferenceEndpoint {
   vramFreeMiB?: number;
   vramTotalMiB?: number;
   observedAt: number;
+  lastHeartbeat?: number;
   source?: string;
   sources?: string[];
   identityConflict?: boolean;
@@ -195,7 +199,8 @@ function valid(e: InferenceEndpoint, now: number): boolean {
     e.connected &&
     e.healthy &&
     Number.isFinite(e.observedAt) &&
-    now - e.observedAt <= MAX_AGE_MS &&
+    now - (e.lastHeartbeat ?? e.observedAt) <= MAX_AGE_MS &&
+    now >= (e.lastHeartbeat ?? e.observedAt) &&
     now >= e.observedAt &&
     !e.identityConflict &&
     (e.capacity === undefined || validCapacity(e.capacity) !== undefined) &&
@@ -927,6 +932,18 @@ export class MultiMachineInferenceRegistry {
           !(model.capabilities ?? []).includes(request.capability)
         )
           continue;
+        const explicitChoice = !!(
+          request.modelId ||
+          request.selectionId ||
+          request.endpointId ||
+          request.instanceId
+        );
+        if (
+          request.priority === "background" &&
+          !explicitChoice &&
+          (model.supervisedOnly || model.qualification === "unqualified")
+        )
+          continue;
         const fixedContext =
           endpointKindRank(endpoint.kind) === 0
             ? [model.loadedContextTokens, model.effectiveContextTokens]
@@ -977,9 +994,10 @@ export class MultiMachineInferenceRegistry {
             (device.connected === false || device.healthy === false)
           )
             continue;
+          const deviceHeartbeat = device?.lastHeartbeat ?? device?.observedAt;
           if (
-            device?.observedAt !== undefined &&
-            (now - device.observedAt > MAX_AGE_MS || now < device.observedAt)
+            deviceHeartbeat !== undefined &&
+            (now - deviceHeartbeat > MAX_AGE_MS || now < deviceHeartbeat)
           )
             continue;
           const free = device?.vramFreeMiB ?? endpoint.vramFreeMiB;
@@ -1098,7 +1116,7 @@ export class MultiMachineInferenceRegistry {
               modelId: model.id,
               selectionId: model.selectionId,
             },
-            reason: `endpoint ${endpoint.id} kind ${endpoint.kind}${device ? ` device ${device.id}` : ""}${model.instanceId ? ` instance ${model.instanceId}` : ""} model ${model.id} load endpoint ${endpoint.active}/${endpoint.capacity ?? "unknown"} device ${device?.active ?? 0}/${device?.capacity ?? "unknown"} model ${model.active ?? 0}/${instanceCapacity ?? "unknown"} measuredSlots ${measured?.measuredSlots ?? "unknown"} requestedContext ${requestedContext || "unknown"} weights ${model.modelWeightsMiB ?? "unknown"} MiB KV ${model.kvCacheBytesPerToken ?? "unknown"} bytes/token VRAM free ${free ?? "unknown"}/${device?.vramTotalMiB ?? endpoint.vramTotalMiB ?? "unknown"} MiB queue ${queue} latency ${latency}ms`,
+            reason: `endpoint ${endpoint.id} kind ${endpoint.kind}${device ? ` device ${device.id}` : ""}${model.instanceId ? ` instance ${model.instanceId}` : ""} model ${model.id} load endpoint ${endpoint.active}/${endpoint.capacity ?? "unknown"} device ${device?.active ?? 0}/${device?.capacity ?? "unknown"} model ${model.active ?? 0}/${instanceCapacity ?? "unknown"} measuredSlots ${measured?.measuredSlots ?? "unknown"} requestedContext ${requestedContext || "unknown"} weights ${model.modelWeightsMiB ?? "unknown"} MiB KV ${model.kvCacheBytesPerToken ?? "unknown"} bytes/token VRAM free ${free ?? "unknown"}/${device?.vramTotalMiB ?? endpoint.vramTotalMiB ?? "unknown"} MiB queue ${queue} latency ${latency}ms qualification ${model.qualification ?? "unknown"}${model.supervisedOnly ? " supervisedOnly" : ""} heartbeat ${endpoint.lastHeartbeat ?? endpoint.observedAt}`,
           });
         }
       }
@@ -1866,6 +1884,9 @@ export interface ProviderModelSnapshotInput {
   kvCacheBytesPerToken?: number;
   vramFreeMiB?: number;
   vramTotalMiB?: number;
+  qualification?: "qualified" | "unqualified" | "unknown";
+  supervisedOnly?: boolean;
+  lastHeartbeat?: number;
 }
 export function providerEndpointId(model: ProviderModelSnapshotInput): string {
   let endpoint = model.providerName;
@@ -1919,6 +1940,7 @@ export function snapshotProviderModels(
       vramFreeMiB: model.vramFreeMiB,
       vramTotalMiB: model.vramTotalMiB,
       observedAt: now,
+      lastHeartbeat: model.lastHeartbeat ?? now,
       source: "provider-discovery",
       providerId: model.providerName,
       origin:
@@ -1975,6 +1997,8 @@ export function snapshotProviderModels(
           model.modelWeightsMiB ?? model.routing?.modelWeightsMiB,
         kvCacheBytesPerToken:
           model.kvCacheBytesPerToken ?? model.routing?.kvCacheBytesPerToken,
+        qualification: model.qualification,
+        supervisedOnly: model.supervisedOnly,
       });
     }
     grouped.set(id, endpoint);
