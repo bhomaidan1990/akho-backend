@@ -163,7 +163,7 @@ function fleetModelEligible(llm: ILLM, selected: ILLM): boolean {
     return false;
   }
   if (llm === selected) return true;
-  if (llm.capabilities?.tools !== true) return false;
+  if (llm.capabilities?.tools === false) return false;
   try {
     return llm.getConfigurationStatus() === LLMConfigurationStatuses.VALID;
   } catch {

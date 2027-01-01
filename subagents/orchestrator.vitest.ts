@@ -493,6 +493,32 @@ describe("SubagentOrchestrator", () => {
     expect(snapshot.workers[0].toolsCalled).toContain("run_terminal_command");
   });
 
+  it("repairs evidence-required results by reopening read tools", async () => {
+    const { orchestrator } = makeOrchestrator([
+      { tool: "submit_result", args: { summary: "Guessed", findings: [{ claim: "high issue", evidence: [] }], filesRead: [], blockers: [] } },
+      { tool: "read_file", args: { filepath: "backend/tools/callTool.ts" } },
+      submitTurn,
+    ]);
+    const snapshot = await orchestrator.startRun([
+      { title: "Review", prompt: "Review backend. Return exact file evidence and severity." },
+    ]);
+    expect(snapshot.workers[0].status).toBe("completed");
+    expect(snapshot.workers[0].validationFailures).toBe(1);
+    expect(snapshot.workers[0].toolsCalled).toContain("read_file");
+    expect(snapshot.workers[0].result?.filesRead).toEqual(["backend/tools/callTool.ts"]);
+  });
+
+  it("blocks evidence-required results when no files are inspected", async () => {
+    const guessed: Turn = { tool: "submit_result", args: { summary: "Guessed", findings: [{ claim: "high issue", evidence: [] }], filesRead: [], blockers: [] } };
+    const { orchestrator } = makeOrchestrator([guessed, guessed, guessed]);
+    const snapshot = await orchestrator.startRun([
+      { title: "Review", prompt: "Review backend. Return exact file evidence and severity." },
+    ]);
+    expect(snapshot.workers[0].status).toBe("blocked");
+    expect(snapshot.workers[0].result?.status).toBe("blocked");
+    expect(snapshot.workers[0].result?.blockers.join(" ")).toContain("no read or search tool");
+  });
+
   it("repairs invalid JSON twice, then fails clearly", async () => {
     const { orchestrator } = makeOrchestrator([
       { text: "I looked around and it seems fine." },

@@ -315,6 +315,18 @@ export function addCustomProviderModel(
     ...(input.origin === "ssh"
       ? { origin: "ssh", originName: input.originName?.trim() || requestedName }
       : {}),
+    ...(input.origin === "ssh" &&
+    ["llamarack", "llama.cpp"].includes(input.provider ?? "")
+      ? {
+          capabilities: ["tool_use"],
+          routing: {
+            parallelSlots: 1,
+            ...(input.contextLength && input.contextLength > 0
+              ? { contextPerSlot: Math.floor(input.contextLength) }
+              : {}),
+          },
+        }
+      : {}),
     roles: ["chat", "edit", "apply"],
   };
 

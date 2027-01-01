@@ -242,6 +242,37 @@ describe("addCustomProviderModel (app-config.yaml write)", () => {
     }
   });
 
+  it("registers SSH LlamaRack models with tool capability and routing", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "continue-custom-"));
+    const prev = process.env.CONTINUE_GLOBAL_DIR;
+    process.env.CONTINUE_GLOBAL_DIR = dir;
+    try {
+      fs.writeFileSync(path.join(dir, "app-config.yaml"), "name: test\nmodels: []\n");
+      vi.resetModules();
+      const mod = await import("./customProvider");
+      const result = mod.addCustomProviderModel({
+        name: "fleet-a (gpu-box)",
+        apiBase: "http://127.0.0.1:18250/v1",
+        model: "fleet-a",
+        provider: "llamarack",
+        origin: "ssh",
+        originName: "gpu-box",
+        contextLength: 32768,
+      });
+      expect(result.added).toBe(true);
+      const yaml = fs.readFileSync(path.join(dir, "app-config.yaml"), "utf8");
+      expect(yaml).toContain("provider: llamarack");
+      expect(yaml).toContain("tool_use");
+      expect(yaml).toContain("parallelSlots: 1");
+      expect(yaml).toContain("contextPerSlot: 32768");
+    } finally {
+      if (prev === undefined) delete process.env.CONTINUE_GLOBAL_DIR;
+      else process.env.CONTINUE_GLOBAL_DIR = prev;
+      vi.resetModules();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("purges stored SSH model names, keeping local models", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "continue-custom-"));
     const prev = process.env.CONTINUE_GLOBAL_DIR;

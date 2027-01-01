@@ -960,6 +960,20 @@ describe("delegate_research auto fleet placement", () => {
         (model: { model: string }) => model.model,
       ),
     ).toEqual(["model-local", "model-ssh"]);
+    const sshUnknownTools = makeModel({
+      title: "model-ssh-unknown-tools",
+      model: "model-ssh-unknown-tools",
+      providerName: "openai",
+      apiBase: "http://127.0.0.1:18103/v1",
+      origin: "ssh",
+      originName: "gpu-box",
+      capabilities: undefined,
+    });
+    expect(
+      fleetPlacementModels([local, sshUnknownTools, noTools] as never, local as never).map(
+        (model: { model: string }) => model.model,
+      ),
+    ).toEqual(["model-local", "model-ssh-unknown-tools"]);
 
     const fleetPlan = {
       schemaVersion: 1,

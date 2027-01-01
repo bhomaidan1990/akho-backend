@@ -342,6 +342,22 @@ function resultMeetsTaskTerms(taskPrompt: string, result: WorkerResult): boolean
   return /\b(low|medium|high)\b/i.test(text);
 }
 
+function requiresFileEvidence(taskPrompt: string): boolean {
+  if (/Dependency [^\n]+ typed result/i.test(taskPrompt)) return false;
+  return /(exact file evidence|cite exact files|file and line evidence|findings cite exact|exact files and evidence)/i.test(taskPrompt);
+}
+
+const EVIDENCE_REPAIR_MESSAGE =
+  "This task requires exact file evidence, but no read or search tool has run in this worker. Use ls, file_glob_search, grep_search, or read_file now to inspect the relevant workspace files, then call submit_result with verified file and line evidence. Do not guess findings.";
+
+function evidenceBlockedResult(): WorkerResult {
+  return emptyWorkerResult(
+    "blocked",
+    "Worker did not inspect files for a task requiring exact file evidence.",
+    ["Exact file evidence was required, but no read or search tool ran in this worker."],
+  );
+}
+
 interface CollectedTurn {
   text: string;
   toolCalls: { id: string; name: string; arguments: string }[];
@@ -1289,6 +1305,7 @@ export class SubagentOrchestrator {
     let submitOnlyAnnounced = false;
     const filesRead = new Set<string>();
     const accessedPaths = new Set<string>();
+    let evidenceToolCalls = 0;
     const executedCalls = new Set<string>();
 
     try {
@@ -1433,12 +1450,29 @@ export class SubagentOrchestrator {
             this.emit(snapshot);
             continue;
           }
+          if (parsed.ok && requiresFileEvidence(state.task.prompt) && evidenceToolCalls === 0) {
+            worker.validationFailures++;
+            if (repairTurns >= 2) {
+              this.finish(state, snapshot, "blocked", evidenceBlockedResult(), "Exact file evidence required but no files were inspected.");
+              return;
+            }
+            repairTurns++;
+            submitOnlyAnnounced = false;
+            toolSteps = Math.min(toolSteps, Math.max(0, submitAfter - 1));
+            messages.push(
+              { role: "assistant", content: turn.text, toolCalls: turn.toolCalls.map(toDelta) },
+              { role: "tool", toolCallId: submit.id, content: EVIDENCE_REPAIR_MESSAGE },
+            );
+            this.emit(snapshot);
+            continue;
+          }
           if (parsed.ok) {
             const validated = await this.validateEvidence(
               state,
               parsed.result,
               accessedPaths,
               filesRead,
+              evidenceToolCalls,
             );
             if (state.controller.signal.aborted) {
               throw new WorkerAborted();
@@ -1487,6 +1521,7 @@ export class SubagentOrchestrator {
                 normalized,
                 accessedPaths,
                 filesRead,
+                evidenceToolCalls,
               );
               if (state.controller.signal.aborted) {
                 throw new WorkerAborted();
@@ -1550,12 +1585,29 @@ export class SubagentOrchestrator {
             this.emit(snapshot);
             continue;
           }
+          if (parsed.ok && requiresFileEvidence(state.task.prompt) && evidenceToolCalls === 0) {
+            worker.validationFailures++;
+            if (repairTurns >= 2) {
+              this.finish(state, snapshot, "blocked", evidenceBlockedResult(), "Exact file evidence required but no files were inspected.");
+              return;
+            }
+            repairTurns++;
+            submitOnlyAnnounced = false;
+            toolSteps = Math.min(toolSteps, Math.max(0, submitAfter - 1));
+            messages.push(
+              { role: "assistant", content: turn.text },
+              { role: "user", content: EVIDENCE_REPAIR_MESSAGE },
+            );
+            this.emit(snapshot);
+            continue;
+          }
           if (parsed.ok) {
             const validated = await this.validateEvidence(
               state,
               parsed.result,
               accessedPaths,
               filesRead,
+              evidenceToolCalls,
             );
             if (state.controller.signal.aborted) {
               throw new WorkerAborted();
@@ -1599,6 +1651,7 @@ export class SubagentOrchestrator {
                 normalized,
                 accessedPaths,
                 filesRead,
+                evidenceToolCalls,
               );
               if (state.controller.signal.aborted) {
                 throw new WorkerAborted();
@@ -1728,6 +1781,9 @@ export class SubagentOrchestrator {
                   !output.startsWith("Blocked:") &&
                   !output.startsWith("Tool error:")
                 ) {
+                  if (["ls", "grep_search", "file_glob_search", "read_file", "read_file_range"].includes(call.name)) {
+                    evidenceToolCalls++;
+                  }
                   const filepath =
                     typeof args.filepath === "string"
                       ? args.filepath
@@ -1823,7 +1879,11 @@ export class SubagentOrchestrator {
     result: WorkerResult,
     accessedPaths: Set<string>,
     filesRead: Set<string>,
+    evidenceToolCalls = accessedPaths.size,
   ): Promise<WorkerResult> {
+    if (requiresFileEvidence(state.task.prompt) && evidenceToolCalls === 0) {
+      return evidenceBlockedResult();
+    }
     const normalize = (value: string) =>
       value.replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/$/, "");
     const accessed = [...accessedPaths].map(normalize);
