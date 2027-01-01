@@ -4,6 +4,24 @@ import { ReservationManager, requirementFromSnapshot } from "./admission";
 import { resolveCapacity } from "./capacityTelemetry";
 
 describe("ReservationManager", () => {
+  it("lease expiry frees capacity, renewal keeps holder gap-D", () => {
+    let now = 1000;
+    const expired: string[] = [];
+    const manager = new ReservationManager({ leaseMs: 100, now: () => now, onExpire: (h) => expired.push(h) });
+    const a = manager.tryAcquire("a", [{ poolKey: "p", capacity: 1 }]);
+    expect(a.ok).toBe(true);
+    now = 1050;
+    if (a.ok) expect(a.reservation.renew()).toBe(true);
+    now = 1120;
+    expect(manager.expireLeases()).toEqual([]);
+    now = 1200;
+    expect(manager.expireLeases()).toEqual(["a"]);
+    expect(expired).toEqual(["a"]);
+    expect(manager.activeCount("p")).toBe(0);
+    const b = manager.tryAcquire("b", [{ poolKey: "p", capacity: 1 }]);
+    expect(b.ok).toBe(true);
+  });
+
   it("acquires all pools atomically or none, with a wait reason", () => {
     const manager = new ReservationManager();
     const first = manager.tryAcquire("a", [
