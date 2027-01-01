@@ -489,4 +489,152 @@ it("provider priority: preferred kind beats legacy latency, no silent legacy fal
     ]);
     scheduler.dispose();
   });
+  it("reconciles stale observed active counts down per endpoint device and model scope", () => {
+    const endpoint = (busyActive: number) => ({
+      id: "scoped", kind: "llamarack" as const, connected: true, healthy: true,
+      capacity: 2, active: 0, latencyMs: 1, observedAt: Date.now(),
+      devices: [
+        { id: "gpu0", capacity: 1, parallelSlots: 1, active: busyActive },
+        { id: "gpu1", capacity: 1, parallelSlots: 1, active: 0 },
+      ],
+      models: [
+        { id: "a", instanceId: "inst-a", deviceIds: ["gpu0"], parallelSlots: 1, active: busyActive },
+        { id: "b", instanceId: "inst-b", deviceIds: ["gpu1"], parallelSlots: 1, active: 0 },
+      ],
+    });
+    const r = new MultiMachineInferenceRegistry();
+    r.upsert(endpoint(1));
+    expect(r.snapshot().endpoints[0]).toMatchObject({ active: 1, capacity: 2 });
+    expect(r.snapshot().endpoints[0].devices.map((d) => d.active)).toEqual([1, 0]);
+    expect(r.snapshot().endpoints[0].models.map((m) => m.active)).toEqual([1, 0]);
+    expect(r.route({ priority: "background", idempotent: true, modelId: "a" })).toBeUndefined();
+    expect(r.route({ priority: "background", idempotent: true, modelId: "b" })?.device?.id).toBe("gpu1");
+    r.upsert(endpoint(0));
+    expect(r.snapshot().endpoints[0]).toMatchObject({ active: 0, capacity: 2 });
+    expect(r.snapshot().endpoints[0].devices.map((d) => d.active)).toEqual([0, 0]);
+    expect(r.snapshot().endpoints[0].models.map((m) => m.active)).toEqual([0, 0]);
+    expect(r.route({ priority: "background", idempotent: true, modelId: "a" })?.device?.id).toBe("gpu0");
+
+    const modelOnly = new MultiMachineInferenceRegistry();
+    const shared = (busyActive: number) => ({
+      id: "model-only", kind: "llamarack" as const, connected: true, healthy: true,
+      capacity: 2, active: 0, latencyMs: 1, observedAt: Date.now(),
+      devices: [{ id: "gpu0", capacity: 1, parallelSlots: 1, active: 0 }],
+      models: [
+        { id: "busy", instanceId: "inst-busy", deviceIds: ["gpu0"], parallelSlots: 1, active: busyActive },
+        { id: "idle", instanceId: "inst-idle", deviceIds: ["gpu0"], parallelSlots: 1, active: 0 },
+      ],
+    });
+    modelOnly.upsert(shared(1));
+    expect(modelOnly.snapshot().endpoints[0]).toMatchObject({ active: 1, capacity: 2 });
+    expect(modelOnly.snapshot().endpoints[0].devices[0].active).toBe(1);
+    expect(modelOnly.route({ priority: "background", idempotent: true, modelId: "idle" })).toBeUndefined();
+    modelOnly.upsert(shared(0));
+    expect(modelOnly.snapshot().endpoints[0].active).toBe(0);
+    expect(modelOnly.route({ priority: "background", idempotent: true, modelId: "idle" })?.model.id).toBe("idle");
+  });
+  it("preserves local in-flight across rediscovery disconnect and reconnect then reconciles end", () => {
+    const endpoint = (active: number) => ({
+      id: "local", kind: "llamarack" as const, connected: true, healthy: true,
+      capacity: 4, active, latencyMs: 1, observedAt: Date.now(),
+      devices: [{ id: "gpu0", capacity: 4, parallelSlots: 4, active }],
+      models: [{ id: "m", instanceId: "inst", deviceIds: ["gpu0"], parallelSlots: 4, active }],
+    });
+    const r = new MultiMachineInferenceRegistry();
+    r.upsert(endpoint(2));
+    r.recordStart("local", "gpu0", "m", "inst");
+    expect(r.snapshot().endpoints[0].active).toBe(2);
+    r.recordEnd("local", 1, true, "gpu0", "m", "inst");
+    expect(r.snapshot().endpoints[0].active).toBe(2);
+    r.upsert(endpoint(1));
+    expect(r.snapshot().endpoints[0]).toMatchObject({ active: 1, capacity: 4 });
+    expect(r.snapshot().endpoints[0].devices[0].active).toBe(1);
+    expect(r.snapshot().endpoints[0].models[0].active).toBe(1);
+    r.upsert(endpoint(0));
+    expect(r.snapshot().endpoints[0].active).toBe(0);
+
+    const single = (active: number) => ({
+      ...endpoint(active), capacity: 1,
+      devices: [{ id: "gpu0", capacity: 1, parallelSlots: 1, active }],
+      models: [{ id: "m", instanceId: "inst", deviceIds: ["gpu0"], parallelSlots: 1, active }],
+    });
+    r.upsert(single(0));
+    r.recordStart("local", "gpu0", "m", "inst");
+    r.upsert(single(0));
+    expect(r.snapshot().endpoints[0]).toMatchObject({ active: 1, capacity: 1 });
+    expect(r.route({ priority: "background", idempotent: true, modelId: "m" })).toBeUndefined();
+    r.disconnect("local");
+    expect(r.snapshot().endpoints[0]).toMatchObject({ connected: false, active: 0, models: [] });
+    expect(r.snapshot().endpoints[0].devices[0].active).toBe(0);
+    r.upsert(single(0));
+    expect(r.snapshot().endpoints[0].active).toBe(1);
+    expect(r.route({ priority: "background", idempotent: true, modelId: "m" })).toBeUndefined();
+    r.recordEnd("local", 1, true, "gpu0", "m", "inst");
+    r.upsert(single(0));
+    expect(r.snapshot().endpoints[0].active).toBe(0);
+    expect(r.route({ priority: "background", idempotent: true, modelId: "m" })?.endpoint.id).toBe("local");
+
+    const early = new MultiMachineInferenceRegistry();
+    early.recordStart("local", "gpu0", "m", "inst");
+    early.upsert(single(0));
+    expect(early.snapshot().endpoints[0].active).toBe(1);
+    early.disconnect("local");
+    early.recordEnd("local", 1, true, "gpu0", "m", "inst");
+    early.upsert(single(0));
+    expect(early.snapshot().endpoints[0].active).toBe(0);
+    expect(early.route({ priority: "background", idempotent: true, modelId: "m" })?.endpoint.id).toBe("local");
+  });
+  it("concurrent affinity routing waits for local capacity and grants after observed capacity frees", async () => {
+    const r = new MultiMachineInferenceRegistry();
+    const endpoint = (id: string, active: number, latencyMs: number) => ({
+      id, kind: "llamarack" as const, connected: true, healthy: true,
+      capacity: 1, active, latencyMs, observedAt: Date.now(),
+      devices: [{ id: "gpu0", capacity: 1, parallelSlots: 1, active }],
+      models: [{ id: "m", instanceId: "inst", deviceIds: ["gpu0"], parallelSlots: 1, active }],
+    });
+    r.upsert(endpoint("near", 0, 1));
+    r.upsert(endpoint("far", 0, 100));
+    const affinity = new ConversationAffinityStore();
+    const admission = new ReservationManager();
+    const scheduler = new FleetScheduler(r, admission, affinity);
+    const first = await scheduler.acquire({ priority: "background", idempotent: true, modelId: "m", sessionId: "s-reconcile" }, "first");
+    expect(first.route.endpoint.id).toBe("near");
+    let secondGranted = false;
+    const secondPromise = scheduler.acquire({ priority: "background", idempotent: true, modelId: "m", sessionId: "s-reconcile" }, "second")
+      .then((grant) => { secondGranted = true; return grant; });
+    await vi.waitFor(() => expect(scheduler.snapshot().queued.map((q) => q.holderId)).toEqual(["second"]));
+    r.upsert(endpoint("near", 0, 1));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(secondGranted).toBe(false);
+    expect(r.snapshot().endpoints.find((e) => e.id === "near")).toMatchObject({ active: 1, capacity: 1 });
+    first.release();
+    const second = await secondPromise;
+    expect(second.route.endpoint.id).toBe("near");
+    second.release();
+    await vi.waitFor(() => expect(admission.activeCount()).toBe(0));
+    expect(r.snapshot().endpoints.find((e) => e.id === "near")?.active).toBe(0);
+
+    r.upsert(endpoint("near", 1, 1));
+    let thirdGranted = false;
+    const thirdPromise = scheduler.acquire({ priority: "background", idempotent: true, modelId: "m", sessionId: "s-reconcile" }, "third")
+      .then((grant) => { thirdGranted = true; return grant; });
+    await vi.waitFor(() => expect(scheduler.snapshot().queued.map((q) => q.holderId)).toEqual(["third"]));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(thirdGranted).toBe(false);
+    r.upsert(endpoint("near", 0, 1));
+    const third = await thirdPromise;
+    expect(third.route.endpoint.id).toBe("near");
+    expect(affinity.get("s-reconcile")).toMatchObject({ endpointId: "near", state: "pinned" });
+    third.release();
+    await vi.waitFor(() => expect(admission.activeCount()).toBe(0));
+
+    r.disconnect("near");
+    expect(affinity.get("s-reconcile")?.state).toBe("disconnected");
+    const moved = await scheduler.acquire({ priority: "background", idempotent: true, modelId: "m", sessionId: "s-reconcile" }, "moved");
+    expect(moved.route.endpoint.id).toBe("far");
+    moved.release();
+    r.upsert(endpoint("near", 0, 1));
+    expect(r.snapshot().endpoints.find((e) => e.id === "near")).toMatchObject({ connected: true, active: 0, capacity: 1 });
+    scheduler.dispose();
+  });
 });

@@ -95,6 +95,62 @@ export class MultiMachineInferenceRegistry {
   private served = new Map<string, number>();
   private lastRoutes: Array<{ endpointId: string; deviceId?: string; instanceId?: string; modelId: string; reason: string; at: number }> = [];
   private listeners = new Set<() => void>();
+  private activity = new Map<string, { observed: number; local: number }>();
+  private modelActivityAliases = new Map<string, string>();
+  private activityFor(key: string): { observed: number; local: number } {
+    const entry = this.activity.get(key) ?? { observed: 0, local: 0 };
+    this.activity.set(key, entry);
+    return entry;
+  }
+  private endpointActivityKey(endpointId: string): string { return `endpoint:${enc(endpointId)}`; }
+  private deviceActivityKey(endpointId: string, deviceId: string): string { return `device:${enc(endpointId)}/${enc(deviceId)}`; }
+  private modelActivityKey(endpointId: string, instanceId: string | undefined, modelId: string): string {
+    return `model:${enc(endpointId)}/${enc(instanceId)}/${enc(modelId)}`;
+  }
+  private clearObserved(endpointId: string, keep = new Set<string>()): void {
+    const prefixes = [`device:${enc(endpointId)}/`, `model:${enc(endpointId)}/`];
+    for (const [key, entry] of this.activity) {
+      if ((key === this.endpointActivityKey(endpointId) || prefixes.some((prefix) => key.startsWith(prefix))) && !keep.has(key)) entry.observed = 0;
+    }
+  }
+  private reconcileActivity(endpoint: InferenceEndpoint): void {
+    if (!endpoint.connected) {
+      endpoint.active = 0;
+      for (const device of endpoint.devices ?? []) device.active = 0;
+      return;
+    }
+    const modelActive = new Map<string, number>();
+    for (const model of endpoint.models) {
+      const key = this.modelActivityKey(endpoint.id, model.instanceId, model.id);
+      const entry = this.activityFor(key);
+      model.active = bounded(Math.max(entry.observed, entry.local), 0);
+      if (model.active > 0) model.idleSince = undefined;
+      else if (model.idleSince === undefined) model.idleSince = endpoint.observedAt;
+      modelActive.set(key, Math.max(modelActive.get(key) ?? 0, model.active));
+    }
+    for (const device of endpoint.devices ?? []) {
+      const entry = this.activityFor(this.deviceActivityKey(endpoint.id, device.id));
+      const placed = new Map<string, number>();
+      for (const model of endpoint.models) {
+        const placement = model.deviceIds?.length ? model.deviceIds : endpoint.devices?.length === 1 ? [endpoint.devices[0].id] : [];
+        if (placement.length === 1 && placement[0] === device.id) {
+          const key = this.modelActivityKey(endpoint.id, model.instanceId, model.id);
+          placed.set(key, Math.max(placed.get(key) ?? 0, model.active ?? 0));
+        }
+      }
+      const derived = [...placed.values()].reduce((sum, active) => sum + active, 0);
+      device.active = bounded(Math.max(entry.observed, entry.local, derived), 0);
+    }
+    const entry = this.activityFor(this.endpointActivityKey(endpoint.id));
+    const deviceByResource = new Map<string, number>();
+    for (const device of endpoint.devices ?? []) {
+      const resource = device.resourceId ?? device.id;
+      deviceByResource.set(resource, Math.max(deviceByResource.get(resource) ?? 0, device.active));
+    }
+    const deviceActive = [...deviceByResource.values()].reduce((sum, active) => sum + active, 0);
+    const modelsActive = [...modelActive.values()].reduce((sum, active) => sum + active, 0);
+    endpoint.active = bounded(Math.max(entry.observed, entry.local, deviceActive, modelsActive), 0);
+  }
   onChange(listener: () => void): () => void { this.listeners.add(listener); return () => this.listeners.delete(listener); }
   private notify(): void { for (const l of [...this.listeners]) { try { l(); } catch { /* waiter must not break registry */ } } }
   recordServed(fairnessKey?: string): void { if (fairnessKey) this.served.set(fairnessKey, (this.served.get(fairnessKey) ?? 0) + 1); }
@@ -118,10 +174,39 @@ export class MultiMachineInferenceRegistry {
       (d.instanceId === undefined || d.instanceId === instanceId) &&
       (d.modelId === undefined || d.modelId === modelId));
   }
+  private recordObserved(endpoint: InferenceEndpoint, devices: InferenceDevice[], models: InferenceModel[], connected: boolean): void {
+    if (!connected) { this.clearObserved(endpoint.id); return; }
+    const keep = new Set<string>([this.endpointActivityKey(endpoint.id)]);
+    this.activityFor(this.endpointActivityKey(endpoint.id)).observed = bounded(endpoint.active, 0);
+    for (const device of devices) {
+      const key = this.deviceActivityKey(endpoint.id, device.id);
+      keep.add(key);
+      this.activityFor(key).observed = bounded(device.active, 0);
+    }
+    const observedModels = new Set<string>();
+    for (const model of models) {
+      const key = this.modelActivityKey(endpoint.id, model.instanceId, model.id);
+      keep.add(key);
+      const entry = this.activityFor(key);
+      entry.observed = observedModels.has(key) ? Math.max(entry.observed, bounded(model.active, 0)) : bounded(model.active, 0);
+      observedModels.add(key);
+      if (model.instanceId) {
+        const aliasKey = this.modelActivityKey(endpoint.id, undefined, model.id);
+        const alias = this.activity.get(aliasKey);
+        if (alias && alias.local > 0) {
+          entry.local += alias.local;
+          alias.local = 0;
+          this.modelActivityAliases.set(aliasKey, key);
+        }
+      }
+    }
+    this.clearObserved(endpoint.id, keep);
+  }
   upsert(endpoint: InferenceEndpoint): void {
     const prior = this.endpoints.get(endpoint.id);
     const priorSources = prior?.sources ?? (prior?.source ? [prior.source] : []);
     if (prior && endpoint.source && priorSources.length && !priorSources.includes(endpoint.source)) {
+      this.clearObserved(endpoint.id);
       this.endpoints.set(endpoint.id, {
         ...prior, connected: false, healthy: false, models: [], devices: [], active: 0, queueDepth: 0,
         observedAt: endpoint.observedAt, identityConflict: true,
@@ -135,39 +220,38 @@ export class MultiMachineInferenceRegistry {
     const selectionIds = endpoint.models.map((m) => m.selectionId).filter((id): id is string => !!id);
     const duplicateIdentity = !endpoint.id || new Set(deviceIds).size !== deviceIds.length ||
       new Set(selectionIds).size !== selectionIds.length;
-    const priorDevices = new Map((prior?.devices ?? []).map((d) => [d.id, d]));
-    const devices = endpoint.devices?.map((d) => {
+    const devices = duplicateIdentity ? [] : endpoint.devices?.map((d) => {
       const normalized = normalizeDevice(d, endpoint);
-      const before = priorDevices.get(d.id);
-      return endpoint.connected && before
-        ? { ...normalized, active: Math.max(normalized.active, before.active) }
-        : normalized;
+      return endpoint.connected && !duplicateIdentity ? normalized : { ...normalized, connected: false, healthy: false, active: 0, queueDepth: 0 };
     });
     const priorModels = new Map((prior?.models ?? []).map((m) => [`${enc(m.instanceId)}/${enc(m.id)}/${enc(m.selectionId)}`, m]));
     const deviceCapacity = devices?.length && devices.every((d) => d.capacity !== undefined) ? devices.reduce((sum, d) => sum + (d.capacity ?? 0), 0) : undefined;
-    const deviceActive = devices?.reduce((sum, d) => sum + d.active, 0);
     const invalidEndpointCapacity = endpoint.capacity !== undefined && validCapacity(endpoint.capacity) === undefined;
     const connected = endpoint.connected && !duplicateIdentity;
-    this.endpoints.set(endpoint.id, {
+    const models = connected ? endpoint.models.filter((m) => !!m.id && (m.parallelSlots === undefined || validCapacity(m.parallelSlots) !== undefined)).map((m) => ({
+      ...m,
+      deviceIds: m.deviceIds ? [...new Set(m.deviceIds)] : undefined,
+      active: bounded(m.active, 0),
+      idleSince: m.idleSince ?? priorModels.get(`${enc(m.instanceId)}/${enc(m.id)}/${enc(m.selectionId)}`)?.idleSince,
+    })) : [];
+    this.recordObserved(endpoint, devices ?? [], models, connected);
+    const stored: InferenceEndpoint = {
       ...endpoint,
       connected,
       healthy: endpoint.healthy && !duplicateIdentity && !invalidEndpointCapacity,
       identityConflict: duplicateIdentity || undefined,
       sources: endpoint.source ? [endpoint.source] : priorSources.length ? priorSources : undefined,
-      models: connected ? endpoint.models.filter((m) => !!m.id && (m.parallelSlots === undefined || validCapacity(m.parallelSlots) !== undefined)).map((m) => ({
-        ...m,
-        deviceIds: m.deviceIds ? [...new Set(m.deviceIds)] : undefined,
-        active: Math.max(m.active ?? 0, priorModels.get(`${enc(m.instanceId)}/${enc(m.id)}/${enc(m.selectionId)}`)?.active ?? 0),
-        idleSince: m.idleSince ?? priorModels.get(`${enc(m.instanceId)}/${enc(m.id)}/${enc(m.selectionId)}`)?.idleSince,
-      })) : [],
-      devices: duplicateIdentity ? [] : devices,
+      models,
+      devices,
       capacity: validCapacity(endpoint.capacity) ?? deviceCapacity,
-      active: connected ? Math.max(bounded(endpoint.active ?? deviceActive, 0), prior?.connected ? prior.active : 0) : 0,
-      queueDepth: bounded(endpoint.queueDepth, 0),
+      active: 0,
+      queueDepth: connected ? bounded(endpoint.queueDepth, 0) : 0,
       latencyMs: endpoint.latencyMs ?? prior?.latencyMs,
       vramFreeMiB: endpoint.vramFreeMiB ?? (devices?.length && devices.every((d) => d.vramFreeMiB !== undefined) ? devices.reduce((sum, d) => sum + (d.vramFreeMiB ?? 0), 0) : undefined),
       vramTotalMiB: endpoint.vramTotalMiB ?? (devices?.length && devices.every((d) => d.vramTotalMiB !== undefined) ? devices.reduce((sum, d) => sum + (d.vramTotalMiB ?? 0), 0) : undefined),
-    });
+    };
+    this.reconcileActivity(stored);
+    this.endpoints.set(endpoint.id, stored);
     this.notify();
   }
   replaceSource(source: string, endpoints: InferenceEndpoint[]): void {
@@ -179,6 +263,7 @@ export class MultiMachineInferenceRegistry {
       if (duplicates.has(endpoint.id)) { this.disconnect(endpoint.id); continue; }
       if (endpoint.identityConflict && endpoint.sources?.includes(source) && !keep.has(endpoint.id)) {
         const sources = endpoint.sources.filter((item) => item !== source);
+        this.clearObserved(endpoint.id);
         this.endpoints.set(endpoint.id, {
           ...endpoint, sources, source: sources[0],
           identityConflict: sources.length > 1 || undefined,
@@ -202,11 +287,12 @@ export class MultiMachineInferenceRegistry {
   }
   disconnect(id: string): void {
     const e = this.endpoints.get(id);
+    this.clearObserved(id);
     if (e) this.endpoints.set(id, { ...e, connected: false, healthy: false, models: [], active: 0, queueDepth: 0, devices: e.devices?.map((d) => ({ ...d, connected: false, healthy: false, active: 0, queueDepth: 0 })) });
     this.notify();
   }
-  remove(id: string): void { this.endpoints.delete(id); this.notify(); }
-  clear(): void { this.endpoints.clear(); this.lastRoutes = []; this.served.clear(); this.drains = []; this.notify(); }
+  remove(id: string): void { this.clearObserved(id); this.endpoints.delete(id); this.notify(); }
+  clear(): void { this.endpoints.clear(); this.activity.clear(); this.modelActivityAliases.clear(); this.lastRoutes = []; this.served.clear(); this.drains = []; this.notify(); }
   list(now = Date.now()): InferenceEndpoint[] {
     return [...this.endpoints.values()].filter((e) => valid(e, now)).map(cloneEndpoint);
   }
@@ -230,26 +316,43 @@ export class MultiMachineInferenceRegistry {
       lastRoutes: [...this.lastRoutes],
     };
   }
+  private modelActivityKeyFor(endpointId: string, modelId: string, instanceId?: string): string {
+    if (instanceId) return this.modelActivityKey(endpointId, instanceId, modelId);
+    const alias = this.modelActivityAliases.get(this.modelActivityKey(endpointId, undefined, modelId));
+    if (alias) return alias;
+    const model = this.endpoints.get(endpointId)?.models.find((item) => item.id === modelId);
+    return this.modelActivityKey(endpointId, model?.instanceId, modelId);
+  }
   recordStart(endpointId: string, deviceId?: string, modelId?: string, instanceId?: string, now = Date.now()): void {
+    this.activityFor(this.endpointActivityKey(endpointId)).local++;
+    if (deviceId) this.activityFor(this.deviceActivityKey(endpointId, deviceId)).local++;
+    if (modelId) this.activityFor(this.modelActivityKeyFor(endpointId, modelId, instanceId)).local++;
     const e = this.endpoints.get(endpointId); if (!e) return;
-    e.active = bounded(e.active + 1, e.active); e.observedAt = now;
+    e.observedAt = now;
     const device = e.devices?.find((d) => d.id === deviceId);
-    if (device) { device.active = bounded(device.active + 1, device.active); device.observedAt = e.observedAt; }
-    const model = e.models.find((m) => m.id === modelId && (instanceId === undefined || m.instanceId === instanceId));
-    if (model) model.active = bounded((model.active ?? 0) + 1, model.active ?? 0);
+    if (device) device.observedAt = e.observedAt;
+    this.reconcileActivity(e);
   }
   recordEnd(endpointId: string, latencyMs: number, healthy = true, deviceId?: string, modelId?: string, instanceId?: string, now = Date.now()): void {
+    const endpointActivity = this.activityFor(this.endpointActivityKey(endpointId));
+    endpointActivity.local = Math.max(0, endpointActivity.local - 1);
+    if (deviceId) {
+      const deviceActivity = this.activityFor(this.deviceActivityKey(endpointId, deviceId));
+      deviceActivity.local = Math.max(0, deviceActivity.local - 1);
+    }
+    if (modelId) {
+      const modelActivity = this.activityFor(this.modelActivityKeyFor(endpointId, modelId, instanceId));
+      modelActivity.local = Math.max(0, modelActivity.local - 1);
+    }
     const e = this.endpoints.get(endpointId); if (!e) return;
-    e.active = Math.max(0, e.active - 1); e.latencyMs = Math.max(0, latencyMs);
+    e.latencyMs = Math.max(0, latencyMs);
     if (e.connected) { e.healthy = healthy; e.observedAt = now; }
     const device = e.devices?.find((d) => d.id === deviceId);
     if (device) {
-      device.active = Math.max(0, device.active - 1);
       device.latencyMs = e.latencyMs;
       if (e.connected) { device.healthy = healthy; device.observedAt = e.observedAt; }
     }
-    const model = e.models.find((m) => m.id === modelId && (instanceId === undefined || m.instanceId === instanceId));
-    if (model) { model.active = Math.max(0, (model.active ?? 0) - 1); if (model.active === 0) model.idleSince = now; }
+    this.reconcileActivity(e);
     this.notify();
   }
   canUnload(target: { endpointId: string; deviceId?: string; instanceId?: string; modelId?: string }): { allowed: boolean; reason: string } {
