@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 export const LLAMARACK_SECRET_NAME = "LLAMARACK_INFERENCE_API_KEY";
 export const LLAMARACK_SECRET_REF = `\${{ secrets.${LLAMARACK_SECRET_NAME} }}`;
 export const DEFAULT_LLAMARACK_API_BASE = "http://llamarack:8000/v1";
@@ -171,3 +172,7 @@ export function extractInferenceRequestId(input: {
   }
   return undefined;
 }
+
+export const inferenceRequestContext = new AsyncLocalStorage<{
+  onRequestId: (requestId: string) => void;
+}>();

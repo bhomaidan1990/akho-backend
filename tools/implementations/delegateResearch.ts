@@ -61,6 +61,7 @@ import {
   buildSubtaskPrompt,
   createPhaseASubtaskRunner,
   executeSequentialPlan,
+  planExecutionService,
   PhaseASubtaskModelAssignment,
 } from "../../subagents/sequentialExecutor";
 import { WorkerJournal } from "../../subagents/journal";
@@ -2268,17 +2269,19 @@ async function delegatePlanImplInner(
   let result: Awaited<ReturnType<typeof executeSequentialPlan>>;
   let executionError: string | undefined;
   try {
-    result = await executeSequentialPlan({
-    enabled: true,
+    result = await planExecutionService.submit({
     planInput: validation.plan,
     limits: planLimits,
     runSubtask: runner,
+    idempotencyKey: `${extras.sessionId ?? "session"}:plan:${runId}:${validation.planHash}`,
+    runId,
     admission: {
       pools: [],
       perRunLimit: perRunWorkerLimit,
       globalLimit:
         extras.config.experimental?.workerCapacity?.globalConcurrencyLimit,
       globalManager: globalAdmissionManager,
+      leaseMs: extras.config.experimental?.workerCapacity?.leaseMs,
       prepareRequirementsFor: async (task, records) => {
         if (
           resolveLocalSwarmCallTool() &&
@@ -2334,7 +2337,7 @@ async function delegatePlanImplInner(
       }
       emit();
     },
-    });
+    }).promise;
   } catch (error) {
     const executionMessage = (
       error instanceof Error ? error.message : String(error)
