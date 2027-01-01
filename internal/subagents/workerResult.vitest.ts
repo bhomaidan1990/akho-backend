@@ -25,6 +25,15 @@ describe("worker lifecycle transitions", () => {
     expect(canTransitionWorker("cancelling", "cancelled")).toBe(true);
   });
 
+  it("unknown and verifying states gap-B", () => {
+    expect(canTransitionWorker("running", "verifying")).toBe(true);
+    expect(canTransitionWorker("verifying", "completed")).toBe(true);
+    expect(canTransitionWorker("running", "unknown")).toBe(true);
+    expect(canTransitionWorker("unknown", "completed")).toBe(true);
+    expect(canTransitionWorker("unknown", "running")).toBe(false);
+    expect(canTransitionWorker("unknown", "queued")).toBe(false);
+  });
+
   it("rejects exits from terminal states so late results cannot win", () => {
     for (const terminal of [
       "completed",
