@@ -1928,6 +1928,7 @@ export interface ExperimentalConfig {
     maxTelemetryAgeMs?: number;
     /** Minimum worker context window, default 32768. */
     minContextTokens?: number;
+    leaseMs?: number;
   };
   onlyUseSystemMessageTools?: boolean;
 

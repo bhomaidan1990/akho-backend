@@ -947,8 +947,8 @@ export class LocalDelegationGate {
         ? [{ poolKey: "local-delegation:local-swarm-mcp", capacity: this.capacity }]
         : [];
     const result = requirements.length
-      ? this.reservations.tryAcquire(`local-delegation-${++this.sequence}`, requirements)
-      : { ok: true as const, reservation: { release: () => true } };
+      ? this.reservations.tryAcquire(`local-delegation-${++this.sequence}`, requirements, { priority, leaseMs: priority === "interactive" ? 0 : undefined })
+      : { ok: true as const, reservation: { release: () => true, renew: () => false } };
     if (!result.ok) return undefined;
     this.active++;
     if (fairnessKey) this.served.set(fairnessKey, (this.served.get(fairnessKey) ?? 0) + 1);
@@ -956,8 +956,11 @@ export class LocalDelegationGate {
       priority,
       (this.activePriorities.get(priority) ?? 0) + 1,
     );
+    const heartbeat = setInterval(() => result.reservation.renew?.(), 30_000);
+    heartbeat.unref?.();
     let released = false;
     return () => {
+      clearInterval(heartbeat);
       if (released) return false;
       released = true;
       this.active--;

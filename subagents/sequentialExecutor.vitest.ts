@@ -597,6 +597,22 @@ describe("admission scheduling", () => {
     expect(maxActive).toBe(1);
   });
 
+  it("heartbeat renews lease for silent worker on main path gap-D", async () => {
+    const globalManager = new ReservationManager();
+    const runner: SubtaskRunner = async () => {
+      await new Promise((resolve) => setTimeout(resolve, 130));
+      return { result: goodResult(), usage };
+    };
+    const result = await executeSequentialPlan({
+      enabled: true,
+      planInput: independentPlan(2),
+      runSubtask: runner,
+      admission: { pools: [cloudPool(1)], perRunLimit: 1, globalLimit: 1, globalManager, leaseMs: 45 },
+    });
+    expect(result.records[0].status).toBe("completed");
+    expect(globalManager.activeCount()).toBe(0);
+  });
+
   it("per-run and global limits hold across concurrent plan runs", async () => {
     const globalManager = new ReservationManager();
     let active = 0;

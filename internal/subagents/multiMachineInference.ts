@@ -1656,8 +1656,8 @@ export class FleetScheduler {
         if (!route) return;
         const pools = routePools(route);
         const acquired = pools.length
-          ? this.admission.tryAcquire(entry.holderId, pools)
-          : { ok: true as const, reservation: { release: () => true } };
+          ? this.admission.tryAcquire(entry.holderId, pools, { priority: entry.request.priority, leaseMs: entry.request.priority === "interactive" ? 0 : undefined })
+          : { ok: true as const, reservation: { release: () => true, renew: () => false } };
         if (!acquired.ok) {
           entry.exclude.add(routeKey(route));
           if (!this.routeFor(entry)) {
@@ -1713,6 +1713,8 @@ export class FleetScheduler {
           route.instanceId,
           this.now(),
         );
+        const heartbeat = setInterval(() => acquired.reservation.renew?.(), 30_000);
+        heartbeat.unref?.();
         try {
           const result = await entry.run(route);
           this.registry.recordEnd(
@@ -1731,6 +1733,7 @@ export class FleetScheduler {
               this.now(),
               affinityScope,
             );
+          clearInterval(heartbeat);
           acquired.reservation.release();
           this.settle(entry, undefined, {
             result,
@@ -1757,6 +1760,7 @@ export class FleetScheduler {
             );
           if (sessionId && entry.request.expireAffinityOnFailure)
             this.affinity.expireSession(sessionId, affinityScope);
+          clearInterval(heartbeat);
           acquired.reservation.release();
           entry.lastError =
             error instanceof Error ? error : new Error(String(error));
