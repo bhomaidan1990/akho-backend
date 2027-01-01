@@ -12,6 +12,7 @@ import {
 } from "node:crypto";
 import { spawn, type ChildProcess } from "node:child_process";
 import {
+  appendFileSync,
   chmodSync,
   existsSync,
   mkdirSync,
@@ -701,9 +702,14 @@ function authorized(req: IncomingMessage, token: string): boolean {
   return secretEqual(presented, token);
 }
 
-function sendJson(res: ServerResponse, status: number, body: unknown) {
+function sendJson(
+  res: ServerResponse,
+  status: number,
+  body: unknown,
+  headers: Record<string, string> = {},
+) {
   const text = JSON.stringify(body);
-  res.writeHead(status, { "content-type": "application/json" });
+  res.writeHead(status, { "content-type": "application/json", ...headers });
   res.end(text);
 }
 
@@ -822,6 +828,7 @@ export function capabilities(options?: {
       statusPath: "/api/ssh/status",
       connectPath: "/api/ssh/connect",
       connectMethod: "POST",
+      journalPath: "/api/logs",
       reason:
         "SSH hosts are listed from the mounted host SSH config and connect only on explicit request. The host filesystem mount already exposes SSH keys to the agent, see the Open Folder warning.",
     },
@@ -858,6 +865,24 @@ export function createBackendServer(options: ServerOptions) {
     toolLogs.push(stamped);
     if (toolLogs.length > 500) toolLogs.splice(0, toolLogs.length - 500);
     console.error(`akho-backend: ${line}`);
+    return stamped;
+  };
+  const sshJournalFile = join(options.dataDir, "ssh-journal.log");
+  const sshLog = (line: string) => {
+    const stamped = toolLog(line);
+    try {
+      if (
+        existsSync(sshJournalFile) &&
+        statSync(sshJournalFile).size > 512 * 1024
+      ) {
+        const kept = readFileSync(sshJournalFile, "utf8")
+          .split(/\n/)
+          .filter(Boolean)
+          .slice(-499);
+        writeFileSync(sshJournalFile, kept.join("\n") + "\n", { mode: 0o600 });
+      }
+      appendFileSync(sshJournalFile, stamped + "\n", { mode: 0o600 });
+    } catch {}
   };
   try {
     purgeSshProviderModels();
@@ -1069,6 +1094,100 @@ export function createBackendServer(options: ServerOptions) {
     }
     return [...byKey.values()];
   };
+  const sshModelInfo = (identities: DiscoveredModelIdentity[]) =>
+    Object.fromEntries(
+      identities.map((identity) => [
+        identity.upstreamId,
+        {
+          ...identity.metadata,
+          id: identity.upstreamId,
+          displayName: identity.displayName,
+          legacyAliases: identity.legacyAliases,
+        },
+      ]),
+    );
+  const sshConnectedDetail = (
+    models: string[],
+    identities: DiscoveredModelIdentity[],
+  ) => {
+    const names = identities
+      .map((identity) => identity.displayName)
+      .filter(Boolean);
+    return `Connected, ${models.length} models${names.length ? `: ${names.join(", ")}` : ""}`;
+  };
+  const sshStatusHosts = () => {
+    const blockers = readFleetBlockers();
+    const machines = new Map<string, SshMachine & { source: string }>();
+    for (const machine of knownSshMachines()) {
+      machines.set(sshMachineKey(machine), machine);
+    }
+    for (const tunnel of sshTunnels.values()) {
+      const key = sshMachineKey(tunnel.machine);
+      if (!machines.has(key)) {
+        machines.set(key, { ...tunnel.machine, source: "connected" });
+      }
+    }
+    for (const last of sshLastResult.values()) {
+      const key = sshMachineKey(last.machine);
+      if (!machines.has(key)) {
+        machines.set(key, { ...last.machine, source: "last-attempt" });
+      }
+    }
+    return [...machines.values()].map((known) => {
+      const key = sshMachineKey(known);
+      let tunnel = sshTunnels.get(key);
+      if (tunnel && tunnel.child.exitCode !== null) {
+        sshTunnels.delete(key);
+        tunnel = undefined;
+      }
+      const machine = tunnel
+        ? { ...known, ...tunnel.machine, source: known.source }
+        : known;
+      const last = tunnel ? undefined : sshLastResult.get(key);
+      const approvalUrl = validateTailscaleApprovalUrl(last?.approvalUrl);
+      const blocker = tunnel
+        ? undefined
+        : blockers.find(
+            (entry) =>
+              entry.machine === machine.host &&
+              (entry.user ?? "") === (machine.user ?? "") &&
+              entry.sshPort === machine.sshPort &&
+              entry.remotePort === machine.remotePort,
+          );
+      const models = tunnel?.models ?? [];
+      const modelIdentities = tunnel?.modelIdentities ?? [];
+      return {
+        ...machine,
+        id: machine.host,
+        label: machine.host,
+        displayName: machine.host,
+        detail: tunnel
+          ? sshConnectedDetail(models, modelIdentities)
+          : (last?.error ?? "Disconnected, 0 models"),
+        connected: Boolean(tunnel),
+        state: tunnel ? "connected" : (last?.state ?? "disconnected"),
+        models,
+        modelIdentities,
+        modelInfo: sshModelInfo(modelIdentities),
+        ...(tunnel
+          ? {
+              inferenceUrl: sshInferenceUrl(machine, tunnel.localPort),
+              ...(machine.provider === "ollama"
+                ? { ollamaUrl: `http://127.0.0.1:${tunnel.localPort}` }
+                : {}),
+            }
+          : {}),
+        ...(last
+          ? {
+              error: last.error,
+              ...(approvalUrl ? { approvalUrl } : {}),
+            }
+          : {}),
+        ...(blocker ? { blocker } : {}),
+      };
+    });
+  };
+  let lastSshStatusSignature = "";
   const ollamaParallelFile = join(options.dataDir, "ollama-parallel.json");
   const ollamaParallelSettings = (): Record<string, any> => {
     try {
@@ -1269,6 +1388,8 @@ export function createBackendServer(options: ServerOptions) {
   }
 
   const server = createServer(async (req, res) => {
+    let sshAttempt = false;
+    let sshLabel = "ssh connect";
     try {
       const url = new URL(req.url ?? "/", "http://localhost");
       if (url.pathname === "/healthz") {
@@ -1317,17 +1438,57 @@ export function createBackendServer(options: ServerOptions) {
           client,
         });
       }
-      const sshConnectAttempt =
-        url.pathname === "/api/ssh/connect" && req.method === "POST";
+      const pathname =
+        url.pathname.replace(/\/{2,}/g, "/").replace(/\/+$/, "") || "/";
+      const sshConnectPath = pathname === "/api/ssh/connect";
+      const sshStatusPath = pathname === "/api/ssh/status";
+      const sshUnknownPath =
+        pathname.startsWith("/api/ssh/") && !sshConnectPath && !sshStatusPath;
+      sshAttempt = sshConnectPath || sshStatusPath || sshUnknownPath;
+      sshLabel = sshStatusPath ? "ssh status" : "ssh connect";
+      const corsHeaders: Record<string, string> =
+        req.headers.origin &&
+        isAllowedOrigin(req.headers.origin, options.allowedOrigins)
+          ? {
+              "access-control-allow-origin": req.headers.origin,
+              vary: "Origin",
+            }
+          : {};
+      if (sshAttempt && req.method === "OPTIONS") {
+        if (
+          !req.headers.origin ||
+          !isAllowedOrigin(req.headers.origin, options.allowedOrigins)
+        ) {
+          sshLog(`${sshLabel} rejected state=untrusted-origin`);
+          return sendJson(res, 403, {
+            ok: false,
+            state: "untrusted-origin",
+            error: "untrusted request origin",
+          });
+        }
+        sshLog(`${sshLabel} preflight state=allowed origin=${req.headers.origin}`);
+        res.writeHead(204, {
+          ...corsHeaders,
+          "access-control-allow-methods": "GET, POST, OPTIONS",
+          "access-control-allow-headers": "content-type, authorization",
+          "access-control-max-age": "600",
+        });
+        return res.end();
+      }
       if (!authorized(req, options.token)) {
-        if (sshConnectAttempt) toolLog("ssh connect rejected state=unauthorized");
-        return sendJson(res, 401, { error: "unauthorized" });
+        if (sshAttempt) sshLog(`${sshLabel} rejected state=unauthorized`);
+        return sendJson(
+          res,
+          401,
+          { error: "unauthorized" },
+          sshAttempt ? corsHeaders : {},
+        );
       }
       if (
         req.headers.origin &&
         !isAllowedOrigin(req.headers.origin, options.allowedOrigins)
       ) {
-        if (sshConnectAttempt) toolLog("ssh connect rejected state=untrusted-origin");
+        if (sshAttempt) sshLog(`${sshLabel} rejected state=untrusted-origin`);
         return sendJson(res, 403, { error: "untrusted request origin" });
       }
       if (
@@ -1335,12 +1496,53 @@ export function createBackendServer(options: ServerOptions) {
         !req.headers.origin &&
         !authorizedWs(req, options.token)
       ) {
-        if (sshConnectAttempt) toolLog("ssh connect rejected state=missing-origin");
-        return sendJson(res, 403, { error: "missing request origin" });
+        if (sshAttempt) sshLog(`${sshLabel} rejected state=missing-origin`);
+        return sendJson(
+          res,
+          403,
+          { error: "missing request origin" },
+          sshAttempt ? corsHeaders : {},
+        );
       }
-      if (url.pathname === "/api/ssh/connect" && req.method !== "POST") {
-        toolLog("ssh connect rejected state=method-not-allowed");
-        return sendJson(res, 405, { error: "method not allowed" });
+      if (sshUnknownPath) {
+        const safePath =
+          /^[A-Za-z0-9/_-]+$/.test(pathname) && pathname.length < 80
+            ? pathname
+            : "redacted";
+        sshLog(`ssh connect rejected state=unknown-route path=${safePath}`);
+        return sendJson(
+          res,
+          404,
+          {
+            ok: false,
+            connected: false,
+            state: "unknown-route",
+            models: [],
+            modelIdentities: [],
+            modelInfo: {},
+            hosts: sshStatusHosts(),
+            error: "unknown SSH route",
+          },
+          corsHeaders,
+        );
+      }
+      if (
+        (sshConnectPath && req.method !== "POST") ||
+        (sshStatusPath && req.method !== "GET")
+      ) {
+        sshLog(
+          `${sshLabel} rejected state=method-not-allowed method=${String(req.method ?? "").replace(/[^A-Z]/g, "")}`,
+        );
+        return sendJson(
+          res,
+          405,
+          {
+            ok: false,
+            state: "method-not-allowed",
+            error: "method not allowed",
+          },
+          corsHeaders,
+        );
       }
       if (url.pathname === "/api/ollama/health" && req.method === "GET") {
         if (!options.ollamaUrl) {
@@ -1447,87 +1649,50 @@ export function createBackendServer(options: ServerOptions) {
           }),
         );
       }
-      if (url.pathname === "/api/ssh/status" && req.method === "GET") {
-        const blockers = readFleetBlockers();
-        const machines = new Map<string, SshMachine & { source: string }>();
-        for (const machine of knownSshMachines()) {
-          machines.set(sshMachineKey(machine), machine);
+      if (sshStatusPath && req.method === "GET") {
+        const hosts = sshStatusHosts();
+        const signature = hosts
+          .map((host) => `${host.host}:${host.state}:${host.models.length}`)
+          .join(" ");
+        if (signature !== lastSshStatusSignature) {
+          lastSshStatusSignature = signature;
+          sshLog(`ssh status served hosts=${hosts.length} ${signature}`);
         }
-        for (const tunnel of sshTunnels.values()) {
-          const key = sshMachineKey(tunnel.machine);
-          if (!machines.has(key)) {
-            machines.set(key, { ...tunnel.machine, source: "connected" });
-          }
-        }
-        for (const last of sshLastResult.values()) {
-          const key = sshMachineKey(last.machine);
-          if (!machines.has(key)) {
-            machines.set(key, { ...last.machine, source: "last-attempt" });
-          }
-        }
-        return sendJson(res, 200, {
-          capability: true,
-          configPath: options.sshConfigPath,
-          blockers,
-          hosts: [...machines.values()].map((known) => {
-            const key = sshMachineKey(known);
-            let tunnel = sshTunnels.get(key);
-            if (tunnel && tunnel.child.exitCode !== null) {
-              sshTunnels.delete(key);
-              tunnel = undefined;
-            }
-            const machine = tunnel ? { ...known, ...tunnel.machine, source: known.source } : known;
-            const last = tunnel ? undefined : sshLastResult.get(key);
-            const approvalUrl = validateTailscaleApprovalUrl(last?.approvalUrl);
-            const blocker = tunnel
-              ? undefined
-              : blockers.find(
-                  (entry) =>
-                    entry.machine === machine.host &&
-                    (entry.user ?? "") === (machine.user ?? "") &&
-                    entry.sshPort === machine.sshPort &&
-                    entry.remotePort === machine.remotePort,
-                );
-            return {
-              ...machine,
-              connected: Boolean(tunnel),
-              state: tunnel ? "connected" : (last?.state ?? "disconnected"),
-              models: tunnel?.models ?? [],
-              modelIdentities: tunnel?.modelIdentities ?? [],
-              ...(tunnel
-                ? {
-                    inferenceUrl: sshInferenceUrl(machine, tunnel.localPort),
-                    ...(machine.provider === "ollama"
-                      ? { ollamaUrl: `http://127.0.0.1:${tunnel.localPort}` }
-                      : {}),
-                  }
-                : {}),
-              ...(last
-                ? {
-                    error: last.error,
-                    ...(approvalUrl ? { approvalUrl } : {}),
-                  }
-                : {}),
-              ...(blocker ? { blocker } : {}),
-            };
-          }),
-          warning: HOST_WARNING,
-        });
+        return sendJson(
+          res,
+          200,
+          {
+            capability: true,
+            configPath: options.sshConfigPath,
+            blockers: readFleetBlockers(),
+            hosts,
+            warning: HOST_WARNING,
+          },
+          corsHeaders,
+        );
       }
-      if (url.pathname === "/api/ssh/connect" && req.method === "POST") {
+      if (sshConnectPath && req.method === "POST") {
         let body: any;
         try {
           body = JSON.parse(await readBody(req));
         } catch {
-          toolLog("ssh connect rejected state=invalid error=invalid-json");
-          return sendJson(res, 400, {
-            ok: false,
-            connected: false,
-            state: "invalid",
-            models: [],
-            modelIdentities: [],
-            error: "SSH connect body must be JSON",
-          });
+          sshLog("ssh connect rejected state=invalid error=invalid-json");
+          return sendJson(
+            res,
+            400,
+            {
+              ok: false,
+              connected: false,
+              state: "invalid",
+              detail: "SSH connect body must be JSON",
+              models: [],
+              modelIdentities: [],
+              modelInfo: {},
+              hosts: sshStatusHosts(),
+              error: "SSH connect body must be JSON",
+            },
+            corsHeaders,
+          );
         }
         let machine: SshMachine;
         try {
@@ -1547,18 +1712,26 @@ export function createBackendServer(options: ServerOptions) {
           });
         } catch (error) {
           const message = String((error as Error)?.message ?? error);
-          toolLog(`ssh connect rejected state=invalid error=${message}`);
-          return sendJson(res, 400, {
-            ok: false,
-            connected: false,
-            state: "invalid",
-            models: [],
-            modelIdentities: [],
-            error: message,
-          });
+          sshLog(`ssh connect rejected state=invalid error=${message}`);
+          return sendJson(
+            res,
+            400,
+            {
+              ok: false,
+              connected: false,
+              state: "invalid",
+              detail: message,
+              models: [],
+              modelIdentities: [],
+              modelInfo: {},
+              hosts: sshStatusHosts(),
+              error: message,
+            },
+            corsHeaders,
+          );
         }
         const key = sshMachineKey(machine);
-        toolLog(
+        sshLog(
           `ssh ${body?.disconnect ? "disconnect" : "connect"} requested host=${machine.host} user=${machine.user ?? ""} provider=${machine.provider} remotePort=${machine.remotePort}`,
         );
         if (body?.save) saveSshMachine(machine);
@@ -1573,15 +1746,21 @@ export function createBackendServer(options: ServerOptions) {
           for (const manager of managers.values()) {
             void manager.restart().catch(() => undefined);
           }
-          toolLog(`ssh disconnect succeeded host=${machine.host}`);
+          sshLog(`ssh disconnect succeeded host=${machine.host}`);
           return sendJson(res, 200, {
             ok: true,
             ...machine,
+            id: machine.host,
+            label: machine.host,
+            displayName: machine.host,
+            detail: "Disconnected, 0 models",
+            modelInfo: {},
+            hosts: sshStatusHosts(),
             connected: false,
             state: "disconnected",
             models: [],
             modelIdentities: [],
-          });
+          }, corsHeaders);
         }
         const existing = sshTunnels.get(key);
         if (existing) {
@@ -1594,12 +1773,21 @@ export function createBackendServer(options: ServerOptions) {
           if (sameMachine) {
             clearFleetBlocker(machine);
             sshLastResult.delete(key);
-            toolLog(
+            sshLog(
               `ssh connect already-connected host=${machine.host} provider=${machine.provider} models=${existing.models.join(",")}`,
             );
             return sendJson(res, 200, {
               ok: true,
               ...machine,
+              id: machine.host,
+              label: machine.host,
+              displayName: machine.host,
+              detail: sshConnectedDetail(
+                existing.models,
+                existing.modelIdentities,
+              ),
+              modelInfo: sshModelInfo(existing.modelIdentities),
+              hosts: sshStatusHosts(),
               connected: true,
               state: "connected",
               models: existing.models,
@@ -1608,9 +1796,9 @@ export function createBackendServer(options: ServerOptions) {
               ...(machine.provider === "ollama"
                 ? { ollamaUrl: `http://127.0.0.1:${existing.localPort}` }
                 : {}),
-            });
+            }, corsHeaders);
           }
-          toolLog(`ssh connect replacing stale tunnel host=${machine.host}`);
+          sshLog(`ssh connect replacing stale tunnel host=${machine.host}`);
           existing.child.kill();
           sshTunnels.delete(key);
           try {
@@ -1763,7 +1951,7 @@ export function createBackendServer(options: ServerOptions) {
             ? recordTailscaleApprovalBlocker(machine, approvalUrl)
             : undefined;
           if (!blocker) clearFleetBlocker(machine);
-          toolLog(
+          sshLog(
             `ssh connect failed host=${machine.host} provider=${machine.provider} state=${state}`,
           );
           // Expected connect outcomes are structured 200 results, not
@@ -1771,6 +1959,12 @@ export function createBackendServer(options: ServerOptions) {
           return sendJson(res, 200, {
             ok: false,
             ...machine,
+            id: machine.host,
+            label: machine.host,
+            displayName: machine.host,
+            detail: message,
+            modelInfo: {},
+            hosts: sshStatusHosts(),
             connected: false,
             state,
             models: [],
@@ -1779,7 +1973,7 @@ export function createBackendServer(options: ServerOptions) {
             ...(blocker ? { blocker } : {}),
             message,
             error: message,
-          });
+          }, corsHeaders);
         }
         sshLastResult.delete(key);
         clearFleetBlocker(machine);
@@ -1791,7 +1985,7 @@ export function createBackendServer(options: ServerOptions) {
           modelIdentities: publishableIdentities,
           machine,
         });
-        toolLog(
+        sshLog(
           `ssh connect succeeded host=${machine.host} provider=${machine.provider} models=${models.join(",")}`,
         );
         const registrations = publishableIdentities;
@@ -1813,7 +2007,7 @@ export function createBackendServer(options: ServerOptions) {
                 : {}),
             });
           } catch (error) {
-            toolLog(
+            sshLog(
               `ssh connect registration failed host=${machine.host} model=AUTODETECT error=${String((error as Error)?.message ?? error)}`,
             );
           }
@@ -1848,7 +2042,7 @@ export function createBackendServer(options: ServerOptions) {
         }
         child.on("exit", () => {
           if (sshTunnels.get(key)?.child !== child) return;
-          toolLog(`ssh tunnel exited host=${machine.host} provider=${machine.provider}`);
+          sshLog(`ssh tunnel exited host=${machine.host} provider=${machine.provider}`);
           sshTunnels.delete(key);
           clearFleetBlocker(machine);
           try {
@@ -1861,6 +2055,12 @@ export function createBackendServer(options: ServerOptions) {
         return sendJson(res, 200, {
           ok: true,
           ...machine,
+          id: machine.host,
+          label: machine.host,
+          displayName: machine.host,
+          detail: sshConnectedDetail(models, publishableIdentities),
+          modelInfo: sshModelInfo(publishableIdentities),
+          hosts: sshStatusHosts(),
           connected: true,
           state: "connected",
           models,
@@ -1875,7 +2075,7 @@ export function createBackendServer(options: ServerOptions) {
           ...(machine.provider === "ollama"
             ? { ollamaUrl: `http://127.0.0.1:${localPort}` }
             : {}),
-        });
+        }, corsHeaders);
       }
       if (url.pathname === "/api/secrets" && req.method === "GET") {
         return sendJson(res, 200, { names: secrets.names() });
@@ -1914,8 +2114,18 @@ export function createBackendServer(options: ServerOptions) {
             .slice(-500)
             .join("\n");
         } catch {}
+        let sshJournalLines: string[] = [];
+        try {
+          sshJournalLines = readFileSync(sshJournalFile, "utf8")
+            .split(/\n/)
+            .filter(Boolean)
+            .slice(-500)
+            .filter((line) => !toolLogs.includes(line));
+        } catch {}
         return sendJson(res, 200, {
-          logs: [toolLogs.join("\n"), sessionLogs].filter(Boolean).join("\n"),
+          logs: [...toolLogs, ...sshJournalLines, sessionLogs]
+            .filter(Boolean)
+            .join("\n"),
         });
       }
       if (url.pathname === "/api/workspaces" && req.method === "GET") {
@@ -2215,7 +2425,14 @@ export function createBackendServer(options: ServerOptions) {
       }
       return sendJson(res, 404, { error: "not found" });
     } catch (error: any) {
-      return sendJson(res, 400, { error: String(error?.message ?? error) });
+      const message = String(error?.message ?? error);
+      if (sshAttempt) {
+        sshLog(
+          `${sshLabel} rejected state=error error=${message.replace(/\s+/g, " ").slice(0, 200)}`,
+        );
+      }
+      if (res.headersSent) return;
+      return sendJson(res, 400, { error: message });
     }
   });
 

@@ -389,6 +389,10 @@ test("backend server health, auth, workspace files, websocket streamChat", async
     assert.deepEqual(sshStatus.hosts, [
       {
         host: "gpu-box",
+        id: "gpu-box",
+        label: "gpu-box",
+        displayName: "gpu-box",
+        detail: "Disconnected, 0 models",
         user: "gpu-user",
         sshPort: 22,
         remotePort: 8888,
@@ -398,9 +402,14 @@ test("backend server health, auth, workspace files, websocket streamChat", async
         state: "disconnected",
         models: [],
         modelIdentities: [],
+        modelInfo: {},
       },
       {
         host: "legacy-box",
+        id: "legacy-box",
+        label: "legacy-box",
+        displayName: "legacy-box",
+        detail: "Disconnected, 0 models",
         user: "legacy-user",
         sshPort: 22,
         remotePort: 8888,
@@ -410,6 +419,7 @@ test("backend server health, auth, workspace files, websocket streamChat", async
         state: "disconnected",
         models: [],
         modelIdentities: [],
+        modelInfo: {},
       },
     ]);
     const badMachine = await fetch(`${base}/api/ssh/connect`, {
@@ -590,6 +600,107 @@ test("backend server health, auth, workspace files, websocket streamChat", async
     assert.ok(sshLogs.logs.includes("ssh connect rejected state=invalid"));
     assert.ok(sshLogs.logs.includes("ssh connect rejected state=unauthorized"));
     assert.ok(!sshLogs.logs.includes("rm -rf"));
+    const gatewayOrigin = { ...auth, origin: "http://localhost:8090" };
+    const slashConnect = await fetch(`${base}/api/ssh/connect/`, {
+      method: "POST",
+      headers: gatewayOrigin,
+      body: JSON.stringify({ ...keyBox, save: true }),
+    });
+    assert.equal(slashConnect.status, 200);
+    const slashBody = await slashConnect.json();
+    assert.equal(slashBody.connected, true);
+    assert.equal(slashBody.id, "key-box");
+    assert.equal(slashBody.label, "key-box");
+    assert.ok(slashBody.detail.includes("replica 1"));
+    assert.ok(slashBody.detail.includes("replica 2"));
+    assert.deepEqual(
+      Object.keys(slashBody.modelInfo).sort(),
+      [...keyConnectedBody.models].sort(),
+    );
+    assert.equal(
+      slashBody.modelInfo[keyConnectedBody.models[0]].displayName,
+      keyConnectedBody.modelIdentities[0].displayName,
+    );
+    assert.ok(
+      slashBody.hosts.some(
+        (entry) =>
+          entry.host === "key-box" &&
+          entry.connected === true &&
+          entry.detail.includes("replica 2"),
+      ),
+    );
+    const slashStatus = await (
+      await fetch(`${base}/api/ssh/status/`, { headers: gatewayOrigin })
+    ).json();
+    const slashHost = slashStatus.hosts.find(
+      (entry) => entry.host === "key-box",
+    );
+    assert.equal(slashHost.id, "key-box");
+    assert.equal(slashHost.displayName, "key-box");
+    assert.ok(slashHost.detail.includes("replica 1"));
+    assert.equal(
+      slashHost.modelInfo[keyConnectedBody.models[1]].displayName,
+      keyConnectedBody.modelIdentities[1].displayName,
+    );
+    const preflight = await fetch(`${base}/api/ssh/connect`, {
+      method: "OPTIONS",
+      headers: {
+        origin: "http://localhost:8090",
+        "access-control-request-method": "POST",
+        "access-control-request-headers": "content-type",
+      },
+    });
+    assert.equal(preflight.status, 204);
+    assert.equal(
+      preflight.headers.get("access-control-allow-origin"),
+      "http://localhost:8090",
+    );
+    assert.ok(
+      (preflight.headers.get("access-control-allow-methods") ?? "").includes(
+        "POST",
+      ),
+    );
+    const unknownSsh = await fetch(`${base}/api/ssh/nope`, {
+      method: "POST",
+      headers: gatewayOrigin,
+      body: "{}",
+    });
+    assert.equal(unknownSsh.status, 404);
+    assert.equal((await unknownSsh.json()).state, "unknown-route");
+    assert.equal(
+      (
+        await fetch(`${base}/api/ssh/connect`, {
+          headers: { "content-type": "application/json" },
+        })
+      ).status,
+      401,
+    );
+    assert.equal(
+      (
+        await fetch(`${base}/api/ssh/connect`, {
+          method: "POST",
+          headers: { ...auth, origin: "https://evil.example" },
+          body: JSON.stringify(keyBox),
+        })
+      ).status,
+      403,
+    );
+    await fetch(`${base}/api/ssh/connect`, {
+      method: "POST",
+      headers: gatewayOrigin,
+      body: JSON.stringify({ ...keyBox, disconnect: true }),
+    });
+    const journal = readFileSync(join(dataDir, "ssh-journal.log"), "utf8");
+    assert.ok(journal.includes("ssh connect requested host=key-box"));
+    assert.ok(journal.includes("ssh connect succeeded host=key-box"));
+    assert.ok(journal.includes("ssh connect rejected state=unknown-route"));
+    assert.ok(journal.includes("ssh connect rejected state=unauthorized"));
+    assert.ok(journal.includes("ssh connect rejected state=untrusted-origin"));
+    assert.ok(journal.includes("ssh status served"));
+    const logsAfter = await (
+      await fetch(`${base}/api/logs`, { headers: auth })
+    ).json();
+    assert.ok(logsAfter.logs.includes("ssh connect rejected state=unknown-route"));
     const missingFolder = await fetch(
       `${base}/api/folders?path=${encodeURIComponent(join(root, "no-such-folder"))}`,
       { headers: auth },
