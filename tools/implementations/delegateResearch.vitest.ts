@@ -227,18 +227,42 @@ describe("delegate_research decomposition plan path", () => {
     expect(parsed.ref).toBeDefined();
   });
 
-  it("invalid plan falls back with zero workers", async () => {
+  it("empty plan with an objective starts investigate and verify workers, blocked truthfully", async () => {
     const { delegateResearchImpl } = await import("./delegateResearch");
     const items = await delegateResearchImpl(
-      { plan: { schemaVersion: 1, objective: "x", subtasks: [] } },
-      extras(true),
+      {
+        plan: {
+          schemaVersion: 1,
+          objective: "Trace the resume path",
+          subtasks: [],
+        },
+      },
+      extras(true, [], "Deny", false, false, "-empty-repair"),
     );
     const parsed = JSON.parse(items[0].content);
-    expect(parsed.mode).toBe("single-agent");
-    expect(parsed.workersStarted).toBe(0);
+    expect(parsed.mode).not.toBe("single-agent");
+    expect(parsed.workersStarted).toBe(2);
+    expect(parsed.workers.map((worker: any) => worker.workerId)).toEqual([
+      "investigate",
+      "evidence-verification",
+    ]);
+    for (const worker of parsed.workers) {
+      expect(worker.status).toBe("blocked");
+      expect(worker.result.status).toBe("blocked");
+      expect(worker.toolsAllowed).not.toContain("edit_file");
+      expect(worker.toolsAllowed).not.toContain("run_terminal_command");
+    }
+
+    const noObjective = await delegateResearchImpl(
+      { plan: { schemaVersion: 1, subtasks: [] } },
+      extras(true, [], "Deny", false, false, "-empty-no-objective"),
+    );
+    const noObjectiveParsed = JSON.parse(noObjective[0].content);
+    expect(noObjectiveParsed.mode).toBe("single-agent");
+    expect(noObjectiveParsed.workersStarted).toBe(0);
   });
 
-  it("explicit resume starts one read-only worker, ordinary single plan does not", async () => {
+  it("explicit resume starts one read-only worker, ordinary single plan starts original plus verification", async () => {
     const { delegateResearchImpl } = await import("./delegateResearch");
     const single = {
       schemaVersion: 1,
@@ -260,8 +284,17 @@ describe("delegate_research decomposition plan path", () => {
       extras(true, [], "Deny", false, false, "-single-ordinary"),
     );
     const ordinaryParsed = JSON.parse(ordinary[0].content);
-    expect(ordinaryParsed.workersStarted).toBe(0);
-    expect(ordinaryParsed.mode).toBe("single-agent");
+    expect(ordinaryParsed.mode).not.toBe("single-agent");
+    expect(ordinaryParsed.workersStarted).toBe(2);
+    expect(
+      ordinaryParsed.workers.map((worker: any) => worker.workerId),
+    ).toEqual(["review-docs", "evidence-verification"]);
+    for (const worker of ordinaryParsed.workers) {
+      expect(worker.status).toBe("blocked");
+      expect(worker.result.status).toBe("blocked");
+      expect(worker.toolsAllowed).not.toContain("edit_file");
+      expect(worker.toolsAllowed).not.toContain("run_terminal_command");
+    }
 
     const resumed = await delegateResearchImpl(
       { plan: single, resume: true },
@@ -295,6 +328,41 @@ describe("delegate_research decomposition plan path", () => {
       extras(true, [], "Deny", false, false, "-single-resume-write"),
     );
     expect(JSON.parse(writeAttempt[0].content).workersStarted).toBe(0);
+
+    const escalatedAttempt = await delegateResearchImpl(
+      {
+        plan: {
+          ...single,
+          subtasks: [
+            {
+              ...single.subtasks[0],
+              requiredReadCapabilities: ["run_terminal_command"],
+            },
+          ],
+        },
+      },
+      extras(true, [], "Deny", false, false, "-single-escalated"),
+    );
+    const escalatedParsed = JSON.parse(escalatedAttempt[0].content);
+    expect(escalatedParsed.mode).toBe("single-agent");
+    expect(escalatedParsed.workersStarted).toBe(0);
+
+    const noActiveCapsState = extras(
+      true,
+      [],
+      "Deny",
+      false,
+      false,
+      "-single-no-active-caps",
+    ) as any;
+    noActiveCapsState.config.tools = [];
+    const noActiveCapsAttempt = await delegateResearchImpl(
+      { plan: single },
+      noActiveCapsState,
+    );
+    const noActiveCapsParsed = JSON.parse(noActiveCapsAttempt[0].content);
+    expect(noActiveCapsParsed.mode).toBe("single-agent");
+    expect(noActiveCapsParsed.workersStarted).toBe(0);
   });
 
   it("internal resume retries only the one non-completed worker", async () => {

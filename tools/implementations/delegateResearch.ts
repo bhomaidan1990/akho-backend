@@ -1366,6 +1366,7 @@ async function delegatePlanImplInner(
     ? repairDecompositionPlan(planInput, {
         activeToolNames,
         minContextTokens: workerMinContextTokens(extras.config),
+        allowSingleReadTask: options.resume === true,
       })
     : planInput;
   const repairedCount =
