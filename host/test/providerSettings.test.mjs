@@ -1525,6 +1525,21 @@ test("default LlamaRack route is explicit local and survives harvest regeneratio
         .map((m) => [m.model, m.origin]),
       [["AUTODETECT", "local"]],
     );
+    const storedDefault = parseYaml(
+      appConfigYaml(
+        [
+          {
+            id: "local1",
+            provider: "llamarack",
+            title: "LlamaRack",
+            models: [],
+            apiBase: "http://llamarack:8000/v1",
+          },
+        ],
+        store,
+      ),
+    ).models;
+    assert.equal(storedDefault[0].origin, "local");
     const explicit = parseYaml(
       appConfigYaml(
         [

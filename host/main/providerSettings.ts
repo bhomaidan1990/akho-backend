@@ -576,7 +576,14 @@ export function appConfigYaml(
       ...(apiBase ? { apiBase } : {}),
       ...(provider.ssh
         ? { origin: "ssh", originName: deriveSshLabel(provider) }
-        : {}),
+        : ["llamarack", "llama.cpp"].includes(provider.provider) &&
+            (!apiBase ||
+              apiBase.replace(/\/+$/, "") ===
+                (process.env.AKHO_LLAMARACK_URL ?? "")
+                  .trim()
+                  .replace(/\/+$/, ""))
+          ? { origin: "local" }
+          : {}),
       ...(apiKeyRef ? { apiKey: apiKeyRef } : {}),
     };
     const discovered = discoveredOverrides(overrides);
