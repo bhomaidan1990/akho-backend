@@ -12,7 +12,7 @@ Default branch is `devel`, protected, PR required. Regenerate contracts with
 
 ## Plugin packages
 
-Use Agent Plugins 1.1.0 for MCP integrations: root `plugin.json` and `mcp.json`, with standard `skills/<name>/SKILL.md` when included. Backend settings use `com.akho.backend` extensions, legacy `com.akho.desktop` extensions are read for compatibility, credentials stay in the secret store, and schemas are validated locally, never fetched at runtime. The pinned akho-plugins package is consumed in Docker; hooks are not executed by default.
+Use Agent Plugins 1.1.0 for MCP integrations: root `plugin.json` and `mcp.json`, with standard `skills/<name>/SKILL.md` when included. Backend settings use `com.akho.backend` extensions, legacy `com.akho.desktop` extensions are read for compatibility, credentials stay in the secret store, and schemas are validated locally, never fetched at runtime. The pinned akho-plugins package is consumed in Docker; hooks are not executed by default. Skills live only in akho-plugins, never as fixture or demo skills in this repo.
 
 ## Skill gate
 
