@@ -1,3 +1,4 @@
+import * as fs from "node:fs";
 import { globalAdmissionManager, ReservationManager } from "./admission";
 import { measuredContextSlots } from "./workerResult";
 
@@ -1674,8 +1675,8 @@ export class FleetScheduler {
         if (!route) return;
         const pools = routePools(route);
         const acquired = pools.length
-          ? this.admission.tryAcquire(entry.holderId, pools)
-          : { ok: true as const, reservation: { release: () => true } };
+          ? this.admission.tryAcquire(entry.holderId, pools, { priority: entry.request.priority, leaseMs: entry.request.priority === "interactive" ? 0 : undefined })
+          : { ok: true as const, reservation: { release: () => true, renew: () => false } };
         if (!acquired.ok) {
           entry.exclude.add(routeKey(route));
           if (!this.routeFor(entry)) {
@@ -1731,6 +1732,8 @@ export class FleetScheduler {
           route.instanceId,
           this.now(),
         );
+        const heartbeat = setInterval(() => acquired.reservation.renew?.(), 30_000);
+        heartbeat.unref?.();
         try {
           const result = await entry.run(route);
           this.registry.recordEnd(
@@ -1749,6 +1752,7 @@ export class FleetScheduler {
               this.now(),
               affinityScope,
             );
+          clearInterval(heartbeat);
           acquired.reservation.release();
           this.settle(entry, undefined, {
             result,
@@ -1775,6 +1779,7 @@ export class FleetScheduler {
             );
           if (sessionId && entry.request.expireAffinityOnFailure)
             this.affinity.expireSession(sessionId, affinityScope);
+          clearInterval(heartbeat);
           acquired.reservation.release();
           entry.lastError =
             error instanceof Error ? error : new Error(String(error));
@@ -1884,6 +1889,65 @@ export interface ProviderModelSnapshotInput {
   supervisedOnly?: boolean;
   lastHeartbeat?: number;
 }
+export interface QualificationRecord {
+  qualification: "qualified" | "unqualified" | "unknown";
+  supervisedOnly: boolean;
+}
+
+export function parseQualificationArtifact(
+  input: unknown,
+  now = Date.now(),
+): Map<string, QualificationRecord> {
+  const out = new Map<string, QualificationRecord>();
+  if (!input || typeof input !== "object") return out;
+  const artifact = input as Record<string, unknown>;
+  const generatedAt = typeof artifact.generatedAt === "number" ? artifact.generatedAt : typeof artifact.generated_at === "string" ? Date.parse(artifact.generated_at) : undefined;
+  const expiresAt = typeof artifact.expiresAt === "number" ? artifact.expiresAt : typeof artifact.expires_at === "string" ? Date.parse(artifact.expires_at) : undefined;
+  const stale = (expiresAt !== undefined && Number.isFinite(expiresAt) && expiresAt <= now) ||
+    (generatedAt !== undefined && Number.isFinite(generatedAt) && now - generatedAt > 30 * 24 * 3600_000);
+  const rows = Array.isArray(artifact.results) ? artifact.results : Array.isArray(artifact.models) ? artifact.models : [];
+  for (const row of rows) {
+    if (!row || typeof row !== "object") continue;
+    const r = row as Record<string, unknown>;
+    const keys = [r.modelId, r.model, r.instanceId, r.artifactId, r.artifact, r.id].filter((v): v is string => typeof v === "string" && !!v);
+    if (!keys.length) continue;
+    const status = String(r.qualification ?? r.status ?? r.verdict ?? "").toLowerCase();
+    const score = typeof r.score === "number" ? r.score : typeof r.correctness === "number" ? r.correctness : undefined;
+    const repeats = typeof r.repeats === "number" ? r.repeats : undefined;
+    const qualified = !stale && (status === "qualified" || status === "pass" || status === "passed") &&
+      (score === undefined || score >= 0.8) && (repeats === undefined || repeats >= 3);
+    const record: QualificationRecord = stale
+      ? { qualification: "unknown", supervisedOnly: true }
+      : qualified
+        ? { qualification: "qualified", supervisedOnly: r.supervisedOnly === true }
+        : { qualification: "unqualified", supervisedOnly: true };
+    for (const key of keys) out.set(key, record);
+  }
+  return out;
+}
+
+export function applyQualificationArtifact(
+  models: ProviderModelSnapshotInput[],
+  artifact: unknown,
+  now = Date.now(),
+): ProviderModelSnapshotInput[] {
+  const records = parseQualificationArtifact(artifact, now);
+  if (!records.size) return models;
+  return models.map((model) => {
+    const record = records.get(model.instanceId ?? "") ?? records.get(model.modelIdentity?.id ?? "") ?? records.get(model.model);
+    return record ? { ...model, qualification: record.qualification, supervisedOnly: record.supervisedOnly } : model;
+  });
+}
+
+export function readQualificationArtifact(path: string | undefined): unknown {
+  if (!path) return undefined;
+  try {
+    return JSON.parse(fs.readFileSync(path, "utf8"));
+  } catch {
+    return { results: [] };
+  }
+}
+
 export function providerEndpointId(model: ProviderModelSnapshotInput): string {
   let endpoint = model.providerName;
   if (model.apiBase) {
@@ -1906,7 +1970,9 @@ export function snapshotProviderModels(
   now = Date.now(),
   selectionIdFor: (model: ProviderModelSnapshotInput) => string = (m) =>
     m.title ?? m.model,
+  qualificationArtifact?: unknown,
 ): void {
+  models = applyQualificationArtifact(models, qualificationArtifact, now);
   const grouped = new Map<string, InferenceEndpoint>();
   for (const model of models) {
     if (!model.model) continue;
