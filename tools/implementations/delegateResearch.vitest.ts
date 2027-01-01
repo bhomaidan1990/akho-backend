@@ -1738,8 +1738,8 @@ describe("fleet provider priority", () => {
   });
 });
 
-describe("fleet placement after idle SSH discovery ages", () => {
-  it("spreads three workers across connected SSH replicas, coordinator overflow only, queue assignment, disconnect fail closed", async () => {
+describe("fleet placement balance after idle SSH discovery ages", () => {
+  it("balances three workers across local coordinator and stronger SSH replicas, queues excess, disconnect fail closed", async () => {
     const { chooseFleetModel, fleetPlacementModels } =
       await import("./delegateResearch");
     const base = {
@@ -1805,16 +1805,23 @@ describe("fleet placement after idle SSH discovery ages", () => {
         selected: local as never,
         assignedByMachine: assigned,
         capacityForMachine: () => 1,
-        workerCount: 5,
+        workerCount: i < 3 ? 3 : 5,
         minContextTokens: 32768,
       }) as unknown as { model: string; originName?: string };
       picks.push(picked.model);
       const machine = picked.originName ?? "Local";
       assigned.set(machine, (assigned.get(machine) ?? 0) + 1);
     }
-    expect(picks.slice(0, 3)).toEqual(replicas.map((model) => model.model));
-    expect(picks[3]).toBe(local.model);
-    expect(replicas.map((model) => model.model)).toContain(picks[4]);
+    expect(picks.slice(0, 3)).toEqual([
+      replicas[0].model,
+      local.model,
+      replicas[1].model,
+    ]);
+    expect(new Set(picks.slice(0, 3)).size).toBe(3);
+    expect(picks[3]).toBe(replicas[2].model);
+    expect(picks[4]).toBe(replicas[0].model);
+    expect(assigned.get("gpu-box")).toBe(4);
+    expect(assigned.get("Local")).toBe(1);
     globalInferenceRegistry.disconnect(
       providerEndpointId(replicas[0] as never),
     );

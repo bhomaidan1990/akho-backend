@@ -364,29 +364,19 @@ export function chooseFleetModel(args: {
       const selectedMachine = fleetMachineForModel(args.selected);
       const aZero = a.slots === 0 ? 1 : 0;
       const bZero = b.slots === 0 ? 1 : 0;
-      // Multi-worker placement fills non-coordinator capacity first so
-      // the selected coordinator stays free for synthesis; it takes
-      // overflow only once other machines saturate, and saturated
-      // machines queue by load. A single worker stays selected.
-      const tier = (entry: typeof a): number =>
-        args.workerCount === 1
-          ? entry.machine === selectedMachine
-            ? 0
-            : 1
-          : entry.assigned >= entry.capacity
-            ? 2
-            : entry.machine === selectedMachine
-              ? 1
-              : 0;
+      const coordinatorRank = (entry: typeof a): number =>
+        entry.machine === selectedMachine ? 1 : 0;
+      // Load first uses idle slots; capacity and coordinator ties reserve synthesis headroom.
       return (
         aZero - bZero ||
-        tier(a) - tier(b) ||
+        (args.workerCount === 1
+          ? coordinatorRank(b) - coordinatorRank(a)
+          : 0) ||
         a.load - b.load ||
-        // Measured capacity breaks load ties toward the stronger
-        // device, so it naturally takes the majority of workers.
         b.capacity - a.capacity ||
         a.providerRank - b.providerRank ||
         b.score - a.score ||
+        coordinatorRank(a) - coordinatorRank(b) ||
         a.assigned - b.assigned ||
         a.machine.localeCompare(b.machine)
       );
