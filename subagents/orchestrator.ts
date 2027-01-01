@@ -1766,6 +1766,31 @@ export class SubagentOrchestrator {
       evidenceRequired &&
       filesRead.size === 0 &&
       (evidenceToolCalls === 0 || this.deps.mode !== "write");
+    let evidenceCitationRepairAttempted = false;
+    const shouldRepairCitation = (
+      original: WorkerResult,
+      validated: WorkerResult,
+    ) =>
+      evidenceRequired &&
+      !evidenceCitationRepairAttempted &&
+      filesRead.size > 0 &&
+      original.status === "completed" &&
+      validated.status === "blocked";
+    const beginCitationRepair = (): string => {
+      evidenceCitationRepairAttempted = true;
+      worker.validationFailures++;
+      if (this.deps.mode !== "write") {
+        submitOnlyAnnounced = true;
+        toolSteps = Math.max(toolSteps, submitAfter);
+      }
+      this.emit(snapshot);
+      return (
+        `Exact file evidence was required and files were inspected (${[...filesRead].join(", ")}), ` +
+        "but the submitted result contained no verified evidence. Call submit_result again with one or two findings citing only those inspected files, " +
+        "with exact path and line numbers from the inspected content, filesRead only from those files, and blockers empty if completed. " +
+        "If the inspected content does not answer the task, submit blocked with that explicit blocker instead of guessing."
+      );
+    };
 
     const executeWorkerTool = async (
       name: string,
@@ -2314,6 +2339,21 @@ export class SubagentOrchestrator {
             if (state.controller.signal.aborted) {
               throw new WorkerAborted();
             }
+            if (shouldRepairCitation(parsed.result, validated)) {
+              messages.push(
+                {
+                  role: "assistant",
+                  content: turn.text,
+                  toolCalls: turn.toolCalls.map(toDelta),
+                },
+                {
+                  role: "tool",
+                  toolCallId: submit.id,
+                  content: beginCitationRepair(),
+                },
+              );
+              continue;
+            }
             if (validated.status === "completed") {
               await this.deps.onWorkerCompleted?.(worker);
             }
@@ -2447,6 +2487,13 @@ export class SubagentOrchestrator {
             );
             if (state.controller.signal.aborted) {
               throw new WorkerAborted();
+            }
+            if (shouldRepairCitation(parsed.result, validated)) {
+              messages.push(
+                { role: "assistant", content: turn.text },
+                { role: "user", content: beginCitationRepair() },
+              );
+              continue;
             }
             if (validated.status === "completed") {
               await this.deps.onWorkerCompleted?.(worker);

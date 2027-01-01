@@ -1147,6 +1147,117 @@ describe("SubagentOrchestrator", () => {
     ).toEqual([["docs/guide.md"], ["docs/guide.md"]]);
   });
 
+  it("repairs an empty citation after the packet read searched docs", async () => {
+    const emptySubmit: Turn = {
+      tool: "submit_result",
+      args: {
+        summary: "Docs reviewed",
+        findings: [{ claim: "docs look fine", evidence: [] }],
+        filesRead: [],
+        blockers: [],
+      },
+    };
+    const { orchestrator } = makeOrchestrator(
+      [
+        { tool: "file_glob_search", args: { pattern: "docs/**/*" } },
+        emptySubmit,
+        emptySubmit,
+        {
+          tool: "submit_result",
+          args: {
+            summary: "Docs guide inspected",
+            findings: [
+              {
+                claim: "guide documents setup",
+                evidence: [
+                  {
+                    path: "docs/guide.md",
+                    line: 1,
+                    observation: "setup heading",
+                  },
+                ],
+              },
+            ],
+            filesRead: ["docs/guide.md"],
+            blockers: [],
+          },
+        },
+      ],
+      {
+        executeTool: async (name) =>
+          name === "file_glob_search"
+            ? "docs/guide.md"
+            : "# Setup guide\nInstall steps follow.",
+      },
+    );
+    const snapshot = await orchestrator.startRun([
+      {
+        title: "Review docs",
+        prompt: "Review docs with file evidence.",
+        paths: [],
+      },
+    ]);
+    expect(snapshot.workers[0].status).toBe("completed");
+    expect(snapshot.workers[0].result?.filesRead).toEqual(["docs/guide.md"]);
+    expect(
+      snapshot.workers[0].result?.findings[0].evidence[0].verified,
+    ).toBe(true);
+    expect(snapshot.workers[0].validationFailures).toBe(2);
+  });
+
+  it("does not accept a blocked no-inspect submit after searching docs", async () => {
+    const { orchestrator } = makeOrchestrator(
+      [
+        { tool: "ls", args: { dirPath: "docs" } },
+        {
+          tool: "submit_result",
+          args: {
+            status: "blocked",
+            summary: "No evidence",
+            findings: [],
+            filesRead: [],
+            blockers: ["no verified evidence"],
+          },
+        },
+        {
+          tool: "submit_result",
+          args: {
+            summary: "Docs guide inspected",
+            findings: [
+              {
+                claim: "guide documents setup",
+                evidence: [
+                  {
+                    path: "docs/guide.md",
+                    line: 1,
+                    observation: "setup heading",
+                  },
+                ],
+              },
+            ],
+            filesRead: ["docs/guide.md"],
+            blockers: [],
+          },
+        },
+      ],
+      {
+        executeTool: async (name) =>
+          name === "ls"
+            ? "1 entries (files and folders) in docs (showing 1-1 of 1, complete)\nguide.md"
+            : "# Setup guide\nInstall steps follow.",
+      },
+    );
+    const snapshot = await orchestrator.startRun([
+      {
+        title: "Review docs",
+        prompt: "Review docs with file evidence.",
+        paths: [],
+      },
+    ]);
+    expect(snapshot.workers[0].status).toBe("completed");
+    expect(snapshot.workers[0].result?.filesRead).toEqual(["docs/guide.md"]);
+  });
+
   it("repairs invalid JSON twice, then fails clearly", async () => {
     const { orchestrator } = makeOrchestrator([
       { text: "I looked around and it seems fine." },
