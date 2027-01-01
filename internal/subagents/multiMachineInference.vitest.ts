@@ -21,6 +21,17 @@ const ep = (id: string, active: number, latencyMs: number, ctx = 4096) => ({
   models: [{ id: "m", contextTokens: ctx, capabilities: ["summarization"] }],
 });
 describe("MultiMachineInferenceRegistry", () => {
+  it("qualification and heartbeat gate background routing gap-E", () => {
+    const r = new MultiMachineInferenceRegistry();
+    r.upsert({ ...ep("unqualified", 0, 1), models: [{ id: "m", contextTokens: 32768, qualification: "unqualified", supervisedOnly: true }] } as never);
+    r.upsert({ ...ep("qualified", 0, 900), models: [{ id: "m", contextTokens: 32768, qualification: "qualified" }] } as never);
+    r.upsert({ ...ep("stale-heartbeat", 0, 1), lastHeartbeat: now - 120000, models: [{ id: "m", contextTokens: 32768, qualification: "qualified" }] } as never);
+    const route = r.route({ priority: "background", idempotent: true }, now);
+    expect(route?.endpoint.id).toBe("qualified");
+    expect(route?.reason).toContain("qualification qualified");
+    expect(r.route({ priority: "interactive", idempotent: true, endpointId: "unqualified" }, now)?.endpoint.id).toBe("unqualified");
+  });
+
   it("routes interactive to lowest latency available endpoint", () => {
     const r = new MultiMachineInferenceRegistry();
     r.upsert(ep("slow", 0, 900));
