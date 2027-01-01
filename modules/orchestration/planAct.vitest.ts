@@ -97,3 +97,135 @@ describe("plan then act", () => {
     expect(result.results[0].blockers).toContain("completed without evidence");
   });
 });
+
+describe("plan act critical correctness", () => {
+  it("concurrent duplicate submit executes each task once", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "plan-act-"));
+    let calls = 0;
+    const slow: AgentExecutor = {
+      execute: vi.fn(async (task, context) => {
+        calls += 1;
+        await new Promise((resolveWait) => setTimeout(resolveWait, 30));
+        return {
+          taskId: task.id,
+          attemptId: context.attemptId,
+          status: "completed" as const,
+          evidence: [`${task.id}.ts:1`],
+          blockers: [],
+        };
+      }),
+      cancel: vi.fn(async () => undefined),
+      getStatus: vi.fn(async () => "completed" as const),
+    };
+    const [first, second] = await Promise.all([
+      executePlanAct({ markdown, runId: "run-concurrent", planVersion: 1, stateDir: dir, executor: slow }),
+      executePlanAct({ markdown, runId: "run-concurrent", planVersion: 1, stateDir: dir, executor: slow }),
+    ]);
+    expect(calls).toBe(2);
+    expect(first.status).toBe("completed");
+    expect(second.status).toBe("completed");
+    expect(second.duplicate).toBe(true);
+  });
+
+  it("rejects runId path traversal and plan hash mismatch", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "plan-act-"));
+    await expect(
+      executePlanAct({ markdown, runId: "../escape", planVersion: 1, stateDir: dir, executor: executor() }),
+    ).rejects.toThrow("Invalid runId");
+    await executePlanAct({ markdown, runId: "run-hash", planVersion: 1, stateDir: dir, executor: executor() });
+    await expect(
+      executePlanAct({
+        markdown: "# Other\n\n- [ ] a: Changed\n",
+        runId: "run-hash",
+        planVersion: 1,
+        stateDir: dir,
+        executor: executor(),
+      }),
+    ).rejects.toThrow("Plan hash mismatch");
+  });
+
+  it("rejects cyclic and missing dependency plans before dispatch", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "plan-act-"));
+    const exec = executor();
+    await expect(
+      executePlanAct({
+        markdown: "# P\n\n- [ ] a: A (depends: b)\n- [ ] b: B (depends: a)\n",
+        runId: "run-cycle",
+        planVersion: 1,
+        stateDir: dir,
+        executor: exec,
+      }),
+    ).rejects.toThrow("cycle");
+    await expect(
+      executePlanAct({
+        markdown: "# P\n\n- [ ] a: A (depends: missing)\n",
+        runId: "run-missing",
+        planVersion: 1,
+        stateDir: dir,
+        executor: exec,
+      }),
+    ).rejects.toThrow("missing dependency");
+    expect(exec.execute).not.toHaveBeenCalled();
+  });
+
+  it("crash recovery blocks started-but-unpersisted task without re-executing", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "plan-act-"));
+    const { createHash } = await import("node:crypto");
+    const { writeFileSync } = await import("node:fs");
+    const planHash = createHash("sha256").update(markdown).digest("hex");
+    writeFileSync(
+      join(dir, "run-crash.json"),
+      JSON.stringify({
+        runId: "run-crash",
+        planVersion: 1,
+        planHash,
+        tasks: {
+          a: { status: "running", attemptId: "run-crash:a:1", updatedAt: new Date().toISOString() },
+          b: { status: "pending", attemptId: "run-crash:b:1", updatedAt: new Date().toISOString() },
+        },
+        results: {},
+      }),
+    );
+    const exec = executor();
+    const result = await executePlanAct({
+      markdown,
+      runId: "run-crash",
+      planVersion: 1,
+      stateDir: dir,
+      executor: exec,
+    });
+    expect(exec.execute).not.toHaveBeenCalled();
+    expect(result.status).toBe("blocked");
+    expect(result.results[0].blockers.join()).toContain("not re-executed");
+    expect(result.results[1].status).toBe("blocked");
+  });
+
+  it("persists running state before dispatch", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "plan-act-"));
+    const { readFileSync } = await import("node:fs");
+    let observed = "";
+    const exec: AgentExecutor = {
+      execute: vi.fn(async (task, context) => {
+        const state = JSON.parse(readFileSync(join(dir, "run-durable.json"), "utf8"));
+        observed = state.tasks[task.id].status;
+        return {
+          taskId: task.id,
+          attemptId: context.attemptId,
+          status: "completed" as const,
+          evidence: [`${task.id}.ts:1`],
+          blockers: [],
+        };
+      }),
+      cancel: vi.fn(async () => undefined),
+      getStatus: vi.fn(async () => "completed" as const),
+    };
+    await executePlanAct({
+      markdown: "# P\n\n- [ ] a: Only\n",
+      runId: "run-durable",
+      planVersion: 1,
+      stateDir: dir,
+      executor: exec,
+    });
+    expect(observed).toBe("running");
+  });
+});

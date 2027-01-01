@@ -37,6 +37,7 @@ export function capabilities() {
     schemaVersion: IPC_SCHEMA_VERSION,
     pairing: true,
     capabilityKinds: CAPABILITY_KINDS,
+    planAct: { persistedPlan: true, contextReset: true, duplicateGuard: true },
     websocketSubprotocol: "akho.v1",
     fileRename: true,
     fileDelete: true,
