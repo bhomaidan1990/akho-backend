@@ -38,9 +38,10 @@ import {
   PoolRequirement,
   ReservationManager,
   requirementFromSnapshot,
+  DEFAULT_WORKER_LEASE_MS,
 } from "../internal/subagents/admission";
 import type { CapacitySnapshot } from "../internal/subagents/capacityTelemetry";
-import type { WorkerJournal } from "./journal";
+import { WorkerJournal } from "./journal";
 
 import {
   registerOrchestrator,
@@ -215,10 +216,11 @@ export class SequentialPlanExecutor {
     this.runId = args.runId ?? "plan-run";
     this.planVersion = args.planVersion ?? 1;
     this.runReservations = new ReservationManager({
-      leaseMs: args.admission?.leaseMs,
+      leaseMs: args.admission?.leaseMs ?? DEFAULT_WORKER_LEASE_MS,
       onExpire: (holderId) => {
         const record = this.records.get(holderId.split(":attempt-")[0]);
         if (record && !isTerminalSubtaskStatus(record.status)) {
+          this.controllers.get(holderId.split(":attempt-")[0])?.abort();
           record.status = "unknown";
           record.decisionReason = "Worker lease expired without heartbeat; outcome unknown, never completed.";
         }
@@ -568,7 +570,8 @@ export class SequentialPlanExecutor {
           ]
         : []),
     ];
-    const perRun = this.runReservations.tryAcquire(holder, perRunRequirements);
+    const leaseMs = this.admission?.leaseMs ?? DEFAULT_WORKER_LEASE_MS;
+    const perRun = this.runReservations.tryAcquire(holder, perRunRequirements, { leaseMs, priority: "background" });
     if (!perRun.ok) {
       return { ok: false, waitReason: perRun.waitReason };
     }
@@ -587,7 +590,7 @@ export class SequentialPlanExecutor {
           ]
         : []),
     ];
-    const global = globalManager.tryAcquire(holder, globalRequirements);
+    const global = globalManager.tryAcquire(holder, globalRequirements, { leaseMs, priority: "background" });
     if (!global.ok) {
       perRun.reservation.release();
       return { ok: false, waitReason: global.waitReason };
@@ -602,6 +605,17 @@ export class SequentialPlanExecutor {
         global.reservation.renew();
         perRun.reservation.renew();
       },
+    };
+  }
+
+  private startLeaseHeartbeat(id: string, renew: () => void): () => void {
+    this.leaseRenewals.set(id, renew);
+    const leaseMs = this.admission?.leaseMs ?? DEFAULT_WORKER_LEASE_MS;
+    const timer = setInterval(renew, Math.max(10, Math.floor(leaseMs / 3)));
+    timer.unref?.();
+    return () => {
+      clearInterval(timer);
+      this.leaseRenewals.delete(id);
     };
   }
 
@@ -630,11 +644,11 @@ export class SequentialPlanExecutor {
       const admitted = this.tryAdmit(id, requirements);
       if (admitted.ok) {
         this.capacityWaiting.delete(id);
-        this.leaseRenewals.set(id, admitted.renew);
+        const stopHeartbeat = this.startLeaseHeartbeat(id, admitted.renew);
         try {
           await this.executeOne(id, isRetry);
         } finally {
-          this.leaseRenewals.delete(id);
+          stopHeartbeat();
           admitted.release();
         }
         return;
@@ -715,10 +729,12 @@ export class SequentialPlanExecutor {
         }
         this.capacityWaiting.delete(id);
         started = true;
+        const stopHeartbeat = this.startLeaseHeartbeat(id, admitted.renew);
         const promise = (async () => {
           try {
             await this.executeOne(id);
           } finally {
+            stopHeartbeat();
             admitted.release();
             running.delete(id);
             this.schedulerWake?.();
@@ -937,6 +953,9 @@ export class SequentialPlanExecutor {
 
         if (controller.signal.aborted) {
           finishRepair("blocked", outcome);
+          if ((record.status as string) === "unknown") {
+            break;
+          }
           record.status = "cancelled";
           record.result = emptyWorkerResult(
             "cancelled",
@@ -1205,6 +1224,9 @@ export class PlanExecutionService {
     runId: string;
     planVersion?: number;
     admission?: AdmissionOptions;
+    limits?: DecompositionBudgetLimits;
+    parentSignal?: AbortSignal;
+    onRepairHistory?: (entry: RepairHistoryEntry) => void;
     onState?: (records: SubtaskExecutionRecord[]) => void;
   }): { runId: string; duplicate: boolean; promise: Promise<SequentialExecutionResult> } {
     const planVersion = args.planVersion ?? 1;
@@ -1263,11 +1285,14 @@ export class PlanExecutionService {
       planInput: args.planInput,
       runSubtask: args.runSubtask,
       admission: args.admission,
+      limits: args.limits,
+      parentSignal: args.parentSignal,
       runId: args.runId,
       planVersion,
       initialRepairHistory,
       onRepairHistory: (entry) => {
         try { this.deps.journal?.recordRepairHistory({ runId: args.runId, entry }); } catch { /* journal health surfaces elsewhere */ }
+        args.onRepairHistory?.(entry);
       },
       onState: (records) => {
         snapshot.records = structuredClone(records);
@@ -1326,3 +1351,5 @@ export class PlanExecutionService {
     };
   }
 }
+
+export const planExecutionService = new PlanExecutionService({ journal: new WorkerJournal() });
