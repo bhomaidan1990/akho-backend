@@ -26,7 +26,7 @@ export interface DelegationRequest {
   requiredJsonKeys?: string[];
   maxTokens?: number;
   temperature?: number;
-  backend?: string;
+  backend: string;
   risk?: "low" | "normal" | "high";
   acceptanceCriteria?: string[];
   maxOutputChars?: number;
@@ -103,10 +103,10 @@ export function classifyDelegationEligibility(
     return { eligible: false, reason: "temperature is outside the local delegation bound." };
   }
   if (
-    request.backend !== undefined &&
+    !request.backend ||
     !/^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(request.backend)
   ) {
-    return { eligible: false, reason: "Backend name is invalid for local delegation." };
+    return { eligible: false, reason: "Explicit swarm backend is required for local delegation." };
   }
   if (
     request.expectedFormat !== undefined &&
@@ -371,6 +371,27 @@ function fieldFromToolResult(result: unknown, field: string): string {
   return "";
 }
 
+export function backendNamesFromToolResult(result: unknown): string[] {
+  const names = new Set<string>();
+  const collect = (value: unknown): void => {
+    if (typeof value === "string") {
+      try { collect(JSON.parse(value)); } catch {
+        for (const line of value.split(/\r?\n/)) {
+          const name = line.trim().replace(/^[-*]\s*/, "").split(/\s+/)[0];
+          if (/^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(name)) names.add(name);
+        }
+      }
+    } else if (Array.isArray(value)) value.forEach(collect);
+    else if (value && typeof value === "object") {
+      const record = value as Record<string, unknown>;
+      if (typeof record.name === "string") names.add(record.name);
+      for (const key of ["backends", "result", "output", "text", "content"]) collect(record[key]);
+    }
+  };
+  collect(result);
+  return [...names];
+}
+
 export class LocalDelegationAdapter {
   private static readonly sharedSubmitted = new Map<string, string>();
   private static readonly sharedInflight = new Map<string, Promise<string>>();
@@ -499,9 +520,16 @@ export class LocalDelegationAdapter {
   ): Promise<string> {
     const key = this.key(workerId);
     this.safeState(workerId, "pending", eligibilityReason);
+    const listed = backendNamesFromToolResult(
+      await this.callTool("list_backends", {}),
+    );
+    if (!listed.includes(request.backend)) {
+      this.safeState(workerId, "interrupted", `Swarm backend ${request.backend} not in list_backends, delegation refused.`);
+      throw new Error(`Swarm backend ${request.backend} is not available.`);
+    }
     const result = await this.callTool("spawn_task", {
       prompt: request.prompt,
-      ...(request.backend ? { backend: request.backend } : {}),
+      backend: request.backend,
       max_tokens: request.maxTokens ?? 1024,
       temperature: request.temperature ?? 0.2,
     });

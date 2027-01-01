@@ -33,6 +33,7 @@ import type { SubtaskRunner } from "./sequentialExecutor";
 
 export interface LocalSwarmEndpoint {
   endpointId: string;
+  backend?: string;
   deviceId?: string;
   instanceId?: string;
   modelId?: string;
@@ -462,6 +463,7 @@ export async function recoverLocalDelegations(deps: {
           expectedFormat: event.payload.expectedFormat,
           requiredJsonKeys: event.payload.requiredJsonKeys,
           acceptanceCriteria: event.payload.acceptanceCriteria,
+          backend: typeof event.payload.backend === "string" ? event.payload.backend : "recovery",
           maxTokens: 1024,
           maxOutputChars: 1200,
         },
@@ -529,6 +531,7 @@ export function localDelegationRequestForSubtask(
     requiredJsonKeys: subtask.localDelegation.requiredJsonKeys,
     risk: subtask.risk,
     acceptanceCriteria: subtask.acceptanceCriteria,
+    backend: "",
     maxTokens: 1024,
     temperature: 0.2,
     maxOutputChars: 1200,
@@ -540,7 +543,7 @@ export function isLocalDelegationEligible(
   prompt: string,
 ): boolean {
   const request = localDelegationRequestForSubtask(subtask, prompt);
-  return !!request && classifyDelegationEligibility(request).eligible;
+  return !!request && classifyDelegationEligibility({ ...request, backend: "pending-endpoint" }).eligible;
 }
 
 
@@ -680,7 +683,7 @@ export function createLocalDelegationSubtaskRunner(deps: {
 }): SubtaskRunner {
   return async (args) => {
     const request = localDelegationRequestForSubtask(args.subtask, args.prompt);
-    if (!request || !classifyDelegationEligibility(request).eligible) {
+    if (!request || !classifyDelegationEligibility({ ...request, backend: "pending-endpoint" }).eligible) {
       return deps.nativeRunner(args);
     }
     const prior = durableDelegationState(deps.journal, deps.runId, args.subtask.id, args.attempt);
@@ -746,6 +749,13 @@ export function createLocalDelegationSubtaskRunner(deps: {
       return deps.nativeRunner(args);
     }
 
+    request.backend = (probe.backend ?? probe.modelId ?? probe.instanceId ?? deps.modelId ?? deps.instanceId ?? probe.endpointId ?? "")
+      .replace(/[^A-Za-z0-9._-]/g, "-")
+      .replace(/^[^A-Za-z0-9]+/, "")
+      .slice(0, 80);
+    if (!classifyDelegationEligibility(request).eligible) {
+      return deps.nativeRunner(args);
+    }
     const startedAt = Date.now();
     const workerId = args.subtask.id;
     const attemptId = deriveAttemptId(deps.runId, workerId, args.attempt);
