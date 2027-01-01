@@ -599,6 +599,22 @@ describe("admission scheduling", () => {
     expect(maxActive).toBe(1);
   });
 
+  it("heartbeat renews lease for silent worker on main path gap-D", async () => {
+    const globalManager = new ReservationManager();
+    const runner: SubtaskRunner = async () => {
+      await new Promise((resolve) => setTimeout(resolve, 130));
+      return { result: goodResult(), usage };
+    };
+    const result = await executeSequentialPlan({
+      enabled: true,
+      planInput: independentPlan(2),
+      runSubtask: runner,
+      admission: { pools: [cloudPool(1)], perRunLimit: 1, globalLimit: 1, globalManager, leaseMs: 45 },
+    });
+    expect(result.records[0].status).toBe("completed");
+    expect(globalManager.activeCount()).toBe(0);
+  });
+
   it("per-run and global limits hold across concurrent plan runs", async () => {
     const globalManager = new ReservationManager();
     let active = 0;
@@ -968,5 +984,17 @@ describe("PlanExecutionService gap-H", () => {
     expect(dup2.duplicate).toBe(true);
     await dup2.promise;
     expect(starts).toBe(3);
+    const restored = restarted.snapshot("run-plan-1");
+    expect(restored?.settled).toBe(true);
+    expect(restored?.records[0].objective).not.toBe(restored?.records[0].id);
+    expect(restored?.records[0].objective.length).toBeGreaterThan(3);
+    const dir2 = fs.mkdtempSync(path.join(os.tmpdir(), "plan-exec-open-"));
+    dirs.push(dir2);
+    const openJournal = new WorkerJournal(dir2);
+    openJournal.append({ runId: "run-open", attempt: 1, type: "dispatch_claim", payload: { idempotencyKey: "plan:open", planExecution: true, planVersion: 1 } });
+    openJournal.recordPlanVersion({ runId: "run-open", attempt: 1, planVersion: 1, planHash: "h", subtaskIds: ["a", "b", "c"], plan: planInput() as never });
+    const openSnap = new PlanExecutionService({ journal: openJournal }).snapshot("run-open");
+    expect(openSnap?.settled).toBe(false);
+    expect(openSnap?.records[0]).toMatchObject({ id: "a", objective: "Trace routing", status: "unknown" });
   });
 });

@@ -26,6 +26,7 @@ const mcpInferenceJsonSchema = z.object({
   deviceId: z.string().min(1).max(200).optional(),
   instanceId: z.string().min(1).max(200).optional(),
   modelId: z.string().min(1).max(300).optional(),
+  backend: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/).optional(),
   capacity: z.number().int().positive().max(64).optional(),
   parallelSlots: z.number().int().positive().max(64).optional(),
   devices: z.array(z.object({

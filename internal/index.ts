@@ -1248,6 +1248,7 @@ export interface McpInferenceMetadata {
   deviceId?: string;
   instanceId?: string;
   modelId?: string;
+  backend?: string;
   capacity?: number;
   parallelSlots?: number;
   devices?: InferenceDeviceMetadata[];
@@ -1928,6 +1929,8 @@ export interface ExperimentalConfig {
     maxTelemetryAgeMs?: number;
     /** Minimum worker context window, default 32768. */
     minContextTokens?: number;
+    leaseMs?: number;
+    qualificationArtifactPath?: string;
   };
   onlyUseSystemMessageTools?: boolean;
 
