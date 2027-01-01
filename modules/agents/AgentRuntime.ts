@@ -1,26 +1,31 @@
-export interface AgentMessenger {
-  invoke(messageType: never, data: never): unknown;
-  send(messageType: never, data: never, messageId?: string): string;
-}
+import type { IProtocol } from "../../internal/protocol";
+import type { IMessenger } from "../../internal/protocol/messenger";
 
-export class AgentRuntime<M extends AgentMessenger> {
-  constructor(private readonly messenger: M) {}
+export type AgentMessenger<
+  ToProtocol extends IProtocol,
+  FromProtocol extends IProtocol,
+> = Pick<IMessenger<ToProtocol, FromProtocol>, "invoke" | "send">;
 
-  invoke<T extends Parameters<M["invoke"]>[0]>(
+export class AgentRuntime<
+  ToProtocol extends IProtocol,
+  FromProtocol extends IProtocol,
+> {
+  constructor(
+    private readonly messenger: AgentMessenger<ToProtocol, FromProtocol>,
+  ) {}
+
+  invoke<T extends keyof ToProtocol>(
     messageType: T,
-    data: Parameters<M["invoke"]>[1],
-  ): ReturnType<M["invoke"]> {
-    return this.messenger.invoke(
-      messageType as never,
-      data as never,
-    ) as ReturnType<M["invoke"]>;
+    data: ToProtocol[T][0],
+  ): ToProtocol[T][1] {
+    return this.messenger.invoke(messageType, data);
   }
 
-  send<T extends Parameters<M["send"]>[0]>(
+  send<T extends keyof FromProtocol>(
     messageType: T,
-    data: Parameters<M["send"]>[1],
+    data: FromProtocol[T][0],
     messageId?: string,
   ): string {
-    return this.messenger.send(messageType as never, data as never, messageId);
+    return this.messenger.send(messageType, data, messageId);
   }
 }

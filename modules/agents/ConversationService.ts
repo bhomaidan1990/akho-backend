@@ -1,20 +1,34 @@
+import type { BaseSessionMetadata, Session } from "../../index";
+import type { ListHistoryOptions } from "../../internal/protocol/core";
+import type {
+  SessionExportFormat,
+  SessionSearchResult,
+} from "../../util/sessionSearchExport";
+
 export interface ConversationStore {
-  list(query: any): any[];
-  load(id: string): any;
+  list(options: ListHistoryOptions): BaseSessionMetadata[];
+  load(id: string): Session;
   delete(id: string): void;
   clearAll(): void;
-  search(query: string, limit?: number): any;
-  export(id: string, format?: string): any;
+  search(
+    query: string,
+    limit?: number,
+    workspaceKey?: string,
+  ): SessionSearchResult[];
+  export(
+    id: string,
+    format: SessionExportFormat,
+  ): { filename: string; content: string };
 }
 
 export class ConversationService {
   constructor(private readonly store: ConversationStore) {}
 
-  list(query: { limit?: number } | undefined): any[] {
-    return this.store.list(query).slice(0, query?.limit ?? 100);
+  list(query: ListHistoryOptions | undefined): BaseSessionMetadata[] {
+    return this.store.list(query ?? {}).slice(0, query?.limit ?? 100);
   }
 
-  load(id: string): any {
+  load(id: string): Session {
     return this.store.load(id);
   }
 
@@ -26,11 +40,14 @@ export class ConversationService {
     this.store.clearAll();
   }
 
-  search(query: string, limit?: number): any {
+  search(query: string, limit?: number): SessionSearchResult[] {
     return this.store.search(query, limit);
   }
 
-  export(id: string, format?: string): any {
+  export(
+    id: string,
+    format: SessionExportFormat,
+  ): { filename: string; content: string } {
     return this.store.export(id, format);
   }
 }

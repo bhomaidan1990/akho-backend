@@ -13,6 +13,19 @@ describe("agent module", () => {
     expect(session.size).toBe(0);
   });
 
+  it("replacing a controller aborts the old one and keeps the new one tracked", () => {
+    const session = new AgentSession();
+    const first = session.add("worker-1");
+    const second = session.add("worker-1");
+    expect(first.signal.aborted).toBe(true);
+    expect(second.signal.aborted).toBe(false);
+    expect(session.get("worker-1")).toBe(second);
+    expect(session.size).toBe(1);
+    session.abort("worker-1");
+    expect(second.signal.aborted).toBe(true);
+    expect(session.size).toBe(0);
+  });
+
   it("executor passes a signal and cleans up", async () => {
     const executor = new AgentExecutor();
     const value = await executor.execute("m2", async (signal) => {
@@ -24,13 +37,13 @@ describe("agent module", () => {
 
   it("conversation list applies the default limit", () => {
     const service = new ConversationService({
-      list: () => [1, 2, 3],
-      load: () => undefined,
+      list: () => [{ sessionId: "a" }, { sessionId: "b" }, { sessionId: "c" }] as never,
+      load: () => ({ history: [], title: "", workspaceDirectory: "", sessionId: "a" }),
       delete: () => undefined,
       clearAll: () => undefined,
       search: () => [],
-      export: () => "",
+      export: () => ({ filename: "x.md", content: "" }),
     });
-    expect(service.list({ limit: 2 })).toEqual([1, 2]);
+    expect(service.list({ limit: 2 }).map((entry) => entry.sessionId)).toEqual(["a", "b"]);
   });
 });
