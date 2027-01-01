@@ -1,4 +1,5 @@
 import type { WorkerRunSnapshot } from "../internal/subagents/workerResult";
+import { deriveAttemptId } from "../internal/subagents/workerResult";
 import { describe, expect, test } from "vitest";
 
 import { AsyncRunRef, AsyncRunRegistry } from "./registry";
@@ -55,6 +56,107 @@ describe("AsyncRunRegistry (issue 442)", () => {
     const research = restarted.launch({ idempotencyKey: "s:t", workerIds: ["w1"], start, cancelWorker: () => true });
     expect(research.duplicate).toBe(false);
     expect(starts).toBe(2);
+  });
+
+  test("sync startup failure resolves claim so retry succeeds gap-C", () => {
+    const events: any[] = [];
+    const journal = { append: (e: any) => { events.push(e); return e; }, readAll: () => events };
+    let starts = 0;
+    const start = () => {
+      starts++;
+      if (starts === 1) throw new Error("startup boom");
+      return new Promise<WorkerRunSnapshot>(() => undefined);
+    };
+    const first = new AsyncRunRegistry({ journal: journal as never });
+    expect(() => first.launch({ idempotencyKey: "s:fail", workerIds: ["w1"], start, cancelWorker: () => true })).toThrow("startup boom");
+    expect(events.map((e) => e.type)).toEqual(["dispatch_claim", "dispatch_claim_resolved"]);
+    expect(events[1].payload.state).toBe("startup_failed");
+    expect(events[1].payload.runRef).toBe(events[0].payload.runRef);
+    const restarted = new AsyncRunRegistry({ journal: journal as never });
+    const retry = restarted.launch({ idempotencyKey: "s:fail", workerIds: ["w1"], start, cancelWorker: () => true });
+    expect(retry.duplicate).toBe(false);
+    expect(retry.runRef).not.toBe(events[0].payload.runRef);
+    expect(starts).toBe(2);
+  });
+
+  test("sync cancellation resolves claim so retry succeeds gap-C", () => {
+    const events: any[] = [];
+    const journal = { append: (e: any) => { events.push(e); return e; }, readAll: () => events };
+    let starts = 0;
+    const start = () => {
+      starts++;
+      if (starts === 1) {
+        const error = new Error("cancelled before dispatch");
+        error.name = "AbortError";
+        throw error;
+      }
+      return new Promise<WorkerRunSnapshot>(() => undefined);
+    };
+    const registry = new AsyncRunRegistry({ journal: journal as never });
+    expect(() => registry.launch({ idempotencyKey: "s:cancel", workerIds: ["w1"], start, cancelWorker: () => true })).toThrow("cancelled");
+    expect(events[1].payload.state).toBe("cancelled");
+    const retry = new AsyncRunRegistry({ journal: journal as never }).launch({ idempotencyKey: "s:cancel", workerIds: ["w1"], start, cancelWorker: () => true });
+    expect(retry.duplicate).toBe(false);
+    expect(starts).toBe(2);
+  });
+
+  test("recovery after real runId assigned preserves runRef and runId gap-C", async () => {
+    const events: any[] = [];
+    const journal = { append: (e: any) => { events.push(e); return e; }, readAll: () => events };
+    let starts = 0;
+    const start = () => { starts++; return new Promise<WorkerRunSnapshot>(() => undefined); };
+    const first = new AsyncRunRegistry({ journal: journal as never });
+    const ref = first.launch({ idempotencyKey: "s:real", workerIds: ["w1"], start, cancelWorker: () => true });
+    first.update(ref.runRef, snapshot("running"));
+    const resolved = events.find((e) => e.type === "dispatch_claim_resolved");
+    expect(resolved?.payload.state).toBe("started");
+    expect(resolved?.payload.runRef).toBe(ref.runRef);
+    expect(resolved?.payload.actualRunId).toBe("run-1");
+    const restarted = new AsyncRunRegistry({ journal: journal as never });
+    const dup = restarted.launch({ idempotencyKey: "s:real", workerIds: ["w1"], start, cancelWorker: () => true });
+    expect(dup.duplicate).toBe(true);
+    expect(dup.runRef).toBe(ref.runRef);
+    expect(dup.runId).toBe("run-1");
+    expect(dup.runId).not.toBe(dup.runRef);
+    const snap = await restarted.promiseFor(dup.runRef);
+    expect(snap?.runId).toBe("run-1");
+    expect(snap?.workers[0].status).toBe("unknown");
+    expect(snap?.workers[0].attemptId).toBe(deriveAttemptId("run-1", "w1", 1));
+    expect(starts).toBe(1);
+  });
+
+  test("latest claim state wins over first claim gap-C", () => {
+    const claim = (runRef: string) => ({ runId: runRef, attempt: 1, ts: 1, type: "dispatch_claim", payload: { idempotencyKey: "s:latest", runRef, workerIds: ["w1"] } });
+    const resolved = (runRef: string, state: string) => ({ runId: runRef, attempt: 1, ts: 2, type: "dispatch_claim_resolved", payload: { idempotencyKey: "s:latest", runRef, state } });
+    let starts = 0;
+    const start = () => { starts++; return new Promise<WorkerRunSnapshot>(() => undefined); };
+    const blockedEvents: any[] = [claim("ref-1"), resolved("ref-1", "cancelled"), claim("ref-2")];
+    const blockedJournal = { append: (e: any) => { blockedEvents.push(e); return e; }, readAll: () => blockedEvents };
+    const dup = new AsyncRunRegistry({ journal: blockedJournal as never }).launch({ idempotencyKey: "s:latest", workerIds: ["w1"], start, cancelWorker: () => true });
+    expect(dup.duplicate).toBe(true);
+    expect(dup.runRef).toBe("ref-2");
+    expect(dup.runId).toBeUndefined();
+    expect(starts).toBe(0);
+    const freeEvents: any[] = [claim("ref-1"), resolved("ref-1", "startup_failed"), claim("ref-2"), resolved("ref-2", "cancelled")];
+    const freeJournal = { append: (e: any) => { freeEvents.push(e); return e; }, readAll: () => freeEvents };
+    const fresh = new AsyncRunRegistry({ journal: freeJournal as never }).launch({ idempotencyKey: "s:latest", workerIds: ["w1"], start, cancelWorker: () => true });
+    expect(fresh.duplicate).toBe(false);
+    expect(starts).toBe(1);
+  });
+
+  test("unresolved claim stays fail closed unknown with no duplicate start gap-C", async () => {
+    const events: any[] = [{ runId: "ref-only", attempt: 1, ts: 1, type: "dispatch_claim", payload: { idempotencyKey: "s:unknown", runRef: "ref-only", workerIds: ["w1"] } }];
+    const journal = { append: (e: any) => { events.push(e); return e; }, readAll: () => events };
+    let starts = 0;
+    const start = () => { starts++; return new Promise<WorkerRunSnapshot>(() => undefined); };
+    const registry = new AsyncRunRegistry({ journal: journal as never });
+    const dup = registry.launch({ idempotencyKey: "s:unknown", workerIds: ["w1"], start, cancelWorker: () => true });
+    expect(dup.duplicate).toBe(true);
+    expect(dup.runRef).toBe("ref-only");
+    expect(dup.runId).toBeUndefined();
+    const snap = await registry.promiseFor(dup.runRef);
+    expect(snap?.workers[0].status).toBe("unknown");
+    expect(starts).toBe(0);
   });
 
   test("launch returns refs immediately without waiting for workers", async () => {
