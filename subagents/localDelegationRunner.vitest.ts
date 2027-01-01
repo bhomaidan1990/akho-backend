@@ -135,6 +135,40 @@ describe("local delegation plan runner", () => {
     expect(outcome.result.status).toBe("failed");
     expect(outcome.result.summary).toContain("not valid JSON");
   });
+  it("stale lease fences external submission and journal commit gap-D", async () => {
+    for (const current of [[false], [true, true, false]]) {
+      const events: any[] = [];
+      const callTool = vi.fn(async (tool: string) =>
+        tool === "spawn_task" ? { task_id: "ext-stale" } : { state: "completed", result: "Short summary" },
+      );
+      let checks = 0;
+      const release: any = () => true;
+      release.signal = new AbortController().signal;
+      release.isCurrent = () => current[Math.min(checks++, current.length - 1)];
+      const runner = createLocalDelegationSubtaskRunner({
+        nativeRunner: vi.fn(async () => { throw new Error("native should not run"); }),
+        callTool,
+        journal: { append: (event: any) => events.push(event), readAll: () => events } as any,
+        runId: "run-stale-lease",
+        scheduler: { acquire: async () => release } as any,
+      });
+      const outcome = await runner({
+        subtask: subtask(),
+        prompt: "prompt",
+        attempt: 1,
+        signal: new AbortController().signal,
+      });
+      expect(outcome.result.status).toBe("blocked");
+      if (current.length === 1) {
+        expect(callTool).not.toHaveBeenCalled();
+      } else {
+        const committed = events.find((event) => event.type === "worker_result");
+        expect(committed?.payload.accepted).toBe(false);
+        expect(committed?.payload.status).not.toBe("completed");
+      }
+    }
+  });
+
   it("durable journal external id prevents duplicate after adapter restart", async () => {
     const events: any[] = [{
       runId: "run-durable",
