@@ -359,6 +359,7 @@ describe("local delegation journal recovery", () => {
     const affinity = new ConversationAffinityStore();
     const fleetScheduler = new FleetScheduler(registry, new ReservationManager(), affinity);
     const events: any[] = [];
+    const spawnArgs: any[] = [];
     const endpoints: Record<string, any> = {
       "machine-a:swarm": {
         endpointId: "machine-a:swarm", backend: "model-a", deviceId: "machine-a:gpu0", instanceId: "inst-a", modelId: "model-a",
@@ -366,7 +367,7 @@ describe("local delegation journal recovery", () => {
       },
       "machine-b:swarm": {
         endpointId: "machine-b:swarm", backend: "model-b", deviceId: "machine-b:gpu0", instanceId: "inst-b", modelId: "model-b",
-        callTool: async (tool: string) => tool === "list_backends" ? { backends: ["test","local-swarm-mcp","mcp-swarm-a","machine-a-swarm","machine-b-swarm","model-a","model-b"].map((name) => ({ name })) } : tool === "spawn_task" ? { task_id: "ext-b" } : { state: "completed", result: "Summary from B" },
+        callTool: async (tool: string, args: any) => { if (tool === "spawn_task") spawnArgs.push(args); return tool === "list_backends" ? { backends: [{ name: "model-b" }] } : tool === "spawn_task" ? { task_id: "ext-b" } : { state: "completed", result: "Summary from B" }; },
       },
     };
     const runner = createLocalDelegationSubtaskRunner({ backend: "test",
@@ -384,6 +385,8 @@ describe("local delegation journal recovery", () => {
     });
     expect(events.some((event) => event.payload.unsubmitted && event.payload.endpointId === "machine-a:swarm")).toBe(true);
     expect([...new Set(events.map((event) => event.payload.externalTaskId).filter(Boolean))]).toEqual(["ext-b"]);
+    expect(spawnArgs).toHaveLength(1);
+    expect(spawnArgs[0].backend).toBe("model-b");
     expect(affinity.get("worker:run-failover:sum:1")).toMatchObject({ endpointId: "machine-b:swarm", deviceId: "machine-b:gpu0", instanceId: "inst-b", modelId: "model-b", state: "pinned" });
   });
 
@@ -406,7 +409,7 @@ describe("local delegation journal recovery", () => {
   });
 
   it("reconnects stale MCP session and rediscovers swarm after restart", async () => {
-    const tools = ["health_check", "spawn_task", "wait_task", "cancel_task"]
+    const tools = ["health_check", "spawn_task", "wait_task", "cancel_task", "list_backends"]
       .map((name) => ({ name }));
     const connection: any = {
       status: "connected",
@@ -434,7 +437,7 @@ describe("local delegation journal recovery", () => {
   });
 
   it("rediscovers disconnected swarm endpoint after MCP reconnect", async () => {
-    const tools = ["health_check", "spawn_task", "wait_task", "cancel_task"]
+    const tools = ["health_check", "spawn_task", "wait_task", "cancel_task", "list_backends"]
       .map((name) => ({ name }));
     const connection: any = {
       status: "error",
@@ -479,7 +482,7 @@ describe("local delegation journal recovery", () => {
     mcpManagerState.adapters.set("swarm-c", connection);
     mcpManagerState.refreshConnection.mockImplementation(async () => {
       connection.status = "connected";
-      connection.tools = ["health_check", "spawn_task", "wait_task", "cancel_task", "spawn_agent_task"]
+      connection.tools = ["health_check", "spawn_task", "wait_task", "cancel_task", "list_backends", "spawn_agent_task"]
         .map((name) => ({ name }));
     });
     await probeLocalSwarmEndpoints([]);

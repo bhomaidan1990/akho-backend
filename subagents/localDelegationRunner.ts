@@ -48,7 +48,7 @@ function markLocalSwarmUnhealthy(endpointId: string): void {
 }
 function localSwarmToolsValid(tools: Set<string>): boolean {
   return tools.has("spawn_task") && tools.has("wait_task") &&
-    tools.has("cancel_task") && tools.has("health_check") &&
+    tools.has("cancel_task") && tools.has("health_check") && tools.has("list_backends") &&
     !tools.has("spawn_agent_task") &&
     !tools.has("list_available_agent_tools");
 }
@@ -939,7 +939,7 @@ export function createLocalDelegationSubtaskRunner(deps: {
         try {
           grant = await fleet.acquire({
             priority: "background", idempotent: true, kind: "local-swarm",
-            capability: request.kind, fairnessKey: deps.runId,
+            capability: request.kind, fairnessKey: deps.runId, allowUnknownQualification: true,
             sessionId: workerSessionId, minContextTokens: deps.minContextTokens ?? 32768, endpointId: prior.externalTaskId || prior.uncertain ? prior.endpointId : undefined,
             modelId: prior.externalTaskId || prior.uncertain ? prior.modelId : undefined,
             excludeRoutes, wait: true,
@@ -968,6 +968,13 @@ export function createLocalDelegationSubtaskRunner(deps: {
           instanceId: grant.route.instanceId,
           modelId: grant.route.model.id,
         };
+        request.backend = endpoint.backend ?? "";
+        if (!prior.externalTaskId && !prior.uncertain &&
+            (!request.backend || !classifyDelegationEligibility(request).eligible)) {
+          grant.fail(new Error("Local delegation endpoint has no explicit swarm backend."), true, true);
+          excludeRoutes.push(routeKey(grant.route));
+          continue;
+        }
         if (!(await probeLocalSwarmHealth(endpoint.callTool)).healthy) {
           markLocalSwarmUnhealthy(endpoint.endpointId);
           try {
