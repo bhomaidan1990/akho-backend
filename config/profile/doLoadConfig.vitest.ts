@@ -88,6 +88,7 @@ vi.mock("fs", async (importOriginal) => {
   };
 });
 
+import { getConfigDependentToolDefinitions } from "../../tools";
 import doLoadConfig from "./doLoadConfig.js";
 
 const mockIde = {
@@ -122,6 +123,59 @@ it("keeps MCP process failures in server status without duplicating them as conf
     { ...failure, trust: "not-required", enabled: true },
   ]);
   expect(result.errors).toEqual([]);
+});
+
+describe("doLoadConfig fleet defaults", () => {
+  it("enables fleet workers by default and preserves explicit off", async () => {
+    const load = (experimental: Record<string, unknown>) => {
+      mockLoadYaml.mockResolvedValueOnce({
+        config: {
+          ...stubConfig,
+          rules: [],
+          tools: [],
+          slashCommands: [],
+          experimental,
+        },
+        errors: [],
+        configLoadInterrupted: false,
+      });
+      return doLoadConfig({
+        ide: mockIde,
+        llmLogger: mockLlmLogger,
+        profileId: "test-profile",
+        overrideConfigYamlByPath: undefined,
+        packageIdentifier: {
+          uriType: "file",
+          fileUri: "file:///test/config.yaml",
+          content: "name: Test\nversion: 1.0.0\nschema: v1\n",
+        },
+      });
+    };
+    const defaults = await load({});
+    expect(defaults.config?.experimental).toMatchObject({
+      enableSubagentsPhaseA: true,
+      enableSubagentsPhaseB: true,
+      enableSubagentsPhaseC: true,
+      enableDecompositionPlanning: true,
+      enableParallelReadOnlyWorkers: true,
+    });
+    expect(getConfigDependentToolDefinitions).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        enableSubagentsPhaseA: true,
+        enableSubagentsPhaseB: true,
+        enableSubagentsPhaseC: true,
+      }),
+    );
+    const explicitOff = await load({
+      enableSubagentsPhaseA: false,
+      enableParallelReadOnlyWorkers: false,
+    });
+    expect(explicitOff.config?.experimental).toMatchObject({
+      enableSubagentsPhaseA: false,
+      enableSubagentsPhaseB: true,
+      enableParallelReadOnlyWorkers: false,
+    });
+  });
 });
 
 describe("doLoadConfig pre-read content bypass", () => {

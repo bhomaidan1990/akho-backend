@@ -52,6 +52,25 @@ describe("normalizeMcpServerInput", () => {
     expect(input.headers?.Authorization).toContain("secrets.API_KEY");
   });
 
+  it("round trips explicit local swarm inference metadata", () => {
+    const inference = {
+      kind: "local-swarm" as const,
+      endpointId: "machine-b:swarm",
+      deviceId: "machine-b:gpu0",
+      instanceId: "inst-b",
+      modelId: "m-b",
+      capacity: 2,
+      parallelSlots: 2,
+      devices: [{ id: "machine-b:gpu0", resourceId: "machine-b:gpu0", capacity: 2, parallelSlots: 2, vramFreeMiB: 12000, vramTotalMiB: 20000 }],
+    };
+    const input = normalizeMcpServerInput({ name: "swarm-b", url: "http://machine-b:18091/mcp", inference });
+    expect(input.inference).toEqual(inference);
+    expect(mcpServerInputToJsonConfig(input).inference).toEqual(inference);
+    expect(parseMcpServerJsonPaste(JSON.stringify({ mcpServers: { "swarm-b": { type: "http", url: "http://machine-b:18091/mcp", inference } } }))[0].inference).toEqual(inference);
+    expect(() => normalizeMcpServerInput({ name: "bad", command: "node", inference })).toThrow(/only applies to URL/);
+    expect(() => normalizeMcpServerInput({ name: "bad", url: "http://machine-b/mcp", inference: { kind: "other" } as any })).toThrow(/Invalid inference/);
+  });
+
   it("rejects missing command/url, both, bad urls and path names", () => {
     expect(() => normalizeMcpServerInput({ name: "x" })).toThrow(
       /command.*or a URL/,

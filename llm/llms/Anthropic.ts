@@ -73,10 +73,12 @@ class Anthropic extends BaseLLM {
           }
         : undefined,
       tool_choice: options.toolChoice
-        ? {
-            type: "tool" as const,
-            name: options.toolChoice.function.name,
-          }
+        ? options.toolChoice === "required"
+          ? { type: "any" as const }
+          : {
+              type: "tool" as const,
+              name: options.toolChoice.function.name,
+            }
         : undefined,
     };
 

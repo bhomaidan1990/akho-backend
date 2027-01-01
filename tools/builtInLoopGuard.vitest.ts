@@ -1,7 +1,9 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import {
   builtInLoopBlockedMessage,
+  inactiveToolBlockedMessage,
   recordBuiltInLoopFailure,
+  recordInactiveToolFailure,
   recordBuiltInLoopSuccess,
   resetBuiltInLoopGuardForTests,
 } from "./builtInLoopGuard";
@@ -38,6 +40,22 @@ describe("builtInLoopGuard", () => {
     // Other sessions are unaffected.
     expect(
       builtInLoopBlockedMessage("s2", "terminal_session", bad),
+    ).toBeUndefined();
+  });
+
+  it("blocks the second identical inactive tool call", () => {
+    const args = { pattern: "**/*.ts" };
+    expect(
+      inactiveToolBlockedMessage("s1", "file_glob_search", args),
+    ).toBeUndefined();
+    recordInactiveToolFailure("s1", "file_glob_search", args, "call-1");
+    expect(
+      inactiveToolBlockedMessage("s1", "file_glob_search", args),
+    ).toContain("Blocked identical retry of inactive tool");
+    expect(
+      inactiveToolBlockedMessage("s1", "file_glob_search", {
+        pattern: "**/*.md",
+      }),
     ).toBeUndefined();
   });
 

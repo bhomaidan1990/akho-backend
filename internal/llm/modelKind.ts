@@ -34,6 +34,7 @@ export interface ModelKindInput {
   apiBase?: string | null;
   /** Explicit origin marker from the SSH overlay. */
   origin?: string | null;
+  originName?: string | null;
   /**
    * Whether this run sends native tool calls. Callers compute it
    * with the existing modelSupportsNativeTools contract plus the
@@ -72,6 +73,8 @@ const LOCAL_PROVIDERS = new Set([
   "huggingface-tei",
   "transformers.js",
   "lemonade",
+  "llamarack",
+  "local-swarm",
   "mock",
 ]);
 
@@ -222,7 +225,7 @@ function isPrivateHost(host: string): boolean {
 function deriveLocation(input: ModelKindInput): ModelKindLocation {
   // Explicit SSH origin is authoritative: a loopback tunnel endpoint
   // is not a local model, even when apiBase is missing.
-  if (input.origin === "ssh") return "ssh";
+  if (input.origin === "ssh" || input.originName?.trim()) return "ssh";
   const provider = normalizeProvider(input.provider);
   const host = endpointHost(input.apiBase);
   if (host) {
@@ -279,4 +282,34 @@ export function isModelKindClass(value: unknown): value is ModelKindClass {
  */
 export function normalizeModelKindClass(value: unknown): ModelKindClass {
   return isModelKindClass(value) ? value : "unknown";
+}
+
+const PREFERRED_PROVIDERS = new Set(["llamarack", "llama.cpp", "local-swarm"]);
+
+export function isPreferredProvider(provider?: string | null): boolean {
+  return PREFERRED_PROVIDERS.has(normalizeProvider(provider));
+}
+
+export function isLegacyProvider(provider?: string | null): boolean {
+  return normalizeProvider(provider) === "ollama";
+}
+
+export function providerPriorityRank(
+  provider?: string | null,
+  apiBase?: string | null,
+  origin?: string | null,
+  originName?: string | null,
+): number {
+  const normalized = normalizeProvider(provider);
+  if (PREFERRED_PROVIDERS.has(normalized)) return 0;
+  if (normalized === "ollama") return 2;
+  const location = deriveModelKindClass({
+    provider,
+    apiBase,
+    origin,
+    originName,
+  }).split("/")[0];
+  if (location === "cloud") return 3;
+  if (location === "unknown" && CLOUD_PROVIDERS.has(normalized)) return 3;
+  return 1;
 }

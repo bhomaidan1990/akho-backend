@@ -106,6 +106,93 @@ describe("capacitySnapshotForModel", () => {
     expect(remote.poolKey).toBe("model-host:remote:models.gpu-host.example");
   });
 
+  it("ssh ollama without explicit slots is known serial, not unknown", () => {
+    const snapshot = capacitySnapshotForModel(
+      llm({
+        providerName: "ollama",
+        apiBase: "http://127.0.0.1:18521",
+        origin: "ssh",
+        originName: "gpu-box",
+      }),
+      config(),
+      { now: NOW },
+    );
+    expect(snapshot.capacity).toBe(1);
+    expect(snapshot.status).not.toBe("unknown");
+    expect(snapshot.poolKey).toBe("model-host:ssh:gpu-box");
+    expect(snapshot.source).toContain("ollama");
+    expect(snapshot.explanation).not.toContain("unknown");
+  });
+
+  it("routing parallel slots are trusted host capacity and cap worker limit", () => {
+    const ssh = capacitySnapshotForModel(
+      llm({
+        providerName: "ollama",
+        apiBase: "http://127.0.0.1:18521",
+        origin: "ssh",
+        originName: "gpu-box",
+        routing: { parallelSlots: 2 },
+      }),
+      config(),
+      { now: NOW, explicitMaxWorkers: 3 },
+    );
+    expect(ssh.capacity).toBe(2);
+    expect(ssh.status).toBe("trusted");
+    expect(ssh.source).toContain("parallelSlots");
+    const capped = capacitySnapshotForModel(
+      llm({
+        providerName: "ollama",
+        apiBase: "http://127.0.0.1:18521",
+        origin: "ssh",
+        originName: "gpu-box",
+        routing: { parallelSlots: 1 },
+      }),
+      config(),
+      { now: NOW, explicitMaxWorkers: 3 },
+    );
+    expect(capped.capacity).toBe(1);
+    const local = capacitySnapshotForModel(
+      llm({
+        providerName: "ollama",
+        apiBase: "http://localhost:11434",
+        routing: { parallelSlots: 2 },
+      }),
+      config(),
+      { now: NOW },
+    );
+    expect(local.capacity).toBe(2);
+    expect(local.status).toBe("trusted");
+  });
+
+  it("ollama parallel settings scope is explicit measured capacity", () => {
+    const ssh = capacitySnapshotForModel(
+      llm({
+        providerName: "ollama",
+        apiBase: "http://127.0.0.1:18521",
+        origin: "ssh",
+        originName: "gpu-box",
+      }),
+      config(),
+      {
+        now: NOW,
+        ollamaParallelSettings: { "gpu-box": { parallelSlots: 3 } },
+      },
+    );
+    expect(ssh.capacity).toBe(3);
+    expect(ssh.status).toBe("trusted");
+    expect(ssh.source).toContain("ollama-parallel");
+    const local = capacitySnapshotForModel(
+      llm({ providerName: "ollama", apiBase: "http://localhost:11434" }),
+      config(),
+      {
+        now: NOW,
+        ollamaParallelSettings: { local: { parallelSlots: 2 } },
+      },
+    );
+    expect(local.capacity).toBe(2);
+    expect(local.status).toBe("trusted");
+  });
+
   it("fresh supplied telemetry supersedes, stale supplied stays one", () => {
     const freshSignal = {
       kind: "model-host" as const,

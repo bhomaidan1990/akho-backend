@@ -393,6 +393,7 @@ export function validateAkhoExtension(value: unknown): {
     "workingDirectory",
     "localCommand",
     "sessionRecovery",
+    "inference",
     "timeout",
     "apiKey",
   ]);
@@ -443,6 +444,17 @@ export function validateAkhoExtension(value: unknown): {
     (typeof value.apiKey !== "string" || !isSecretRef(value.apiKey))
   ) {
     return { errors: ["com.akho.backend apiKey must be a secret reference"] };
+  }
+  if (value.inference !== undefined) {
+    try {
+      normalizeMcpServerInput({
+        name: "inference-validation",
+        url: "http://127.0.0.1/mcp",
+        inference: value.inference as never,
+      });
+    } catch {
+      return { errors: ["com.akho.backend inference is invalid"] };
+    }
   }
   if (
     value.sessionRecovery !== undefined &&
@@ -804,6 +816,8 @@ export async function loadAgentPluginMcpServers(
             agentPlugin: pluginRuntime,
             sessionRecovery:
               extension.sessionRecovery as InternalMcpOptions["sessionRecovery"],
+            inference:
+              extension.inference as InternalMcpOptions["inference"],
             timeout: extension.timeout as number | undefined,
           });
         }
@@ -1017,6 +1031,8 @@ export function createAgentPluginServerConfig(
   }
   if (normalized.sessionRecovery !== undefined)
     extension.sessionRecovery = normalized.sessionRecovery;
+  if (normalized.inference !== undefined)
+    extension.inference = normalized.inference;
   if (options.timeout !== undefined) extension.timeout = options.timeout;
   if (options.workingDirectory && !config.cwd && !extension.workingDirectory)
     extension.workingDirectory = options.workingDirectory;

@@ -10,11 +10,12 @@ import {
   autoDelegationIdForCurrentTurn,
   buildAutoDelegationContextMessages,
   decideAutoDelegationAuthorization,
-  deriveComplexitySignals,
+  buildPlannerPrompt,
   evaluateAutoDelegationGate,
   hasAutoDelegationInCurrentTurn,
   maybeAutoDelegate,
   allocateWorkerBudgets,
+  fallbackDecompositionPlan,
 } from "./autoDelegation";
 
 const complexRequest = [
@@ -46,18 +47,118 @@ const enabledFlags = {
 
 const authorize = () => ({ allowed: true });
 
-describe("deriveComplexitySignals", () => {
-  it("scores a multi-area request with criteria as complex", () => {
-    const signals = deriveComplexitySignals(complexRequest);
-    expect(signals.independentAreas).toBeGreaterThanOrEqual(2);
-    expect(signals.acceptanceCriteria).toBeGreaterThanOrEqual(2);
-    expect(signals.taskType).toBe("complex");
+describe("buildPlannerPrompt", () => {
+  it("asks the selected model to decide single or decomposed with no user hint", () => {
+    const prompt = buildPlannerPrompt("Fix the typo in README.md");
+    expect(prompt).toContain('"mode":"single"');
+    expect(prompt).toContain('"mode":"decomposed"');
+    expect(prompt).not.toMatch(/fleet|spawn|parallel agents|user asked/i);
+  });
+});
+
+describe("fleet decomposition repair", () => {
+  it("planner prompt names active tools only and the 32K floor", () => {
+    const prompt = buildPlannerPrompt(
+      "Review frontend, backend, and docs",
+      undefined,
+      ["ls", "grep_search", "read_file"],
+    );
+    expect(prompt).toContain("Active read tools only: ls, grep_search, read_file");
+    expect(prompt).not.toContain("file_glob_search");
+    expect(prompt).toContain('"contextTokens":32768');
   });
 
-  it("scores a short request as simple", () => {
-    const signals = deriveComplexitySignals("Fix the typo in README.md");
-    expect(signals.taskType).toBe("simple");
-    expect(signals.independentAreas).toBeLessThan(2);
+  it("fallback excludes inactive file_glob_search and floors budgets", () => {
+    const plan = fallbackDecompositionPlan(
+      "Review frontend, backend, and docs separately. Consolidate.",
+      false,
+      ["ls", "grep_search", "read_file"],
+    );
+    expect(plan?.subtasks.map((task) => task.id)).toEqual([
+      "review-frontend",
+      "review-backend",
+      "review-docs",
+    ]);
+    expect(
+      plan?.subtasks.flatMap((task) => task.requiredReadCapabilities),
+    ).not.toContain("file_glob_search");
+    expect(
+      plan?.subtasks.every((task) => task.budget.contextTokens >= 32768),
+    ).toBe(true);
+  });
+
+  it("identical invalid planner output falls back once with active tools and floor budgets", async () => {
+    const planner = vi.fn(async () => ({
+      mode: "decomposed",
+      schemaVersion: 1,
+      objective: "Review",
+      subtasks: [
+        {
+          id: "frontend",
+          objective: "Review frontend",
+          acceptanceCriteria: ["evidence"],
+          dependencies: [],
+          requiredReadCapabilities: ["file_glob_search"],
+          risk: "low",
+          budget: { contextTokens: 1106, toolCalls: 1, timeSeconds: 10 },
+        },
+      ],
+    }));
+    const dispatch = vi.fn(async (plan: unknown) => {
+      const subtasks = (
+        plan as {
+          subtasks: {
+            id: string;
+            budget: { contextTokens: number };
+            requiredReadCapabilities: string[];
+          }[];
+        }
+      ).subtasks;
+      expect(subtasks).toHaveLength(3);
+      expect(
+        subtasks.every((task) => task.budget.contextTokens >= 32768),
+      ).toBe(true);
+      expect(
+        subtasks.flatMap((task) => task.requiredReadCapabilities),
+      ).not.toContain("file_glob_search");
+      return [
+        {
+          content: JSON.stringify({
+            workers: subtasks.map((task) => ({
+              workerId: task.id,
+              status: "completed",
+            })),
+            synthesis: { status: "completed" },
+            workersStarted: subtasks.length,
+          }),
+        },
+      ];
+    });
+    const logs: string[] = [];
+    const result = await maybeAutoDelegate({
+      flags: enabledFlags,
+      requestText:
+        "Review frontend, backend, and docs separately. Consolidate a prioritized report.",
+      contextLimit: 1106,
+      activeToolNames: ["ls", "grep_search", "read_file", "delegate_research"],
+      planner,
+      dispatch,
+      authorize,
+      onLog: (event) => logs.push(event),
+    });
+    expect(planner).toHaveBeenCalledTimes(2);
+    expect(result.workersStarted).toBe(3);
+    expect(logs).toContain("decomposition.planner.identical-retry-blocked");
+    expect(logs).toContain("decomposition.auto.dispatch");
+  });
+
+  it("allocateWorkerBudgets never shrinks below floor for a small selected context", () => {
+    const allocated = allocateWorkerBudgets(validPlan as never, {
+      contextLimit: 1106,
+    });
+    expect(
+      allocated.subtasks.map((task) => task.budget.contextTokens),
+    ).toEqual([32768, 32768, 32768]);
   });
 });
 
@@ -78,8 +179,11 @@ describe("maybeAutoDelegate", () => {
     expect(dispatch).not.toHaveBeenCalled();
   });
 
-  it("keeps a simple request single-agent without calling the planner", async () => {
-    const planner = vi.fn(async () => validPlan);
+  it("selected model keeps a simple request single with zero workers", async () => {
+    const planner = vi.fn(async () => ({
+      mode: "single",
+      reason: "one typo fix",
+    }));
     const dispatch = vi.fn(async () => [{ content: "{}" }]);
     const result = await maybeAutoDelegate({
       flags: enabledFlags,
@@ -89,8 +193,133 @@ describe("maybeAutoDelegate", () => {
       authorize,
     });
     expect(result.mode).toBe("single-agent");
+    expect(result.workersStarted).toBe(0);
     expect(result.contextText).toBeUndefined();
-    expect(planner).not.toHaveBeenCalled();
+    expect(planner).toHaveBeenCalledTimes(1);
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
+  it("model decision wins over request appearance in both directions", async () => {
+    const dispatch = vi.fn(async () => [
+      {
+        content: JSON.stringify({
+          workers: [
+            { workerId: "auth", status: "completed" },
+            { workerId: "billing", status: "completed" },
+            { workerId: "search", status: "completed" },
+          ],
+          synthesis: { status: "completed" },
+          workersStarted: 3,
+        }),
+      },
+    ]);
+    const shortButDecomposed = await maybeAutoDelegate({
+      flags: enabledFlags,
+      requestText: "Check it",
+      planner: async () => ({ mode: "decomposed", ...validPlan }),
+      dispatch,
+      authorize,
+    });
+    expect(shortButDecomposed.mode).toBe("decomposed");
+    const longButSingle = await maybeAutoDelegate({
+      flags: enabledFlags,
+      requestText: complexRequest,
+      planner: async () => ({ mode: "single", reason: "parts are coupled" }),
+      dispatch,
+      authorize,
+    });
+    expect(longButSingle.mode).toBe("single-agent");
+    expect(longButSingle.workersStarted).toBe(0);
+    expect(dispatch).toHaveBeenCalledTimes(1);
+  });
+
+  it("deterministically decomposes multi-area request when planner output is invalid", async () => {
+    const dispatch = vi.fn(async (plan: unknown) => {
+      const subtasks = (plan as typeof validPlan).subtasks;
+      expect(subtasks.map((subtask) => subtask.id)).toEqual([
+        "review-frontend",
+        "review-backend",
+        "review-tests",
+        "review-docs",
+      ]);
+      return [
+        {
+          content: JSON.stringify({
+            workers: subtasks.map((subtask) => ({
+              workerId: subtask.id,
+              status: "completed",
+            })),
+            synthesis: { status: "completed" },
+            workersStarted: subtasks.length,
+          }),
+        },
+      ];
+    });
+    const result = await maybeAutoDelegate({
+      flags: enabledFlags,
+      requestText:
+        "Review this repo frontend, backend, tests, and docs separately. Consolidate a prioritized report.",
+      planner: async () => "not json",
+      dispatch,
+      authorize,
+    });
+    expect(result.mode).toBe("decomposed");
+    expect(result.workersStarted).toBe(4);
+    expect(dispatch).toHaveBeenCalledTimes(1);
+  });
+
+  it("deterministic multi-area slices override a valid planner single verdict", async () => {
+    const dispatch = vi.fn(async (plan: unknown) => {
+      const subtasks = (plan as typeof validPlan).subtasks;
+      expect(subtasks.map((subtask) => subtask.id)).toEqual([
+        "review-frontend",
+        "review-backend",
+        "review-tests",
+        "review-docs",
+      ]);
+      return [
+        {
+          content: JSON.stringify({
+            workers: subtasks.map((subtask) => ({
+              workerId: subtask.id,
+              status: "completed",
+            })),
+            synthesis: { status: "completed" },
+            workersStarted: subtasks.length,
+          }),
+        },
+      ];
+    });
+    const result = await maybeAutoDelegate({
+      flags: enabledFlags,
+      requestText:
+        "Review the frontend, backend, tests, and docs separately. Cross-check the findings and consolidate a prioritized report.",
+      planner: async () => ({ mode: "single", reason: "one coherent review" }),
+      dispatch,
+      authorize,
+    });
+    expect(result.mode).toBe("decomposed");
+    expect(result.workersStarted).toBe(4);
+    expect(dispatch).toHaveBeenCalledTimes(1);
+  });
+
+  it("deterministic override does not re-delegate an internal plan packet or a plan-only request", async () => {
+    const dispatch = vi.fn(async () => [{ content: "{}" }]);
+    for (const requestText of [
+      "Fresh context for plan task 5 of 5 only. Original user request (verbatim, historical context): Review the frontend, backend, tests, and docs separately. Cross-check and consolidate.",
+      "Create a plan only: review the frontend, backend, tests, and docs separately, cross-check, and consolidate. Do not execute.",
+      "Investigate why the tests fail against the api",
+    ]) {
+      const result = await maybeAutoDelegate({
+        flags: enabledFlags,
+        requestText,
+        planner: async () => ({ mode: "single", reason: "coupled" }),
+        dispatch,
+        authorize,
+      });
+      expect(result.mode).toBe("single-agent");
+      expect(result.workersStarted).toBe(0);
+    }
     expect(dispatch).not.toHaveBeenCalled();
   });
 
@@ -99,8 +328,9 @@ describe("maybeAutoDelegate", () => {
     const dispatch = vi.fn(async (plan: unknown) => {
       expect((plan as typeof validPlan).subtasks).toHaveLength(3);
       for (const subtask of (plan as typeof validPlan).subtasks) {
-        expect(subtask.budget.contextTokens).toBeGreaterThanOrEqual(16000);
-        expect(subtask.budget.toolCalls).toBeGreaterThanOrEqual(12);
+        expect(subtask.budget.contextTokens).toBe(32768);
+        expect(subtask.budget.toolCalls).toBeLessThanOrEqual(10);
+        expect(subtask.budget.toolCalls).toBeGreaterThanOrEqual(4);
       }
       return [
         {
@@ -181,7 +411,7 @@ describe("maybeAutoDelegate", () => {
     expect(result.contextText).toContain("single agent");
   });
 
-  it("falls back when the planner returns an invalid plan, no dispatch", async () => {
+  it("uses deterministic read-only fallback when planner returns an invalid plan", async () => {
     const dispatch = vi.fn(async () => [{ content: "{}" }]);
     const result = await maybeAutoDelegate({
       flags: enabledFlags,
@@ -190,12 +420,11 @@ describe("maybeAutoDelegate", () => {
       dispatch,
       authorize,
     });
-    expect(result.mode).toBe("single-agent");
-    expect(dispatch).not.toHaveBeenCalled();
-    expect(result.contextText).toContain("single agent");
+    expect(result.mode).toBe("decomposed");
+    expect(dispatch).toHaveBeenCalledTimes(1);
   });
 
-  it("rejects write subtasks from the planner, writes stay gated", async () => {
+  it("rejects write subtasks from the planner and falls back read-only", async () => {
     const dispatch = vi.fn(async () => [{ content: "{}" }]);
     const writePlan = {
       ...validPlan,
@@ -213,8 +442,17 @@ describe("maybeAutoDelegate", () => {
       dispatch,
       authorize,
     });
-    expect(result.mode).toBe("single-agent");
-    expect(dispatch).not.toHaveBeenCalled();
+    expect(result.mode).toBe("decomposed");
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    const dispatched = result.dispatchedPlan as {
+      subtasks: { kind?: string; writeCapabilities?: string[] }[];
+    };
+    expect(dispatched.subtasks.every((task) => task.kind === "read")).toBe(true);
+    expect(
+      dispatched.subtasks.every(
+        (task) => (task.writeCapabilities?.length ?? 0) === 0,
+      ),
+    ).toBe(true);
   });
 
   it("falls back to single-agent when authorize denies, dispatch untouched", async () => {
@@ -745,6 +983,7 @@ describe("auto delegation context messages", () => {
     [
       "planner unavailable",
       {
+        requestText: "Fix the typo in README.md",
         planner: async () => ({
           schemaVersion: 1,
           objective: "x",
@@ -762,7 +1001,7 @@ describe("auto delegation context messages", () => {
         requestText: complexRequest,
         dispatch,
         ...overrides,
-      });
+      } as Parameters<typeof maybeAutoDelegate>[0]);
       expect(dispatch).not.toHaveBeenCalled();
       expect(result.dispatchedPlan).toBeUndefined();
       expect(result.contextText).toContain(
@@ -844,8 +1083,8 @@ describe("worker budget allocation", () => {
     });
     expect(result.mode).toBe("decomposed");
     for (const subtask of dispatched!.subtasks) {
-      expect(subtask.budget.toolCalls).toBeGreaterThanOrEqual(20);
-      expect(subtask.budget.contextTokens).toBeGreaterThanOrEqual(30000);
+      expect(subtask.budget.toolCalls).toBeLessThanOrEqual(10);
+      expect(subtask.budget.contextTokens).toBe(32768);
     }
   });
 
@@ -871,17 +1110,15 @@ describe("worker budget allocation", () => {
       }),
       { contextTokens: 0, toolCalls: 0, timeSeconds: 0 },
     );
-    expect(totals.contextTokens).toBeLessThanOrEqual(100000);
+    expect(totals.contextTokens).toBe(5 * 32768);
     expect(totals.toolCalls).toBeLessThanOrEqual(60);
     expect(totals.timeSeconds).toBeLessThanOrEqual(900);
     for (const subtask of allocated.subtasks) {
-      expect(subtask.budget.contextTokens).toBeLessThanOrEqual(
-        Math.floor(32768 * 0.8),
-      );
+      expect(subtask.budget.contextTokens).toBe(32768);
     }
   });
 
-  it("preserves a larger planner budget within configured caps", () => {
+  it("bounds an inflated planner budget to a narrow worker packet", () => {
     const plan = {
       schemaVersion: 1,
       objective: "Small research",
@@ -894,8 +1131,8 @@ describe("worker budget allocation", () => {
       contextLimit: 262144,
     }) as unknown as typeof plan;
     for (const subtask of allocated.subtasks) {
-      expect(subtask.budget.contextTokens).toBeGreaterThanOrEqual(50000);
-      expect(subtask.budget.toolCalls).toBeGreaterThanOrEqual(40);
+      expect(subtask.budget.contextTokens).toBe(32768);
+      expect(subtask.budget.toolCalls).toBeLessThanOrEqual(10);
     }
   });
 
@@ -913,7 +1150,7 @@ describe("worker budget allocation", () => {
       {},
     ) as unknown as typeof plan;
     for (const subtask of allocated.subtasks) {
-      expect(subtask.budget.toolCalls).toBeLessThanOrEqual(24);
+      expect(subtask.budget.toolCalls).toBeLessThanOrEqual(10);
     }
   });
 

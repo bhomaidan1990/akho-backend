@@ -234,6 +234,22 @@ const baseModelFields = {
   routing: z
     .object({
       tier: z.enum(["fast", "balanced", "strong"]).optional(),
+      parallelSlots: z.number().int().positive().max(64).optional(),
+      instanceId: z.string().min(1).max(200).optional(),
+      deviceIds: z.array(z.string().min(1).max(200)).max(64).optional(),
+      devices: z.array(z.object({
+        id: z.string().min(1).max(200),
+        resourceId: z.string().min(1).max(300).optional(),
+        name: z.string().max(200).optional(),
+        capacity: z.number().int().positive().max(64).optional(),
+        parallelSlots: z.number().int().positive().max(64).optional(),
+        vramFreeMiB: z.number().nonnegative().max(1048576).optional(),
+        vramTotalMiB: z.number().positive().max(1048576).optional(),
+      }).strict()).max(64).optional(),
+      vramPerSlotMiB: z.number().positive().max(1048576).optional(),
+      modelWeightsMiB: z.number().positive().max(1048576).optional(),
+      kvCacheBytesPerToken: z.number().int().positive().max(1048576).optional(),
+      contextPerSlot: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
       pricing: z
         .object({
           inputPerMillion: z.number().nonnegative().optional(),

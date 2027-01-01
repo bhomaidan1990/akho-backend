@@ -132,6 +132,7 @@ export const experimentalConfigYamlSchema = z.object({
       allowedOrigins: z
         .array(z.enum(["local", "ssh", "remote", "cloud", "unknown"]))
         .optional(),
+      allowLegacyProviderFallback: z.boolean().optional(),
       maxCost: z.number().nonnegative().optional(),
       maxPricingAgeDays: z.number().nonnegative().optional(),
     })
@@ -158,6 +159,7 @@ export const experimentalConfigYamlSchema = z.object({
       mcpConcurrencyLimit: z.number().int().min(1).max(64).optional(),
       globalConcurrencyLimit: z.number().int().min(1).max(64).optional(),
       maxTelemetryAgeMs: z.number().int().min(0).optional(),
+      minContextTokens: z.number().int().min(1024).max(1048576).optional(),
     })
     .optional(),
   toolOutputCompression: z

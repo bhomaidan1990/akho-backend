@@ -118,3 +118,38 @@ it("stale explicit SSH selection creates no placeholder when machine publishes z
   // fallback or a placeholder while the machine is disconnected.
   expect(selections.update).not.toHaveBeenCalled();
 });
+
+it("default selection prefers llama.cpp/LlamaRack over legacy Ollama, explicit stored wins", () => {
+  const legacy = { title: "Legacy", model: "m1", providerName: "ollama", apiBase: "http://127.0.0.1:11434" };
+  const preferred = { title: "Preferred", model: "m2", providerName: "llamarack", apiBase: "http://llamarack:8000/v1/" };
+  const cfg = { modelsByRole: { chat: [legacy, preferred], autocomplete: [], apply: [], edit: [], embed: [], rerank: [] }, selectedModelByRole: {} } as unknown as ContinueConfig;
+  selections.get.mockReturnValue({});
+  expect(rectifySelectedModelsFromGlobalContext(cfg, "desktop").selectedModelByRole.chat).toBe(preferred);
+  selections.get.mockReturnValue({ desktop: { chat: "Legacy" } });
+  expect(rectifySelectedModelsFromGlobalContext(cfg, "desktop").selectedModelByRole.chat).toBe(legacy);
+});
+
+it("non-chat roles block silent legacy fallback when preferred is present but unavailable", () => {
+  const legacy = { title: "Legacy embed", model: "e1", providerName: "ollama", apiBase: "http://127.0.0.1:11434" };
+  const preferredDown = { title: "Preferred embed", model: "e2", providerName: "llamarack", apiBase: "http://llamarack:8000/v1/", unavailable: true };
+  const roles = { chat: [], autocomplete: [legacy, preferredDown], apply: [], edit: [], embed: [legacy, preferredDown], rerank: [] };
+  selections.get.mockReturnValue({});
+  const result = rectifySelectedModelsFromGlobalContext(
+    { modelsByRole: roles, selectedModelByRole: {} } as unknown as ContinueConfig,
+    "desktop",
+  );
+  expect(result.selectedModelByRole.embed).toBe(preferredDown);
+  expect(result.selectedModelByRole.autocomplete).toBe(preferredDown);
+  selections.get.mockReturnValue({ desktop: { embed: "Legacy embed" } });
+  const explicit = rectifySelectedModelsFromGlobalContext(
+    { modelsByRole: roles, selectedModelByRole: {} } as unknown as ContinueConfig,
+    "desktop",
+  );
+  expect(explicit.selectedModelByRole.embed).toBe(legacy);
+  selections.get.mockReturnValue({});
+  const allowed = rectifySelectedModelsFromGlobalContext(
+    { modelsByRole: roles, selectedModelByRole: {}, experimental: { modelRouting: { allowLegacyProviderFallback: true } } } as unknown as ContinueConfig,
+    "desktop",
+  );
+  expect(allowed.selectedModelByRole.embed).toBe(legacy);
+});

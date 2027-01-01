@@ -16,10 +16,13 @@ The backend binds localhost by default in compose. Workspace access is
 equivalent to shell access: never expose it publicly without auth and TLS.
 Provider keys entered in Settings go to the backend secret store
 (encrypted at rest, injected into engine processes, never returned by the
-API). `OLLAMA_URL` defaults to `http://host.docker.internal:11434` in
-Compose; the meta repo `make up` forwards a loopback-only host Ollama to
-the Compose bridge automatically, so no manual Ollama, origin, or port
-configuration is needed. Compose mounts the host filesystem at `/host`
+API). The default local inference route is LlamaRack/llama.cpp
+discovery. Set `AKHO_LLAMARACK_URL` to point the default LlamaRack
+route at a specific endpoint; its key comes from the
+`LLAMARACK_INFERENCE_API_KEY` secret reference, never config text.
+Ollama is legacy explicit only: set `OLLAMA_URL` or configure
+an Ollama provider in Settings to use it; no Ollama route is injected
+by default and no default Ollama endpoint is assumed. Compose mounts the host filesystem at `/host`
 (`AKHO_HOST_MOUNT`, default `/`) and the SSH config read-only. Warning:
 opening a folder makes it writable by the agent wherever your OS user
 permissions allow, including system folders and SSH keys under your home.
@@ -43,7 +46,7 @@ Without `AKHO_TOKEN`, a token is generated at `$AKHO_DATA_DIR/token`.
 - `GET /api/folders?path=/absolute/host/path` browse all host files and folders under the mounted host root, auth and allowed origin required
 - `POST /api/workspaces` register `{"path": "/absolute/host/path"}`; the registry maps the host path to its container mount path and stores `hostPath`
 - `GET /api/ollama/health` live local Ollama URL and model names, no hardcoded models
-- `GET /api/ssh/status` named hosts from the mounted SSH config, disconnected hosts publish no models; `POST /api/ssh/connect` with `{"host": "name"}` tunnels remote Ollama loopback only on explicit request
+- `GET /api/ssh/status` named hosts from the mounted SSH config, disconnected hosts publish no models; `POST /api/ssh/connect` with `{"host": "name"}` tunnels the remote inference loopback only on explicit request. Provider defaults to `llamarack` (remote port 8888, discovery `/v1/models`); pass `provider` (`llamarack`, `llama.cpp`, or legacy `ollama`) and `remotePort` explicitly for other endpoints, or set `AKHO_SSH_INFERENCE_PROVIDER` / `AKHO_SSH_INFERENCE_PORT`. Saved legacy Ollama devices keep their explicit provider and port.
 - `GET|POST|DELETE /api/secrets` provider secret names only on read; values are AES-256-GCM encrypted at rest in the data volume and injected into engine processes, never returned
 - `GET /api/workspaces/:id/files?path=.` list workspace files
 - `GET|PUT /api/workspaces/:id/file?path=rel/path` read or write a text file

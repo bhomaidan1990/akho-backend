@@ -192,12 +192,12 @@ interface OllamaTool {
   };
 }
 
-function defaultOllamaApiBase() {
-  const host = process.env.OLLAMA_URL ?? process.env.OLLAMA_HOST;
-  if (!host) {
-    return "http://localhost:11434/";
-  }
-  return `${/^https?:\/\//.test(host) ? "" : "http://"}${host.replace(/\/$/, "")}/`;
+export function ollamaApiBaseFromEnv(
+  env: Record<string, string | undefined> = process.env,
+): string | undefined {
+  const host = (env.OLLAMA_URL ?? env.OLLAMA_HOST ?? "").trim();
+  if (!host) return undefined;
+  return `${/^https?:\/\//.test(host) ? "" : "http://"}${host.replace(/\/+$/, "")}/`;
 }
 
 /**
@@ -305,13 +305,14 @@ export function isOllamaToolNotFoundError(message: string): boolean {
 
 type OllamaLoadedModel = {
   context_length?: number;
+  size_vram?: number;
   digest?: string;
 };
 
 class Ollama extends BaseLLM implements ModelInstaller {
   static providerName = "ollama";
   static defaultOptions: Partial<LLMOptions> = {
-    apiBase: defaultOllamaApiBase(),
+    apiBase: ollamaApiBaseFromEnv(),
     maxEmbeddingBatchSize: 64,
   };
 
@@ -334,10 +335,16 @@ class Ollama extends BaseLLM implements ModelInstaller {
   /** Modelfile num_ctx only. Trained context is not a default window. */
   private modelDefault?: number;
   private loadedLimit?: number;
+  private kvBytesPerToken?: number;
+  private weightsMiB?: number;
   private readonly windows = new Map<string, ChatContextWindow>();
 
   constructor(options: LLMOptions) {
-    super(options);
+    super(
+      options.apiBase?.trim()
+        ? options
+        : { ...options, apiBase: ollamaApiBaseFromEnv() },
+    );
     this.configuredLimit = options.contextLength;
     // Discovery reports the trained maximum. It bounds growth, it is
     // never presented or allocated as the effective window.
@@ -391,6 +398,9 @@ class Ollama extends BaseLLM implements ModelInstaller {
         const body = await response.json();
         this.trainedLimit =
           this.trainedContextFromInfo(body.model_info) ?? this.trainedLimit;
+        this.kvBytesPerToken =
+          this.kvCacheBytesPerTokenFromInfo(body.model_info) ??
+          this.kvBytesPerToken;
         this.modelDefault = this.contextLengthFromShow(body);
         if (Array.isArray(body.capabilities)) {
           const reported = body.capabilities;
@@ -453,8 +463,7 @@ class Ollama extends BaseLLM implements ModelInstaller {
               this.apiBase +
               " unreachable (" +
               (e?.code ?? e?.message ?? e) +
-              ") — is Ollama running, or the SSH tunnel up? " +
-              "ssh -N -L 11435:localhost:11434 ai-pc@ai-pc",
+              "). Check the explicitly configured Ollama endpoint or SSH tunnel.",
           );
         }
       });
@@ -560,12 +569,25 @@ class Ollama extends BaseLLM implements ModelInstaller {
     // consent to allocate it: it must win over Ollama's loaded default
     // (8192), capped only by the model's trained limit. Without this,
     // a config of 32768 still ran at 8192 until a growth approval.
+    const requestedTarget =
+      options.contextLength !== undefined &&
+      Number.isSafeInteger(options.contextLength) &&
+      options.contextLength > 0
+        ? Math.min(
+            options.contextLength,
+            this.trainedLimit ?? options.contextLength,
+            this.configuredLimit ?? options.contextLength,
+            this.routing?.contextPerSlot ?? options.contextLength,
+          )
+        : undefined;
     const explicitTarget = this.configuredLimit
       ? Math.min(
           this.configuredLimit,
           this.trainedLimit ?? this.configuredLimit,
         )
-      : undefined;
+      : requestedTarget !== undefined && requestedTarget > current
+        ? requestedTarget
+        : undefined;
     const effective = explicitTarget ?? current;
     const maxTokens =
       options.maxTokens ??
@@ -576,7 +598,9 @@ class Ollama extends BaseLLM implements ModelInstaller {
       maxTokens,
       numCtx: explicitTarget ?? (loaded ? current : undefined),
       source: explicitTarget
-        ? "configured"
+        ? this.configuredLimit
+          ? "configured"
+          : "approved-growth"
         : loaded
           ? "loaded"
           : this.modelDefault
@@ -760,6 +784,17 @@ class Ollama extends BaseLLM implements ModelInstaller {
       this.trainedLimit ?? Infinity,
     );
     this.loadedLimit = loaded;
+    if (
+      typeof running?.size_vram === "number" &&
+      running.size_vram > 0 &&
+      loaded
+    ) {
+      const kvMiB = this.kvBytesPerToken
+        ? (this.kvBytesPerToken * loaded) / (1024 * 1024)
+        : 0;
+      const weights = Math.floor(running.size_vram / (1024 * 1024) - kvMiB);
+      if (weights > 0) this.weightsMiB = weights;
+    }
     const current = Math.min(
       loaded ?? this.modelDefault ?? this.contextLength,
       limit,
@@ -775,6 +810,43 @@ class Ollama extends BaseLLM implements ModelInstaller {
 
   get loadedContextLength(): number | undefined {
     return this.loadedLimit;
+  }
+
+  get kvCacheBytesPerToken(): number | undefined {
+    return this.routing?.kvCacheBytesPerToken ?? this.kvBytesPerToken;
+  }
+
+  get modelWeightsMiB(): number | undefined {
+    return this.routing?.modelWeightsMiB ?? this.weightsMiB;
+  }
+
+  private kvCacheBytesPerTokenFromInfo(
+    info?: Record<string, unknown>,
+  ): number | undefined {
+    if (!info) return undefined;
+    const arch =
+      typeof info["general.architecture"] === "string"
+        ? info["general.architecture"]
+        : undefined;
+    const num = (suffix: string): number | undefined => {
+      const value =
+        (arch ? info[`${arch}.${suffix}`] : undefined) ??
+        Object.entries(info).find(([key]) => key.endsWith(`.${suffix}`))?.[1];
+      return typeof value === "number" && Number.isFinite(value) && value > 0
+        ? value
+        : undefined;
+    };
+    const layers = num("block_count");
+    const kvHeads = num("attention.head_count_kv") ?? num("attention.head_count");
+    const heads = num("attention.head_count");
+    const embedding = num("embedding_length");
+    const keyLength =
+      num("attention.key_length") ??
+      (embedding && heads ? embedding / heads : undefined);
+    const valueLength = num("attention.value_length") ?? keyLength;
+    if (!layers || !kvHeads || !keyLength || !valueLength) return undefined;
+    // K and V, f16 KV cache: 2 bytes per element.
+    return Math.round(layers * kvHeads * (keyLength + valueLength) * 2);
   }
 
   override get configuredContextLength(): number | undefined {
@@ -925,6 +997,11 @@ class Ollama extends BaseLLM implements ModelInstaller {
 
   private getEndpoint(endpoint: string): URL {
     let base = this.apiBase;
+    if (!base) {
+      throw new Error(
+        "Ollama is legacy explicit only: set apiBase in config or OLLAMA_URL in the environment. No default Ollama endpoint is assumed.",
+      );
+    }
     if (process.env.IS_BINARY) {
       base = base?.replace("localhost", "127.0.0.1");
     }
@@ -1698,6 +1775,9 @@ class Ollama extends BaseLLM implements ModelInstaller {
       }
       if (model === this._getModel()) {
         this.trainedLimit = trained ?? this.trainedLimit;
+        this.kvBytesPerToken =
+          this.kvCacheBytesPerTokenFromInfo(info.model_info) ??
+          this.kvBytesPerToken;
         this.modelDefault = this.contextLengthFromShow(info);
       }
       return capabilities;
@@ -1787,7 +1867,7 @@ class Ollama extends BaseLLM implements ModelInstaller {
     if (this.apiKey) {
       headers.Authorization = `Bearer ${this.apiKey}`;
     }
-    const resp = await this.fetch(new URL("api/embed", this.apiBase), {
+    const resp = await this.fetch(this.getEndpoint("api/embed"), {
       method: "POST",
       body: JSON.stringify({
         model: this.model,

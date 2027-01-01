@@ -37,8 +37,10 @@ export interface AddCustomProviderModelInput {
   model: string;
   contextLength?: number;
   /** "ollama" for SSH-tunneled Ollama so server metadata (capabilities,
-   * context, thinking) is read from /api/show. Default "openai". */
-  provider?: "openai" | "ollama";
+   * context, thinking) is read from /api/show. "llamarack" and
+   * "llama.cpp" preserve the preferred local inference provider for
+   * SSH-tunneled llama.cpp. Default "openai". */
+  provider?: "openai" | "ollama" | "llamarack" | "llama.cpp";
   origin?: "ssh";
   originName?: string;
 }

@@ -56,7 +56,21 @@ export function validateSsh(input: SshConnection): SshConnection {
     // user activates it (Connect toggle or Save & connect), never
     // on app startup. Legacy autoConnect:true is ignored.
     autoConnect: false,
-    startOllama: input.startOllama === true,
+    provider:
+      input.provider === "llamarack" ||
+      input.provider === "llama.cpp" ||
+      input.provider === "ollama"
+        ? input.provider
+        : input.provider === undefined
+          ? undefined
+          : (() => {
+              throw new Error(
+                "SSH inference provider must be llamarack, llama.cpp, or ollama",
+              );
+            })(),
+    startOllama:
+      input.startOllama === true &&
+      (input.provider === undefined || input.provider === "ollama"),
     parallelSlots:
       Number.isInteger(input.parallelSlots) &&
       input.parallelSlots! >= 1 &&
@@ -396,12 +410,9 @@ export function watchOllamaSsh(
         detail: names
           ? `Connected · ${names.length} model${names.length === 1 ? "" : "s"}`
           : ssh.mode === "managed"
-            ? `SSH up · Ollama unavailable on remote port ${ssh.remotePort}. ` +
-              `Check Ollama is running on the SSH host` +
-              (ssh.remotePort === 11434
-                ? "."
-                : " (usually port 11434, not the local forwarded port).")
-            : "No Ollama response. Check your tunnel.",
+            ? `SSH up · inference service unavailable on remote port ${ssh.remotePort}. ` +
+              `Check the configured provider is running on the SSH host.`
+            : "No inference response. Check your tunnel.",
       });
       timer = setTimeout(test!, 15000);
     }

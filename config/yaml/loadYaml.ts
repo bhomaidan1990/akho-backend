@@ -38,6 +38,8 @@ import { getAllDotContinueDefinitionFiles } from "../loadLocalAssistants";
 import { unrollLocalYamlBlocks } from "./loadLocalYamlBlocks";
 import { LocalPlatformClient } from "./LocalPlatformClient";
 import { llmsFromModelConfig } from "./models";
+import { snapshotProviderModels } from "../../internal/subagents/multiMachineInference";
+import { modelSelectionKey } from "../../internal/llm/modelSelection";
 import {
   convertYamlMcpConfigToInternalMcpOptions,
   convertYamlRuleToContinueRule,
@@ -304,6 +306,26 @@ export async function configYamlToContinueConfig(options: {
       new TransformersJsEmbeddingsProvider(),
     );
   }
+
+  snapshotProviderModels(
+    [
+      ...Object.values(continueConfig.modelsByRole).flat(),
+      ...(config.models ?? [])
+        .filter((model) => model.model === "AUTODETECT")
+        .map((model) => ({
+          model: model.model,
+          title: model.name,
+          providerName: model.provider,
+          apiBase: model.apiBase,
+          origin: (model as { origin?: string }).origin,
+          originName: (model as { originName?: string }).originName,
+          unavailable: true,
+        })),
+    ] as never[],
+    undefined,
+    Date.now(),
+    (model) => modelSelectionKey(model as never),
+  );
 
   // Trigger MCP server refreshes (Config is reloaded again once connected!)
   const mcpManager = MCPManagerSingleton.getInstance();

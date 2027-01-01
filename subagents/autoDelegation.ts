@@ -1,8 +1,8 @@
 import type { ChatMessage } from "../internal/index";
 import {
+  activeReadCapabilities,
   DECOMPOSITION_CAPS,
   DEFAULT_DECOMPOSITION_LIMITS,
-  type ComplexitySignals,
   type DecompositionBudgetLimits,
   type DecompositionPlan,
   type DecompositionSubtask,
@@ -150,81 +150,25 @@ export function decideAutoDelegationAuthorization(
 
 const MAX_CONTEXT_CHARS = 24000;
 
-export function deriveComplexitySignals(
-  requestText: string,
-  context?: { contextTokens?: number; contextLimit?: number },
-): ComplexitySignals {
-  const text = requestText.trim();
-  const paths = new Set(
-    text.match(/[\w.-]+\/[\w./-]+/g)?.map((p) => p.replace(/[.,;:)]+$/, "")) ??
-      [],
-  );
-  const dirs = new Set([...paths].map((p) => p.split("/")[0]));
-  const listItems = text
-    .split("\n")
-    .filter((line) => /^\s*(?:[-*]|\d+[.)])\s+\S/.test(line)).length;
-  const separators =
-    text.match(/\b(?:and also|additionally|separately|as well as)\b/gi)
-      ?.length ?? 0;
-  const semicolons = text.split(";").length - 1;
-  const independentAreas = Math.min(
-    4,
-    Math.max(
-      dirs.size,
-      listItems,
-      separators > 0 ? separators + 1 : 0,
-      semicolons >= 2 ? semicolons + 1 : 0,
-      paths.size >= 3 ? 2 : 0,
-      1,
-    ),
-  );
-  const sentences = text.split(/[.!?\n]+/).filter((s) => s.trim().length > 0);
-  const acceptanceCriteria = Math.min(
-    6,
-    sentences.filter((s) =>
-      /\b(must|should|ensure|verify|preserve|never|always|without|pass|support|handle|confirm|correct)\b/i.test(
-        s,
-      ),
-    ).length,
-  );
-  const taskType =
-    text.length >= 800 ||
-    independentAreas >= 3 ||
-    (independentAreas >= 2 && acceptanceCriteria >= 2 && text.length >= 300)
-      ? "complex"
-      : text.length >= 300 || independentAreas >= 2
-        ? "standard"
-        : "simple";
-  const risk =
-    /\b(delete|migration|security|payment|production|credential)\b/i.test(text)
-      ? "high"
-      : taskType === "simple"
-        ? "low"
-        : "normal";
-  return {
-    taskType,
-    scopeFiles: paths.size,
-    contextTokens: context?.contextTokens,
-    contextLimit: context?.contextLimit,
-    independentAreas,
-    acceptanceCriteria,
-    risk,
-  };
-}
-
 export function buildPlannerPrompt(
   requestText: string,
   repair?: { errors: string[]; previousOutput: string },
+  activeToolNames?: readonly string[],
+  minContextTokens = 32768,
 ): string {
+  const capabilities = activeReadCapabilities(activeToolNames);
+  const capabilityExample = capabilities.slice(0, 2);
   const lines = [
-    "Decompose the user request below into 2 to 4 independent read-only research subtasks that can be investigated separately before the main agent acts.",
-    "Reply with only a JSON object, no prose, matching exactly:",
-    '{"schemaVersion":1,"objective":"<max 600 chars>","subtasks":[{"id":"<slug>","objective":"<max 600 chars>","acceptanceCriteria":["<evidence expected>"],"dependencies":[],"requiredReadCapabilities":["read_file","grep_search"],"risk":"low","budget":{"contextTokens":16000,"toolCalls":12,"timeSeconds":300}}]}',
-    "Rules: read-only investigation only, no write subtasks, no dependencies unless truly required, each subtask names the files or area to inspect and the evidence to return. Split any subtask naming more than 4 files or more than 4 acceptance criteria into separate subtasks. The example budget fits one small file and one criterion only: scale budget up with files, criteria, and objective scope, never copy the example budget for a larger subtask.",
+    "Decide how the user request below should be handled. Reply with only one JSON object, no prose.",
+    "Choose single when one agent can handle the request directly as one coherent task, when the parts depend on each other, or when splitting would not help. Reply exactly: {\"mode\":\"single\",\"reason\":\"<short reason>\"}",
+    "Choose decomposed only when the request contains independent parts that separate read-only research workers can investigate in parallel before the main agent acts. Reply exactly:",
+    `{"mode":"decomposed","schemaVersion":1,"objective":"<max 600 chars>","subtasks":[{"id":"<slug>","objective":"<max 600 chars>","acceptanceCriteria":["<evidence expected>"],"dependencies":[],"requiredReadCapabilities":${JSON.stringify(capabilityExample)},"risk":"low","budget":{"contextTokens":${minContextTokens},"toolCalls":8,"timeSeconds":300}}]}`,
+    `Active read tools only: ${capabilities.join(", ") || "none"}. Never name an inactive tool. Each worker budget contextTokens must be at least ${minContextTokens}.`,
+    "Decomposed rules: 2 to 4 subtasks, read-only investigation only, no write subtasks, no dependencies unless truly required, each subtask names the files or area to inspect and the evidence to return. Split any subtask naming more than 4 files or more than 4 acceptance criteria into separate subtasks. The example budget fits one small file and one criterion only: scale budget up with files, criteria, and objective scope, never copy the example budget for a larger subtask.",
   ];
   if (repair) {
     lines.push(
-      `Your previous plan was invalid: ${repair.errors.join("; ")}. Return a corrected JSON object only.`,
+      `Your previous decision was invalid: ${repair.errors.join("; ")}. Return a corrected JSON object only, either the single form or the decomposed form.`,
     );
   }
   lines.push(`User request:\n${requestText.slice(0, 6000)}`);
@@ -442,9 +386,11 @@ export function buildAutoDelegationContextMessages(
   ];
 }
 
-const WORKER_BASE_TOOL_CALLS = 8;
-const WORKER_CONTEXT_BASE_TOKENS = 5000;
-const WORKER_CONTEXT_PER_TOOL_TOKENS = 1400;
+const WORKER_BASE_TOOL_CALLS = 4;
+const WORKER_CONTEXT_BASE_TOKENS = 3000;
+const WORKER_CONTEXT_PER_TOOL_TOKENS = 900;
+const MAX_WORKER_TOOL_CALLS = 10;
+const MAX_WORKER_CONTEXT_TOKENS = 16000;
 const MAX_FILES_OR_CRITERIA_PER_SUBTASK = 4;
 
 function splitOversizedSubtasks(plan: DecompositionPlan): DecompositionPlan {
@@ -538,14 +484,14 @@ function desiredWorkerBudget(subtask: DecompositionSubtask): {
       [],
   );
   const scopeFiles = Math.min(
-    8,
+    MAX_FILES_OR_CRITERIA_PER_SUBTASK,
     Math.max(subtask.files?.length ?? 0, paths.size, 1),
   );
   const criteria = subtask.acceptanceCriteria.length;
   const toolCalls =
     WORKER_BASE_TOOL_CALLS +
-    scopeFiles * 2 +
-    criteria * 2 +
+    scopeFiles +
+    criteria +
     Math.max(0, subtask.requiredReadCapabilities.length - 2) +
     subtask.dependencies.length +
     (subtask.risk === "high" ? 2 : subtask.risk === "normal" ? 1 : 0) +
@@ -584,6 +530,7 @@ export function allocateWorkerBudgets(
     contextLimit?: number;
     limits?: DecompositionBudgetLimits;
     preserveTaskIdentity?: boolean;
+    minContextTokens?: number;
   } = {},
 ): DecompositionPlan {
   const configured = options.limits;
@@ -610,34 +557,38 @@ export function allocateWorkerBudgets(
   const split = options.preserveTaskIdentity
     ? plan
     : splitOversizedSubtasks(plan);
-  const liveContextCap =
-    options.contextLimit !== undefined &&
-    Number.isFinite(options.contextLimit) &&
-    options.contextLimit > 0
-      ? Math.max(2000, Math.floor(options.contextLimit * 0.8))
-      : undefined;
+  const minContextTokens =
+    options.minContextTokens !== undefined &&
+    Number.isSafeInteger(options.minContextTokens) &&
+    options.minContextTokens > 0
+      ? options.minContextTokens
+      : 32768;
+  // A small selected-model window never shrinks a worker below the
+  // floor. Placement queues the worker on measured local or SSH
+  // capacity that can serve the full allocation instead.
+  void options.contextLimit;
   const desired = split.subtasks.map((subtask) => {
     const scope = desiredWorkerBudget(subtask);
-    let contextTokens = Math.max(
-      subtask.budget.contextTokens,
-      scope.contextTokens,
+    // Bounded packet: an inflated planner or seed budget never
+    // widens one worker. Oversized scope splits into more subtasks
+    // instead of one worker reading until budget exhaustion.
+    let contextTokens = Math.min(
+      Math.max(MAX_WORKER_CONTEXT_TOKENS, minContextTokens),
+      Math.max(
+        subtask.budget.contextTokens,
+        scope.contextTokens,
+        minContextTokens,
+      ),
     );
-    let toolCalls = Math.max(subtask.budget.toolCalls, scope.toolCalls);
-    if (liveContextCap !== undefined) {
-      contextTokens = Math.min(contextTokens, liveContextCap);
-      toolCalls = Math.min(
-        toolCalls,
-        Math.max(
-          4,
-          Math.floor(
-            (liveContextCap - WORKER_CONTEXT_BASE_TOKENS) /
-              WORKER_CONTEXT_PER_TOOL_TOKENS,
-          ),
-        ),
-      );
-    }
+    let toolCalls = Math.min(
+      MAX_WORKER_TOOL_CALLS,
+      Math.max(subtask.budget.toolCalls, scope.toolCalls),
+    );
     return {
-      contextTokens: Math.min(contextTokens, limits.maxContextTokens),
+      contextTokens: Math.max(
+        minContextTokens,
+        Math.min(contextTokens, Math.max(limits.maxContextTokens, minContextTokens)),
+      ),
       toolCalls: Math.min(toolCalls, limits.maxToolCalls),
       timeSeconds: Math.min(
         Math.max(subtask.budget.timeSeconds, scope.timeSeconds),
@@ -647,18 +598,34 @@ export function allocateWorkerBudgets(
   });
   const reserve = (perSubtask: number, limit: number): number =>
     Math.min(split.subtasks.length * perSubtask, Math.floor(limit / 4));
-  const contexts = fitAggregate(
+  const contextFloorTotal = desired.reduce(
+    (sum, budget) => sum + Math.min(budget.contextTokens, minContextTokens),
+    0,
+  );
+  const fittedContexts = fitAggregate(
     desired.map((budget) => budget.contextTokens),
-    limits.maxContextTokens - reserve(8000, limits.maxContextTokens),
+    Math.max(
+      contextFloorTotal,
+      limits.maxContextTokens - reserve(8000, limits.maxContextTokens),
+    ),
+  );
+  const contexts = fittedContexts.map((value, index) =>
+    Math.max(value, Math.min(desired[index].contextTokens, minContextTokens)),
   );
   const tools = fitAggregate(
     desired.map((budget) => budget.toolCalls),
-    limits.maxToolCalls - reserve(6, limits.maxToolCalls),
-  );
+    Math.max(
+      split.subtasks.length * 6,
+      limits.maxToolCalls - reserve(6, limits.maxToolCalls),
+    ),
+  ).map((value) => Math.max(6, value));
   const times = fitAggregate(
     desired.map((budget) => budget.timeSeconds),
-    limits.maxTimeSeconds - reserve(60, limits.maxTimeSeconds),
-  );
+    Math.max(
+      split.subtasks.length * 60,
+      limits.maxTimeSeconds - reserve(60, limits.maxTimeSeconds),
+    ),
+  ).map((value) => Math.max(60, value));
   return {
     ...split,
     subtasks: split.subtasks.map((subtask, index) => ({
@@ -669,6 +636,143 @@ export function allocateWorkerBudgets(
         toolCalls: tools[index],
         timeSeconds: times[index],
       },
+    })),
+  };
+}
+
+function enumeratedSlices(requestText: string): string[] {
+  const head = requestText.split(
+    /\b(?:separately|independently|in parallel|consolidate|cross[-\s]check|cross[-\s]review|synthesize)\b/i,
+  )[0];
+  const clause =
+    head
+      .split(/[.;\n]/)
+      .map((part) => part.trim())
+      .filter(Boolean)
+      .at(-1) ?? "";
+  const seen = new Set<string>();
+  const items = clause
+    .split(/\s*\/\s*|,\s*(?:and\s+)?|\s+and\s+/i)
+    .map((item) =>
+      item
+        .trim()
+        .replace(
+          /^(?:please\s+)?(?:review|check|investigate|audit|inspect|compare|analy[sz]e|verify|fix|update|implement|refactor)\s+(?:the\s+|this\s+|a\s+)?/i,
+          "",
+        )
+        .replace(/^(?:the|this|a|an)\s+/i, "")
+        .replace(/[:.]+$/, "")
+        .trim(),
+    )
+    .filter((item) => {
+      const key = item.toLowerCase();
+      if (!item || item.split(/\s+/).length > 4 || seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    })
+    .slice(0, 4);
+  return items.length >= 3 ? items : [];
+}
+
+function isInternalPlanPacket(requestText: string): boolean {
+  return /Fresh context for (?:plan task|final plan validation)|Original user request \(verbatim, historical context/.test(
+    requestText,
+  );
+}
+
+function isPlanOnlyRequest(requestText: string): boolean {
+  return /\b(plan only|only (?:create|make|write) (?:a )?plan|do not execute|don't execute|without executing|for review only|review (?:the )?plan first|wait for (?:my )?approval)\b/i.test(
+    requestText,
+  );
+}
+
+export function fallbackDecompositionPlan(
+  requestText: string,
+  strict = false,
+  activeToolNames?: readonly string[],
+  minContextTokens = 32768,
+): DecompositionPlan | undefined {
+  const capabilities = activeReadCapabilities(activeToolNames).filter((name) =>
+    ["ls", "file_glob_search", "grep_search", "read_file", "read_file_range"].includes(name),
+  );
+  if (capabilities.length === 0) return undefined;
+  if (isInternalPlanPacket(requestText) || isPlanOnlyRequest(requestText)) {
+    return undefined;
+  }
+  const text = requestText.toLowerCase();
+  const normalizedText = text
+    .replace(/\bfront[-\s]?end\b/g, "frontend")
+    .replace(/\bback[-\s]?end\b/g, "backend");
+  const areas = [
+    "frontend",
+    "backend",
+    "tests",
+    "docs",
+    "ui",
+    "api",
+    "database",
+    "security",
+    "performance",
+    "accessibility",
+  ].filter((area) =>
+    new RegExp(
+      `\\b${area === "tests" ? "tests?" : area === "docs" ? "docs|documentation" : area}\\b`,
+    ).test(normalizedText),
+  );
+  const separate = /\b(separately|independently|in parallel)\b/.test(text);
+  const consolidation =
+    /\b(consolidate|consolidated|cross[-\s]check|cross[-\s]review|synthesize|synthesis|prioritized report)\b/.test(
+      text,
+    );
+  const strongSplit = separate || consolidation;
+  const work =
+    /\b(review|audit|investigate|check|verify|fix|implement|update|refactor|add|remove|migrate|build|compare|analy[sz]e|inspect)\b/.test(
+      text,
+    );
+  const enumerated = enumeratedSlices(requestText);
+  const enumeratedDetected =
+    enumerated.length >= 3 && separate && consolidation;
+  let selected: string[] | undefined;
+  if (strict) {
+    if (areas.length >= 2 && strongSplit) selected = areas.slice(0, 4);
+    else if (areas.length >= 3 && work) selected = areas.slice(0, 4);
+    else if (enumeratedDetected) selected = enumerated;
+  } else if (
+    areas.length >= 3 ||
+    (areas.length >= 2 &&
+      (strongSplit || /\b(review|audit|investigate)\b/.test(text)))
+  ) {
+    selected = areas.slice(0, 4);
+  } else if (enumeratedDetected) {
+    selected = enumerated;
+  }
+  if (!selected || selected.length < 2) return undefined;
+  return {
+    schemaVersion: 1,
+    objective: requestText.replace(/\s+/g, " ").trim().slice(0, 600),
+    subtasks: selected.map((slice) => ({
+      id: `review-${slice
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-+|-+$/g, "")}`,
+      objective: `Review the ${slice} area for the user request. Return standards and spec issues with exact file evidence, severity, and a prioritized recommendation. Do not edit files.`,
+      acceptanceCriteria: [
+        `${slice} findings cite exact files and evidence`,
+        `${slice} findings are prioritized for consolidation`,
+      ],
+      dependencies: [],
+      requiredReadCapabilities: capabilities,
+      requiresVision: false,
+      kind: "read" as const,
+      writeCapabilities: [],
+      risk: "low" as const,
+      budget: {
+        contextTokens: Math.max(32768, minContextTokens),
+        toolCalls: 8,
+        timeSeconds: 300,
+      },
+      status: "pending" as const,
+      mode: "read-only" as const,
     })),
   };
 }
@@ -686,6 +790,9 @@ export async function maybeAutoDelegate(args: {
   signal?: AbortSignal;
   authorize: (plan: unknown) => { allowed: boolean; reason?: string };
   onNotice?: (notice: string) => void;
+  activeToolNames?: readonly string[];
+  minContextTokens?: number;
+  onLog?: (event: string, detail: Record<string, unknown>) => void;
 }): Promise<AutoDelegationResult> {
   const availability = deriveOrchestrationAvailability(args.flags);
   throwIfAborted(args.signal);
@@ -698,14 +805,19 @@ export async function maybeAutoDelegate(args: {
       failures: [],
     };
   }
-  const signals = deriveComplexitySignals(args.requestText, {
-    contextTokens: args.contextTokens,
+  args.onLog?.("decomposition.auto.start", {
+    activeTools: args.activeToolNames ? [...args.activeToolNames] : undefined,
+    activeReadCapabilities: activeReadCapabilities(args.activeToolNames),
     contextLimit: args.contextLimit,
+    minContextTokens: args.minContextTokens ?? 32768,
   });
-  const decision = await planDecomposition({
+  let decision = await planDecomposition({
     enabled: true,
-    signals,
     limits: args.limits,
+    activeToolNames: args.activeToolNames,
+    minContextTokens: args.minContextTokens,
+    objective: args.requestText,
+    onEvent: args.onLog,
     planner: async (repair) => {
       throwIfAborted(args.signal);
       const raw = await args.planner(repair);
@@ -717,23 +829,97 @@ export async function maybeAutoDelegate(args: {
     },
   });
   throwIfAborted(args.signal);
+  if (
+    !isInternalPlanPacket(args.requestText) &&
+    isPlanOnlyRequest(args.requestText)
+  ) {
+    const notice =
+      "Plan-only request: no research workers were started. Create the plan for review and wait for approval before executing it.";
+    return {
+      mode: "single-agent",
+      outcome: "not-started",
+      notice,
+      workersStarted: 0,
+      failures: [],
+      contextText: `Automatic delegation outcome: not-started. ${notice}`,
+    };
+  }
+  if (decision.decision === "fallback" || decision.decision === "single") {
+    const strict = decision.decision === "single";
+    const fallbackPlan = fallbackDecompositionPlan(
+      args.requestText,
+      strict,
+      args.activeToolNames,
+      args.minContextTokens,
+    );
+    args.onLog?.("decomposition.auto.fallback", {
+      decision: decision.decision,
+      subtasks: fallbackPlan?.subtasks.map((task) => task.id) ?? [],
+      notice: decision.notice,
+    });
+    if (fallbackPlan) {
+      decision = {
+        ...decision,
+        mode: "decomposed",
+        decision: "decomposed",
+        plan: fallbackPlan,
+        order: fallbackPlan.subtasks.map((subtask) => subtask.id),
+        notice: strict
+          ? "Deterministic detection found independent multi-area slices, so collective research workers override the single-agent planner verdict."
+          : "Planner output was invalid, so deterministic multi-area fallback decomposed the request into read-only research workers.",
+      };
+      args.onNotice?.(decision.notice);
+    }
+  }
   if (decision.mode !== "decomposed" || !decision.plan) {
-    const complex = decision.assessment.decompose;
-    if (complex) args.onNotice?.(decision.notice);
+    if (decision.decision === "single") {
+      return {
+        mode: "single-agent",
+        outcome: "not-started",
+        notice: decision.notice,
+        workersStarted: 0,
+        failures: [],
+      };
+    }
+    args.onNotice?.(decision.notice);
     return {
       mode: "single-agent",
       outcome: "not-started",
       notice: decision.notice,
       workersStarted: 0,
       failures: [],
-      contextText: complex
-        ? `Automatic delegation outcome: not-started. Automatic delegation was attempted but did not start workers: ${decision.notice} Continue as a single agent and tell the user delegation did not run.`
-        : undefined,
+      contextText: `Automatic delegation outcome: not-started. Automatic delegation was attempted but did not start workers: ${decision.notice} Continue as a single agent and tell the user delegation did not run.`,
     };
   }
-  const plan = allocateWorkerBudgets(decision.plan, {
+  const allocated = allocateWorkerBudgets(decision.plan, {
     contextLimit: args.contextLimit,
     limits: args.limits,
+    minContextTokens: args.minContextTokens,
+  });
+  const activeCaps = activeReadCapabilities(args.activeToolNames);
+  const plan: DecompositionPlan = {
+    ...allocated,
+    subtasks: allocated.subtasks.map((subtask) => {
+      const caps = subtask.requiredReadCapabilities.filter((name) =>
+        activeCaps.includes(name),
+      );
+      return {
+        ...subtask,
+        requiredReadCapabilities:
+          caps.length > 0
+            ? caps
+            : activeCaps.filter((name) =>
+                ["ls", "grep_search", "read_file"].includes(name),
+              ),
+      };
+    }),
+  };
+  args.onLog?.("decomposition.auto.dispatch", {
+    subtasks: plan.subtasks.map((task) => ({
+      id: task.id,
+      budget: task.budget,
+      capabilities: task.requiredReadCapabilities,
+    })),
   });
   const authorization = args.authorize(plan);
   if (!authorization.allowed) {

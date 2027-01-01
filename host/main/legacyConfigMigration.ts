@@ -269,7 +269,8 @@ export async function migrateLegacyConfig(options: {
     const apiKey = typeof raw.apiKey === "string" ? raw.apiKey.trim() : "";
     const refName = apiKey.match(SECRET_REF)?.[1];
 
-    // Local Ollama autodetect is the built-in default route.
+    // Legacy default Ollama autodetect is dropped, never migrated
+    // into an explicit provider. Explicit Ollama below is preserved.
     if (
       provider === "ollama" &&
       model === "AUTODETECT" &&

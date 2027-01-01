@@ -354,10 +354,11 @@ class OpenAI extends BaseLLM {
         );
     }
     if (options.toolChoice) {
-      body.tool_choice = {
-        type: "function",
-        name: options.toolChoice.function.name,
-      } as ResponseCreateParamsBase["tool_choice"];
+      body.tool_choice = (
+        options.toolChoice === "required"
+          ? "required"
+          : { type: "function", name: options.toolChoice.function.name }
+      ) as ResponseCreateParamsBase["tool_choice"];
     }
 
     if (typeof options.maxTokens === "number") {

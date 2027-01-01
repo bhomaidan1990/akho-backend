@@ -383,6 +383,7 @@ function wrapperFailureError(
     fieldNames?: string[];
     recoverySteps?: string[];
     unchangedRetryLimit?: number;
+    loopToolName?: string;
     identityTrust?: McpIdentityTrust;
     eventId?: string;
     modelKind?: ModelKindClass;
@@ -391,7 +392,7 @@ function wrapperFailureError(
   const loop = recordMcpLoopFailure({
     sessionId: input.sessionId,
     serverId: input.serverId,
-    toolName: input.toolName,
+    toolName: input.loopToolName ?? input.toolName,
     code: input.code,
     signature: input.signature,
     unchangedRetryLimit: input.unchangedRetryLimit,
@@ -1992,22 +1993,48 @@ export async function callTool(
           mcpErrorCode: -32601,
           schemaContext: { availableTools: configured },
         });
+        const configuredServerIds = [
+          ...extras.config.tools
+            .filter((candidate) => candidate.uri?.startsWith("mcp://"))
+            .flatMap((candidate) => {
+              const rest = candidate.uri!.slice("mcp://".length);
+              const slash = rest.indexOf("/");
+              if (slash < 0) return [];
+              try {
+                return [decodeURIComponent(rest.slice(0, slash))];
+              } catch {
+                return [];
+              }
+            }),
+        ]
+          .filter((name, index, all) => all.indexOf(name) === index)
+          .sort((a, b) => a.localeCompare(b));
+        const unknownServer = configured.length === 0 && !connection;
         throw wrapperFailureError(
           configured.length
             ? `Unknown MCP tool. The requested tool_name is not configured for the selected server.\n\n${unknownClassification.guidance}`
-            : `Unknown MCP server. No tools are configured for that server_id; check the server_id from search_mcp_tools.\n\n${unknownClassification.guidance}`,
+            : `Unknown MCP server "${serverId}". Do not retry this server_id with any tool_name. Run search_mcp_tools to rediscover configured servers, then copy an exact server_id and tool_name. Configured server_id values: ${configuredServerIds.length ? configuredServerIds.join(", ") : "none"}.`,
           {
             code: "TOOL_NOT_FOUND",
             serverId,
             toolName,
-            signature: "code:TOOL_NOT_FOUND",
+            loopToolName: unknownServer ? "unknown-tool" : undefined,
+            signature: unknownServer
+              ? `unknown-server:${serverId}`
+              : "code:TOOL_NOT_FOUND",
             fieldNames: configured.length ? ["tool_name"] : ["server_id"],
             sessionId: extras.sessionId,
             eventId: toolCall.id,
             identityTrust: mcpIdentityTrust,
             modelKind,
-            recoverySteps: unknownClassification.nextSteps,
-            unchangedRetryLimit: unknownClassification.maxAttempts,
+            recoverySteps: unknownServer
+              ? [
+                  "Run search_mcp_tools to rediscover configured MCP servers. Copy an exact server_id and tool_name from its results. Do not retry the unknown server_id.",
+                ]
+              : unknownClassification.nextSteps,
+            unchangedRetryLimit: unknownServer
+              ? 0
+              : unknownClassification.maxAttempts,
           },
         );
       }

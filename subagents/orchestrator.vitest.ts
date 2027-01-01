@@ -14,6 +14,7 @@ import {
   providerConcurrency,
   registerOrchestrator,
   SubagentOrchestrator,
+  workerMaxOutputTokens,
   WorkerToolExecutor,
 } from "./orchestrator";
 import { resolveModelOrigin } from "../internal/llm/modelOrigin";
@@ -155,6 +156,30 @@ describe("SubagentOrchestrator", () => {
     expect(worker.toolsAllowed.length).toBeLessThanOrEqual(8);
   });
 
+  it("does not execute a repeated identical read, it forces submit with gathered evidence", async () => {
+    let executions = 0;
+    const { orchestrator } = makeOrchestrator(
+      [
+        { tool: "read_file", args: { filepath: "backend/tools/callTool.ts" } },
+        { tool: "read_file", args: { filepath: "backend/tools/callTool.ts" } },
+        submitTurn,
+      ],
+      {
+        executeTool: async () => {
+          executions++;
+          return "line 410 switch on function name";
+        },
+      },
+    );
+    const snapshot = await orchestrator.startRun(
+      [{ title: "Trace", prompt: "Find callTool dispatch" }],
+      { sessionId: "s-dup", toolCallId: "t-dup" },
+    );
+    expect(executions).toBe(1);
+    expect(snapshot.workers[0].status).toBe("completed");
+    expect(snapshot.workers[0].result?.findings).toHaveLength(1);
+  });
+
   it("merges parallel single-worker snapshots sharing one run id", async () => {
     const dir = recordDir();
     const first = makeOrchestrator([submitTurn], {
@@ -183,7 +208,7 @@ describe("SubagentOrchestrator", () => {
     ).toEqual(["task-one", "task-two"]);
   });
 
-  it("forces a submit-only phase after 6 tool steps", async () => {
+  it("forces a submit-only phase after 6 tool steps without repeating identical reads", async () => {
     const offered: string[][] = [];
     let index = 0;
     const llm = {
@@ -244,7 +269,7 @@ describe("SubagentOrchestrator", () => {
     expect(offered[offered.length - 1]).toEqual(["submit_result"]);
     expect(
       snapshot.workers[0].toolsCalled.filter((n) => n === "grep_search"),
-    ).toHaveLength(6);
+    ).toHaveLength(1);
   });
 
   it("caps a batched tool turn at the remaining tool budget", async () => {
@@ -468,7 +493,33 @@ describe("SubagentOrchestrator", () => {
     expect(snapshot.workers[0].toolsCalled).toContain("run_terminal_command");
   });
 
-  it("repairs invalid JSON once, then fails clearly", async () => {
+  it("repairs evidence-required results by reopening read tools", async () => {
+    const { orchestrator } = makeOrchestrator([
+      { tool: "submit_result", args: { summary: "Guessed", findings: [{ claim: "high issue", evidence: [] }], filesRead: [], blockers: [] } },
+      { tool: "read_file", args: { filepath: "backend/tools/callTool.ts" } },
+      submitTurn,
+    ]);
+    const snapshot = await orchestrator.startRun([
+      { title: "Review", prompt: "Review backend. Return exact file evidence and severity." },
+    ]);
+    expect(snapshot.workers[0].status).toBe("completed");
+    expect(snapshot.workers[0].validationFailures).toBe(1);
+    expect(snapshot.workers[0].toolsCalled).toContain("read_file");
+    expect(snapshot.workers[0].result?.filesRead).toEqual(["backend/tools/callTool.ts"]);
+  });
+
+  it("blocks evidence-required results when no files are inspected", async () => {
+    const guessed: Turn = { tool: "submit_result", args: { summary: "Guessed", findings: [{ claim: "high issue", evidence: [] }], filesRead: [], blockers: [] } };
+    const { orchestrator } = makeOrchestrator([guessed, guessed, guessed]);
+    const snapshot = await orchestrator.startRun([
+      { title: "Review", prompt: "Review backend. Return exact file evidence and severity." },
+    ]);
+    expect(snapshot.workers[0].status).toBe("blocked");
+    expect(snapshot.workers[0].result?.status).toBe("blocked");
+    expect(snapshot.workers[0].result?.blockers.join(" ")).toContain("no read or search tool");
+  });
+
+  it("repairs invalid JSON twice, then fails clearly", async () => {
     const { orchestrator } = makeOrchestrator([
       { text: "I looked around and it seems fine." },
       { text: "Still prose, no typed result." },
@@ -478,15 +529,126 @@ describe("SubagentOrchestrator", () => {
     ]);
     const worker = snapshot.workers[0];
     expect(worker.status).toBe("failed");
-    expect(worker.validationFailures).toBe(2);
+    expect(worker.validationFailures).toBe(3);
     expect(worker.result?.status).toBe("failed");
     expect(worker.error).toContain("not a JSON object");
+  });
+
+  it("normalizes substantive prose after failed repairs", async () => {
+    const { orchestrator } = makeOrchestrator([
+      { text: "Shared GPU contention is high because parallel agents can exhaust VRAM." },
+      {
+        text: "Shared GPU contention is high because parallel agents can exhaust VRAM and queue interactive work.\nStale affinity is medium because restart recovery can re-pin idle sessions safely.",
+      },
+    ]);
+    const snapshot = await orchestrator.startRun([
+      { title: "Classify", prompt: "classify risks" },
+    ]);
+    const worker = snapshot.workers[0];
+    expect(worker.status).toBe("completed");
+    expect(worker.validationFailures).toBe(3);
+    expect(worker.result?.findings).toHaveLength(2);
+    expect(worker.result?.blockers).toEqual([]);
+  });
+
+  it("repairs prose into a submit-only self-contained result", async () => {
+    const offered: string[][] = [];
+    const prompts: string[] = [];
+    const maxTokens: number[] = [];
+    const toolChoices: unknown[] = [];
+    let index = 0;
+    const llm = {
+      title: "Fake Small",
+      model: "fake-small",
+      providerName: "llamarack",
+      apiBase: "http://llamarack:8000/v1/",
+      contextLength: 4096,
+      knownContextLength: 4096,
+      completionOptions: { maxTokens: 1024 },
+      countTokens: (text: string) => Math.ceil(text.length / 4),
+      async *streamChat(
+        messages: { content: unknown }[],
+        _signal: AbortSignal,
+        options: {
+          tools: { function: { name: string } }[];
+          maxTokens: number;
+          toolChoice?: unknown;
+        },
+      ): AsyncGenerator<unknown, unknown> {
+        index++;
+        offered.push(options.tools.map((tool) => tool.function.name));
+        maxTokens.push(options.maxTokens);
+        toolChoices.push(options.toolChoice);
+        prompts.push(JSON.stringify(messages));
+        if (index === 1) {
+          yield {
+            role: "assistant",
+            content: "Contention is high. Stale affinity is medium.",
+          };
+        } else {
+          yield {
+            role: "assistant",
+            content: "",
+            toolCalls: [
+              {
+                id: "call-submit",
+                type: "function",
+                function: {
+                  name: "submit_result",
+                  arguments: JSON.stringify({
+                    summary: "Two risks classified",
+                    findings: [
+                      {
+                        claim: "Contention is high because slots are shared",
+                        evidence: [],
+                      },
+                      {
+                        claim: "Stale affinity is medium after restart",
+                        evidence: [],
+                      },
+                    ],
+                    filesRead: [],
+                    blockers: [],
+                  }),
+                },
+              },
+            ],
+          };
+        }
+        return { role: "assistant", content: "" };
+      },
+    } as never;
+    const orchestrator = new SubagentOrchestrator({
+      llm,
+      tools: [
+        {
+          type: "function",
+          function: { name: "grep_search", parameters: {} },
+        } as never,
+      ],
+      executeTool: async () => "unused",
+      recordDir: recordDir(),
+    });
+    const snapshot = await orchestrator.startRun([
+      {
+        title: "Classify two fleet risks",
+        prompt: "Classify contention and stale affinity. Do not use tools.",
+      },
+    ]);
+    expect(snapshot.workers[0].status).toBe("completed");
+    expect(snapshot.workers[0].result?.findings).toHaveLength(2);
+    expect(offered[1]).toEqual(["submit_result"]);
+    expect(prompts[0]).toContain("evidence and filesRead as empty arrays");
+    expect(prompts[1]).toContain("Call submit_result only");
+    expect(maxTokens).toEqual([512, 512]);
+    expect(toolChoices[1]).toBe("required");
+    expect(workerMaxOutputTokens(llm)).toBe(1024);
   });
 
   it("accepts fenced JSON with trailing tokens as the result", async () => {
     const { orchestrator } = makeOrchestrator([
       {
-        text: '```json\n{"summary":"ok","findings":[],"filesRead":[],"blockers":[]}\n```\ndone }',
+        text: '```json\n{"summary":"ok","findings":[{"claim":"ok finding","evidence":[]}],"filesRead":[],"blockers":[]}\n```\ndone }',
       },
     ]);
     const snapshot = await orchestrator.startRun([
@@ -555,7 +717,7 @@ describe("SubagentOrchestrator", () => {
       { title: "Loop", prompt: "loop" },
     ]);
     expect(snapshot.workers[0].status).toBe("budget_exhausted");
-    expect(snapshot.workers[0].toolsCalled).toHaveLength(3);
+    expect(snapshot.workers[0].toolsCalled).toHaveLength(1);
   });
 
   it("deduplicates a repeated launch for the same tool call", async () => {
@@ -1342,5 +1504,108 @@ describe("canonical worker origin and capacity contract", () => {
         status: "unknown",
       }),
     ).toBe(1);
+  });
+});
+
+describe("worker context isolation and measured queue", () => {
+  it("queues excess at 32K, isolates history, session, and tokens", async () => {
+    const seen: Array<{
+      prompt: string;
+      affinity?: string;
+      contextLength?: number;
+    }> = [];
+    const snapshots: Array<{ workers: Array<Record<string, any>> }> = [];
+    const llm = {
+      title: "Fake",
+      model: "fake",
+      providerName: "ollama",
+      apiBase: "http://localhost:11434",
+      trainedContextLength: 128000,
+      loadedContextLength: 8192,
+      effectiveContextLength: 8192,
+      knownContextLength: 8192,
+      modelWeightsMiB: 3000,
+      kvCacheBytesPerToken: 131072,
+      routing: {
+        deviceIds: ["gpu0"],
+        devices: [
+          { id: "gpu0", vramFreeMiB: 5192, vramTotalMiB: 8192 },
+        ],
+      },
+      countTokens: (text: string) => Math.ceil(text.length / 4),
+      async *streamChat(messages: any[], _signal: unknown, options: any) {
+        seen.push({
+          prompt: JSON.stringify(messages),
+          affinity: options?.affinitySessionId,
+          contextLength: options?.contextLength,
+        });
+        yield {
+          role: "assistant",
+          content: "",
+          usage: { promptTokens: 100, completionTokens: 20 },
+          toolCalls: [
+            {
+              id: `call-${seen.length}`,
+              type: "function",
+              function: {
+                name: "submit_result",
+                arguments: JSON.stringify({
+                  summary: "done",
+                  findings: [{ claim: "done", evidence: [] }],
+                  filesRead: [],
+                  blockers: [],
+                }),
+              },
+            },
+          ],
+        };
+      },
+    } as never;
+    const orchestrator = new SubagentOrchestrator({
+      llm,
+      tools: [],
+      executeTool: async () => "ok",
+      recordDir: recordDir(),
+      maxWorkers: 3,
+      capacitySnapshot: {
+        schemaVersion: 1,
+        kind: "model-host",
+        poolKey: "model-host:local:local-host",
+        origin: "local",
+        capacity: 3,
+        status: "trusted",
+        reasons: [],
+        source: "test",
+        overrideMeasurementRef: "test",
+        explanation: "test",
+      } as never,
+      onSnapshot: (snapshot) =>
+        snapshots.push(structuredClone(snapshot) as never),
+    });
+    const snapshot = await orchestrator.startRun(
+      [
+        { workerId: "a", title: "A", prompt: "alpha only" },
+        { workerId: "b", title: "B", prompt: "beta only" },
+      ],
+      { sessionId: "parent", toolCallId: "t" },
+    );
+    expect(seen).toHaveLength(2);
+    expect(seen[0].prompt).toContain("alpha only");
+    expect(seen[0].prompt).not.toContain("beta only");
+    expect(seen[1].prompt).toContain("beta only");
+    expect(seen[0].affinity).not.toBe(seen[1].affinity);
+    expect(seen.map((entry) => entry.contextLength)).toEqual([32768, 32768]);
+    for (const worker of snapshot.workers) {
+      expect(worker.fleet?.context?.allocatedTokens).toBe(32768);
+      expect(worker.fleet?.context?.inputTokens).toBe(100);
+      expect(worker.fleet?.context?.outputTokens).toBe(20);
+      expect(worker.fleet?.context?.evidence?.measuredSlots).toBe(1);
+      expect(worker.modelLocation).toBe("Local");
+    }
+    const queued = snapshots.flatMap((entry) => entry.workers).find(
+      (worker) => worker.workerId === "b" && worker.waitingReason,
+    );
+    expect(queued?.waitingReason).toContain("32768 token slot");
+    expect(queued?.fleet?.context?.queued).toBe(true);
   });
 });

@@ -306,6 +306,20 @@ describe("executeSequentialPlan", () => {
     );
   });
 
+  it("keeps completed findings when only the context estimate exceeds budget", async () => {
+    const runner: SubtaskRunner = async () => ({
+      result: goodResult(),
+      usage: { ...usage, contextTokens: 999999 },
+    });
+    const result = await executeSequentialPlan({
+      enabled: true,
+      planInput: planInput(),
+      runSubtask: runner,
+    });
+    expect(result.records[0].status).toBe("completed");
+    expect(result.records[0].result?.findings.length).toBeGreaterThan(0);
+  });
+
   it("repair budget is bounded and aggregate headroom reaches later subtasks", async () => {
     const plan = planInput();
     for (const subtask of plan.subtasks) {

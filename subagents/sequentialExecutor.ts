@@ -43,7 +43,7 @@ import {
   SubagentOrchestrator,
   WorkerToolExecutor,
 } from "./orchestrator";
-import { workerToolDefinitions } from "./toolExecutor";
+import { activeWorkerToolNames, workerToolDefinitions } from "./toolExecutor";
 
 /**
  * Sequential read-only decomposition execution (issue #17, M2.S3).
@@ -392,10 +392,7 @@ export class SequentialPlanExecutor {
       budget: {
         ...subtask.budget,
         toolCalls,
-        contextTokens: Math.min(
-          subtask.budget.contextTokens,
-          5000 + (toolCalls + 2) * 1400,
-        ),
+        contextTokens: subtask.budget.contextTokens,
         timeSeconds: Math.min(
           subtask.budget.timeSeconds,
           Math.max(60, Math.ceil(subtask.budget.timeSeconds / 3)),
@@ -407,6 +404,7 @@ export class SequentialPlanExecutor {
   private budgetBlocker(
     subtask: DecompositionSubtask,
     usage?: SubtaskUsage,
+    options: { ignoreContextEstimate?: boolean } = {},
   ): string | undefined {
     const budget = subtask.budget;
     if (!usage) {
@@ -421,7 +419,13 @@ export class SequentialPlanExecutor {
       }
       return undefined;
     }
-    if (usage.contextTokens > budget.contextTokens) {
+    // Context usage is a history-size estimate, not spend. It is
+    // recorded in usage and aggregate, but never erases typed
+    // findings or blocks a validation repair on its own.
+    if (
+      !options.ignoreContextEstimate &&
+      usage.contextTokens > budget.contextTokens
+    ) {
       return `Context usage ${usage.contextTokens} exceeds subtask budget ${budget.contextTokens}.`;
     }
     if (usage.toolCalls > budget.toolCalls) {
@@ -851,7 +855,7 @@ export class SequentialPlanExecutor {
           outcome = await this.runSubtask({
             subtask: attemptSubtask,
             prompt: repairErrors
-              ? `${prompt}\n\nYour previous typed result was rejected: ${repairErrors.join("; ")}. Repair budget is small: do not redo the full research. Verify only the cited evidence you need, then submit one corrected typed result with verified file and line evidence, or a blocked result naming the blocker.`
+              ? `${prompt}\n\nYour previous typed result was rejected: ${repairErrors.join("; ")}. Repair budget is small: do not redo the full research. Verify only the cited evidence you need, then submit one corrected typed result with verified file and line evidence and an empty blockers array, or a blocked result naming the blocker.`
               : prompt,
             attempt: record.attempt,
             repair: repairErrors ? { errors: repairErrors } : undefined,
@@ -895,7 +899,9 @@ export class SequentialPlanExecutor {
           );
           break;
         }
-        const budgetBlocker = this.budgetBlocker(attemptSubtask, outcome.usage);
+        const budgetBlocker = this.budgetBlocker(attemptSubtask, outcome.usage, {
+          ignoreContextEstimate: true,
+        });
         if (budgetBlocker) {
           finishRepair("blocked", outcome);
           record.status = "budget_exhausted";
@@ -1045,12 +1051,15 @@ export function createPhaseASubtaskRunner(deps: {
   recordDir?: string;
   sessionId?: string;
   runId?: string;
+  minContextTokens?: number;
   onWorkerSnapshot?: (worker: WorkerSnapshot) => void;
 }): SubtaskRunner {
   return async ({ subtask, prompt, attempt, signal, onWorkerSnapshot }) => {
     const assignment = deps.modelForSubtask?.(subtask);
     const workerLlm = assignment?.llm ?? deps.llm;
-    const tools: Tool[] = workerToolDefinitions().filter((tool) =>
+    const tools: Tool[] = workerToolDefinitions(
+      activeWorkerToolNames(deps.sessionId),
+    ).filter((tool) =>
       subtask.requiredReadCapabilities.includes(
         tool.function.name as (typeof subtask.requiredReadCapabilities)[number],
       ),
@@ -1060,11 +1069,13 @@ export function createPhaseASubtaskRunner(deps: {
       capacitySnapshot: assignment?.capacitySnapshot,
       tools,
       executeTool: deps.executeTool,
-      toolAllowlist: subtask.requiredReadCapabilities,
+      toolAllowlist: subtask.requiredReadCapabilities.filter((name) =>
+        tools.some((tool) => tool.function.name === name),
+      ),
       maxWorkers: 1,
-      maxStepsPerWorker: Math.max(2, subtask.budget.toolCalls + 3),
-      submitAfterToolSteps: Math.max(1, subtask.budget.toolCalls),
-      maxContextTokens: subtask.budget.contextTokens,
+      maxStepsPerWorker: Math.max(12, Math.min(16, subtask.budget.toolCalls) + 8),
+      submitAfterToolSteps: Math.max(6, Math.min(16, subtask.budget.toolCalls)),
+      minContextTokens: deps.minContextTokens,
       runTimeoutMs: Math.max(1000, subtask.budget.timeSeconds * 1000),
       recordDir: deps.recordDir,
       attempt,
@@ -1092,6 +1103,7 @@ export function createPhaseASubtaskRunner(deps: {
             workerId: subtask.id,
             title: subtask.objective.slice(0, 80),
             prompt,
+            budgetTokens: subtask.budget.contextTokens,
           },
         ],
         { sessionId: deps.sessionId, parentSignal: signal },

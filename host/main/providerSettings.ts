@@ -96,6 +96,8 @@ export const providerKinds = new Set([
   "deepseek",
   "groq",
   "ollama",
+  "llamarack",
+  "llama.cpp",
 ]);
 
 /**
@@ -245,7 +247,10 @@ export async function saveProviderSettings(
         .map((m) => (typeof m === "string" ? m.trim() : ""))
         .filter(Boolean);
   const isOllama = input.provider === "ollama";
-  if (!models.length && !isOllama) {
+  const autodetect = ["ollama", "llamarack", "llama.cpp"].includes(
+    input.provider,
+  );
+  if (!models.length && !autodetect) {
     throw new Error("Add at least one model");
   }
   if (isOllama && !ssh && !input.apiBase?.trim()) {
@@ -260,9 +265,9 @@ export async function saveProviderSettings(
   if (input.id && !existing) {
     throw new Error("That provider no longer exists; nothing changed");
   }
-  if (ssh && (!isOllama || input.apiKey || existing?.secretRef)) {
+  if (ssh && (!autodetect || input.apiKey || existing?.secretRef)) {
     throw new Error(
-      "SSH connections use Ollama and system SSH authentication only.",
+      "SSH connections use a local inference provider and system SSH authentication only.",
     );
   }
   if (
@@ -519,7 +524,8 @@ function modelIdentity(entry: Record<string, unknown>): string {
 /**
  * App-owned runtime config body, generated from app settings into
  * userData (never the legacy global config). Only secret references
- * are written. Local Ollama uses AUTODETECT (engine lists api/tags).
+ * are written. Default local route is LlamaRack AUTODETECT; Ollama
+ * is legacy and enters only as an explicitly configured provider.
  * SSH providers publish zero models while disconnected and one
  * AUTODETECT entry while connected, so names enter runtime only
  * from live discovery. Cloud and custom providers list explicit
@@ -528,24 +534,26 @@ function modelIdentity(entry: Record<string, unknown>): string {
 export function appConfigYaml(
   providers: ProviderSettingsEntry[],
   store: SecretStore,
-  ollamaUrl?: string,
+  _legacyOllamaUrl?: string,
   appConfig?: AppConfigSettings,
 ): string {
-  const normalize = (url?: string) =>
-    url?.trim().replace(/\/+$/, "").toLowerCase();
-  const hasDefaultOllama = providers.some(
+  const hasPreferred = providers.some(
     (provider) =>
-      provider.provider === "ollama" &&
-      !provider.ssh &&
-      normalize(provider.apiBase) === normalize(ollamaUrl),
+      ["llamarack", "llama.cpp"].includes(provider.provider) && !provider.ssh,
   );
   const models: Record<string, unknown>[] = [];
-  if (!hasDefaultOllama) {
+  if (!hasPreferred) {
+    const llamarackUrl = (process.env.AKHO_LLAMARACK_URL ?? "").trim();
+    const llamarackKeyName = "LLAMARACK_INFERENCE_API_KEY";
+    const hasLlamarackKey =
+      store.hasKey(llamarackKeyName) ||
+      Boolean(process.env[llamarackKeyName]?.trim());
     models.push({
-      name: "Ollama",
-      provider: "ollama",
+      name: "LlamaRack",
+      provider: "llamarack",
       model: "AUTODETECT",
-      ...(ollamaUrl ? { apiBase: ollamaUrl } : {}),
+      ...(llamarackUrl ? { apiBase: llamarackUrl } : {}),
+      ...(hasLlamarackKey ? { apiKey: secretRef(llamarackKeyName) } : {}),
       ...detailLines(appConfig?.localModelDetail, undefined),
     });
   }
@@ -569,13 +577,15 @@ export function appConfigYaml(
     };
     const discovered = discoveredOverrides(overrides);
     if (
-      provider.provider === "ollama" &&
+      ["ollama", "llamarack", "llama.cpp"].includes(provider.provider) &&
       (provider.ssh || !provider.models.length)
     ) {
       models.push({
         name: provider.ssh
           ? label
-          : `${label} (${new URL(provider.apiBase!).host})`,
+          : provider.apiBase
+            ? `${label} (${new URL(provider.apiBase).host})`
+            : label,
         model: "AUTODETECT",
         ...common,
         ...detailLines(
@@ -712,7 +722,66 @@ export function harvestCustomModels(
     harvested.push(entry);
   }
   const importedModels = [...keptImported, ...harvested];
-  const next = { ...(appConfig ?? {}), importedModels };
+  // An AUTODETECT entry edited in the runtime file carries the local
+  // instance limits (contextLength, routing). Harvest them into
+  // localModelDetail so regeneration re-emits them instead of an
+  // empty AUTODETECT entry with unknown context evidence.
+  const autodetect = fileModels.find(
+    (raw): raw is Record<string, unknown> =>
+      Boolean(raw) &&
+      typeof raw === "object" &&
+      !Array.isArray(raw) &&
+      (raw as Record<string, unknown>).model === "AUTODETECT" &&
+      ["llamarack", "llama.cpp", "ollama"].includes(
+        String((raw as Record<string, unknown>).provider),
+      ) &&
+      (raw as Record<string, unknown>).origin !== "ssh",
+  );
+  let localModelDetail = appConfig?.localModelDetail;
+  if (autodetect) {
+    const {
+      name: _name,
+      provider: _provider,
+      model: _model,
+      apiBase: _apiBase,
+      apiKey: _apiKey,
+      origin: _origin,
+      originName: _originName,
+      modelOverrides: _modelOverrides,
+      contextLength,
+      roles,
+      capabilities,
+      defaultCompletionOptions,
+      ...extra
+    } = autodetect;
+    const maxTokens = (
+      defaultCompletionOptions as Record<string, unknown> | undefined
+    )?.maxTokens;
+    localModelDetail = {
+      ...(Array.isArray(roles) ? { roles: roles as string[] } : {}),
+      ...(Array.isArray(capabilities)
+        ? { capabilities: capabilities as string[] }
+        : {}),
+      ...(Number.isSafeInteger(contextLength) && (contextLength as number) > 0
+        ? { contextLength: contextLength as number }
+        : {}),
+      ...(Number.isSafeInteger(maxTokens) && (maxTokens as number) > 0
+        ? { maxTokens: maxTokens as number }
+        : {}),
+      ...(Object.keys(extra).length ? { extra } : {}),
+    };
+    if (!Object.keys(localModelDetail).length) {
+      localModelDetail = undefined;
+    }
+  }
+  const next = {
+    ...(appConfig ?? {}),
+    importedModels,
+    ...(localModelDetail ? { localModelDetail } : {}),
+  };
+  if (!localModelDetail) {
+    delete (next as Record<string, unknown>).localModelDetail;
+  }
   return JSON.stringify(next) === JSON.stringify(appConfig ?? {})
     ? appConfig
     : next;

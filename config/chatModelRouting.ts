@@ -10,6 +10,8 @@ import {
 import { modelSelectionKey } from "../internal/llm/modelSelection";
 import { LLMConfigurationStatuses } from "../internal/llm/constants";
 import { resolveModelOrigin } from "../internal/llm/modelOrigin";
+import { globalInferenceRegistry } from "../internal/subagents/multiMachineInference";
+import { providerPriorityRank } from "../internal/llm/modelKind";
 
 import { ChatMessage, ContinueConfig, IDE, ILLM } from "..";
 import { withChatModel } from "./selectedModels";
@@ -55,8 +57,12 @@ function modelHealthy(model: ILLM): boolean | undefined {
  * or provider names, and stay undefined when not supplied.
  */
 export function toRoutableModel(model: ILLM): RoutableModel {
+  const id = modelSelectionKey(model);
+  const snapshot = globalInferenceRegistry.snapshot();
+  const endpoint = snapshot.endpoints.find((e) => e.models.some((m) => m.selectionId === id));
+  const route = globalInferenceRegistry.route({ priority: "interactive", idempotent: true, selectionId: id });
   return {
-    id: modelSelectionKey(model),
+    id,
     origin: modelOrigin(model),
     contextLength: knownContextLength(model),
     capabilities: {
@@ -66,7 +72,9 @@ export function toRoutableModel(model: ILLM): RoutableModel {
     tier: model.routing?.tier,
     pricing: model.routing?.pricing,
     // Unknown configuration health is not proof of eligibility.
-    healthy: modelHealthy(model) === true,
+    healthy: modelHealthy(model) === true && (!endpoint || (endpoint.connected && endpoint.healthy && endpoint.fresh)),
+    inferenceScore: route?.score,
+    providerRank: providerPriorityRank(model.providerName, model.apiBase, model.origin, model.originName),
   };
 }
 
@@ -145,6 +153,8 @@ function mergedRequirementsFor(
     taskType: requirements.taskType ?? policy.taskType,
     risk: requirements.risk ?? policy.risk,
     allowedOrigins: requirements.allowedOrigins ?? policy.allowedOrigins,
+    allowLegacyFallback:
+      requirements.allowLegacyFallback ?? policy.allowLegacyProviderFallback,
     maxCost: requirements.maxCost ?? policy.maxCost,
     maxPricingAgeDays:
       requirements.maxPricingAgeDays ?? policy.maxPricingAgeDays,

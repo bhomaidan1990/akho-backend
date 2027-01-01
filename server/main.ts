@@ -34,7 +34,17 @@ import { EngineManager, type EngineMessage } from "../host/main/engineManager";
 import { installBundledSkills } from "../host/main/bundledSkills";
 import { handleGitRequest, type GitRequest } from "../host/main/gitService";
 import { ShellRunManager, ShellServiceError } from "../host/main/shellService";
-import { purgeSshProviderModels } from "../config/customProvider";
+import {
+  addCustomProviderModel,
+  purgeSshProviderModels,
+  secretRefForName,
+} from "../config/customProvider";
+import {
+  clearFleetBlocker,
+  readFleetBlockers,
+  recordTailscaleApprovalBlocker,
+} from "../subagents/fleetBlockers";
+import { validateTailscaleApprovalUrl } from "../internal/subagents/workerResult";
 import { createWorkspaceFsPolicy } from "../host/security/workspaceFsPolicy";
 import {
   deleteAuthorized,
@@ -67,6 +77,7 @@ export interface ServerOptions {
   hostWorkspacePath?: string;
   hostHomePath?: string;
   ollamaUrl: string;
+  llamarackUrl: string;
   sshConfigPath: string;
   workspaces: string[];
   enginePath: string;
@@ -127,9 +138,14 @@ export function loadOptions(
         ? ollamaRaw
         : `http://${ollamaRaw}`
       ).replace(/\/+$/, "")
-    : hostRoot === "/host"
-      ? "http://host.docker.internal:11434"
-      : "http://127.0.0.1:11434";
+    : "";
+  const llamarackRaw = (env.AKHO_LLAMARACK_URL ?? "").trim();
+  const llamarackUrl = llamarackRaw
+    ? (/^https?:\/\//.test(llamarackRaw)
+        ? llamarackRaw
+        : `http://${llamarackRaw}`
+      ).replace(/\/+$/, "")
+    : "";
   const sshConfigPath = resolve(
     env.AKHO_SSH_CONFIG ?? join(env.HOME ?? "/tmp", ".ssh", "config"),
   );
@@ -172,6 +188,7 @@ export function loadOptions(
     hostWorkspacePath: env.AKHO_HOST_WORKSPACE || undefined,
     hostHomePath: env.AKHO_HOST_HOME || undefined,
     ollamaUrl,
+    llamarackUrl,
     sshConfigPath,
     workspaces,
     enginePath,
@@ -428,18 +445,66 @@ export class WorkspaceRegistry {
   }
 }
 
+export type SshInferenceProvider = "llamarack" | "llama.cpp" | "ollama";
+
 export interface SshMachine {
   host: string;
   user?: string;
   sshPort: number;
   remotePort: number;
+  provider: SshInferenceProvider;
 }
 
-export function validateSshMachine(input: any): SshMachine {
+const SSH_PROVIDER_DEFAULT_PORTS: Record<SshInferenceProvider, number> = {
+  llamarack: 8888,
+  "llama.cpp": 8080,
+  ollama: 11434,
+};
+
+export function sshInferenceProvider(
+  input: unknown,
+  env: Record<string, string | undefined> = process.env,
+): SshInferenceProvider {
+  const raw = String(input ?? env.AKHO_SSH_INFERENCE_PROVIDER ?? "")
+    .trim()
+    .toLowerCase();
+  if (!raw) return "llamarack";
+  if (raw === "llamacpp") return "llama.cpp";
+  if (raw === "llamarack" || raw === "llama.cpp" || raw === "ollama") {
+    return raw;
+  }
+  throw new Error(
+    "SSH inference provider must be llamarack, llama.cpp, or ollama (legacy explicit only)",
+  );
+}
+
+export function validateSshMachine(
+  input: any,
+  env: Record<string, string | undefined> = process.env,
+  legacySaved = false,
+): SshMachine {
   const host = String(input?.host ?? "").trim();
   const user = String(input?.user ?? "").trim() || undefined;
   const sshPort = Number(input?.sshPort ?? 22);
-  const remotePort = Number(input?.remotePort ?? 11434);
+  const provider = sshInferenceProvider(input?.provider, env);
+  const envPort = Number(env.AKHO_SSH_INFERENCE_PORT ?? NaN);
+  // A legacy saved entry without a provider carries the old default
+  // Ollama port, not an explicit Ollama choice. Migrate it to the
+  // generic default provider port; explicit provider or a custom
+  // port is preserved exactly.
+  const legacyDefaultPort =
+    legacySaved &&
+    input?.provider === undefined &&
+    Number(input?.remotePort) === SSH_PROVIDER_DEFAULT_PORTS.ollama &&
+    provider !== "ollama";
+  const remotePort = Number(
+    legacyDefaultPort
+      ? SSH_PROVIDER_DEFAULT_PORTS[provider]
+      : (input?.remotePort ??
+        (Number.isInteger(envPort) && envPort > 0
+          ? envPort
+          : SSH_PROVIDER_DEFAULT_PORTS[provider])),
+  );
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(host)) {
     throw new Error("SSH host must be a hostname or IP address");
   }
@@ -448,17 +513,43 @@ export function validateSshMachine(input: any): SshMachine {
   }
   for (const [label, port] of [
     ["SSH port", sshPort],
-    ["remote Ollama port", remotePort],
+    ["remote inference port", remotePort],
   ] as const) {
     if (!Number.isInteger(port) || port < 1 || port > 65535) {
       throw new Error(`${label} must be between 1 and 65535`);
     }
   }
-  return { host, user, sshPort, remotePort };
+  return { host, user, sshPort, remotePort, provider };
 }
 
 export function sshMachineKey(machine: SshMachine): string {
-  return `${machine.user ?? ""}@${machine.host}:${machine.sshPort}/${machine.remotePort}`;
+  return `${machine.user ?? ""}@${machine.host}:${machine.sshPort}/${machine.provider}:${machine.remotePort}`;
+}
+
+export function sshInferenceUrl(
+  machine: Pick<SshMachine, "provider">,
+  localPort: number,
+): string {
+  return machine.provider === "ollama"
+    ? `http://127.0.0.1:${localPort}`
+    : `http://127.0.0.1:${localPort}/v1/`;
+}
+
+export function sshInferenceSecretName(machine: Pick<SshMachine, "host" | "provider">): string | undefined {
+  if (machine.provider === "ollama") return undefined;
+  const provider = machine.provider.toUpperCase().replace(/[^A-Z0-9]+/g, "_");
+  const host = machine.host.toUpperCase().replace(/[^A-Z0-9]+/g, "_").replace(/^_+|_+$/g, "");
+  return host ? `${provider}_INFERENCE_API_KEY_${host}` : undefined;
+}
+
+export function extractTailscaleApprovalUrl(text: string): string | undefined {
+  for (const candidate of text.match(/https:\/\/[^\s"'<>]+/g) ?? []) {
+    const validated = validateTailscaleApprovalUrl(
+      candidate.replace(/[).,;]+$/, ""),
+    );
+    if (validated) return validated;
+  }
+  return undefined;
 }
 
 export function parseSshHosts(configText: string): string[] {
@@ -886,7 +977,7 @@ export function createBackendServer(options: ServerOptions) {
       const parsed = JSON.parse(readFileSync(sshMachinesFile, "utf8"));
       return (Array.isArray(parsed) ? parsed : []).flatMap((entry) => {
         try {
-          return [validateSshMachine(entry)];
+          return [validateSshMachine(entry, process.env, true)];
         } catch {
           return [];
         }
@@ -912,7 +1003,7 @@ export function createBackendServer(options: ServerOptions) {
     } catch {}
     const byKey = new Map<string, SshMachine & { source: string }>();
     for (const host of configHosts) {
-      const machine = { host, sshPort: 22, remotePort: 11434 };
+      const machine = validateSshMachine({ host, sshPort: 22 });
       byKey.set(sshMachineKey(machine), { ...machine, source: "ssh-config" });
     }
     for (const machine of savedSshMachines()) {
@@ -1025,6 +1116,7 @@ export function createBackendServer(options: ServerOptions) {
           ...process.env,
           ...secrets.env(),
           OLLAMA_URL: options.ollamaUrl,
+          AKHO_LLAMARACK_URL: options.llamarackUrl,
           AKHO_TOKEN: undefined,
           CONTINUE_GLOBAL_DIR: join(options.dataDir, "global"),
           CONTINUE_USER_DATA_DIR: join(options.dataDir, "global"),
@@ -1226,29 +1318,43 @@ export function createBackendServer(options: ServerOptions) {
         return sendJson(res, 200, capabilities());
       }
       if (url.pathname === "/api/ssh/status" && req.method === "GET") {
+        const blockers = readFleetBlockers();
         return sendJson(res, 200, {
           capability: true,
           configPath: options.sshConfigPath,
+          blockers,
           hosts: knownSshMachines().map((machine) => {
             const key = sshMachineKey(machine);
             const tunnel = sshTunnels.get(key);
             const last = tunnel ? undefined : sshLastResult.get(key);
+            const approvalUrl = validateTailscaleApprovalUrl(last?.approvalUrl);
+            const blocker = blockers.find(
+              (entry) =>
+                entry.machine === machine.host &&
+                (entry.user ?? "") === (machine.user ?? "") &&
+                entry.sshPort === machine.sshPort &&
+                entry.remotePort === machine.remotePort,
+            );
             return {
               ...machine,
               connected: Boolean(tunnel),
               models: tunnel?.models ?? [],
               ...(tunnel
-                ? { ollamaUrl: `http://127.0.0.1:${tunnel.localPort}` }
+                ? {
+                    inferenceUrl: sshInferenceUrl(machine, tunnel.localPort),
+                    ...(machine.provider === "ollama"
+                      ? { ollamaUrl: `http://127.0.0.1:${tunnel.localPort}` }
+                      : {}),
+                  }
                 : {}),
               ...(last
                 ? {
                     state: last.state,
                     error: last.error,
-                    ...(last.approvalUrl
-                      ? { approvalUrl: last.approvalUrl }
-                      : {}),
+                    ...(approvalUrl ? { approvalUrl } : {}),
                   }
                 : {}),
+              ...(blocker ? { blocker } : {}),
             };
           }),
           warning: HOST_WARNING,
@@ -1268,7 +1374,10 @@ export function createBackendServer(options: ServerOptions) {
             host: body?.host,
             user: body?.user ?? known?.user,
             sshPort: body?.sshPort ?? known?.sshPort ?? 22,
-            remotePort: body?.remotePort ?? known?.remotePort ?? 11434,
+            provider: body?.provider ?? known?.provider,
+            remotePort:
+              body?.remotePort ??
+              (body?.provider ? undefined : known?.remotePort),
           });
         } catch (error) {
           return sendJson(res, 400, {
@@ -1284,6 +1393,7 @@ export function createBackendServer(options: ServerOptions) {
           sshTunnels.get(key)?.child.kill();
           sshTunnels.delete(key);
           sshLastResult.delete(key);
+          clearFleetBlocker(machine);
           try {
             purgeSshProviderModels(machine.host);
           } catch {}
@@ -1299,12 +1409,16 @@ export function createBackendServer(options: ServerOptions) {
         }
         const existing = sshTunnels.get(key);
         if (existing) {
+          clearFleetBlocker(machine);
           return sendJson(res, 200, {
             ok: true,
             ...machine,
             connected: true,
             models: existing.models,
-            ollamaUrl: `http://127.0.0.1:${existing.localPort}`,
+            inferenceUrl: sshInferenceUrl(machine, existing.localPort),
+            ...(machine.provider === "ollama"
+              ? { ollamaUrl: `http://127.0.0.1:${existing.localPort}` }
+              : {}),
           });
         }
         let localPort =
@@ -1351,34 +1465,69 @@ export function createBackendServer(options: ServerOptions) {
           stderr = (stderr + String(chunk)).slice(-2000);
         });
         let models: string[] | undefined;
+        const modelContextLengths = new Map<string, number>();
         let approvalUrl: string | undefined;
+        let probeStatus: number | undefined;
+        const secretName = sshInferenceSecretName(machine);
+        const inferenceKey = secretName
+          ? (secrets.env()[secretName] ?? process.env[secretName])
+          : undefined;
         for (let attempt = 0; attempt < 40 && !models; attempt++) {
           if (child.exitCode !== null) break;
-          approvalUrl = stderr.match(
-            /https:\/\/(?:login\.tailscale\.com|[^\s]*tailscale[^\s]*)\/[^\s]+/,
-          )?.[0];
+          approvalUrl = extractTailscaleApprovalUrl(stderr);
           if (approvalUrl) break;
           try {
+            const probePath =
+              machine.provider === "ollama" ? "api/tags" : "v1/models";
             const response = await fetch(
-              `http://127.0.0.1:${localPort}/api/tags`,
-              { signal: AbortSignal.timeout(2000) },
+              `http://127.0.0.1:${localPort}/${probePath}`,
+              {
+                signal: AbortSignal.timeout(2000),
+                headers: inferenceKey
+                  ? { authorization: `Bearer ${inferenceKey}` }
+                  : undefined,
+              },
             );
+            probeStatus = response.status;
             if (response.ok) {
               const payload = (await response.json()) as {
                 models?: { name?: string }[];
+                data?: { id?: string }[];
               };
-              models = (payload.models ?? [])
-                .map((model) => model.name)
+              const entries =
+                machine.provider === "ollama"
+                  ? (payload.models ?? []).map((model: any) => ({
+                      id: model.name,
+                      contextLength:
+                        model.context_length ?? model.contextLength,
+                    }))
+                  : (payload.data ?? []).map((model: any) => ({
+                      id: model.id,
+                      contextLength:
+                        model.context_length ??
+                        model.contextLength ??
+                        model.max_model_len,
+                    }));
+              models = entries
+                .map((entry) => entry.id)
                 .filter((name): name is string => Boolean(name));
+              for (const entry of entries) {
+                if (
+                  entry.id &&
+                  typeof entry.contextLength === "number" &&
+                  entry.contextLength > 0
+                ) {
+                  modelContextLengths.set(entry.id, entry.contextLength);
+                }
+              }
             }
           } catch {}
+          if (probeStatus === 401 || probeStatus === 403) break;
           if (!models) await new Promise((r) => setTimeout(r, 500));
         }
         if (!models) {
           child.kill();
-          approvalUrl ??= stderr.match(
-            /https:\/\/(?:login\.tailscale\.com|[^\s]*tailscale[^\s]*)\/[^\s]+/,
-          )?.[0];
+          approvalUrl ??= extractTailscaleApprovalUrl(stderr);
           const detail = stderr
             .split(/\r?\n/)
             .filter(
@@ -1387,28 +1536,35 @@ export function createBackendServer(options: ServerOptions) {
             )
             .join(" ")
             .trim();
+          const probeAuthFailed = probeStatus === 401 || probeStatus === 403;
           const state = approvalUrl
             ? "approval-needed"
-            : /timed out|Connection timed out|No route to host|Network is unreachable|Could not resolve hostname/i.test(
-                  detail,
-                )
-              ? "offline"
-              : /Permission denied|publickey/i.test(detail)
-                ? "auth-failed"
-                : "unreachable";
+            : probeAuthFailed
+              ? "auth-failed"
+              : /timed out|Connection timed out|No route to host|Network is unreachable|Could not resolve hostname/i.test(detail)
+                ? "offline"
+                : /Permission denied|publickey/i.test(detail)
+                  ? "auth-failed"
+                  : "unreachable";
           const message =
             state === "approval-needed"
               ? `Tailscale check approval needed for ${machine.host}: ${approvalUrl}`
               : state === "offline"
                 ? `${machine.host} appears offline: SSH could not reach it. Check the machine is powered on and Tailscale is connected, then click Connect again.`
-                : state === "auth-failed"
-                  ? `SSH authentication failed for ${machine.host}. Check the SSH key for this machine, then click Connect again.`
-                  : `SSH tunnel did not reach Ollama on ${machine.host} loopback port ${machine.remotePort}. Check Ollama is running there, then click Connect again.`;
+                : probeAuthFailed
+                  ? `${machine.provider} on ${machine.host} requires an inference API key. Save that machine key in Settings credential store as ${secretName}, then click Connect again.`
+                  : state === "auth-failed"
+                    ? `SSH authentication failed for ${machine.host}. Check the SSH key for this machine, then click Connect again.`
+                    : `SSH tunnel did not reach ${machine.provider} on ${machine.host} loopback port ${machine.remotePort}. Check the inference service is running there, or set provider/remotePort explicitly, then click Connect again.`;
           sshLastResult.set(key, {
             state,
             error: message,
             ...(approvalUrl ? { approvalUrl } : {}),
           });
+          const blocker = approvalUrl
+            ? recordTailscaleApprovalBlocker(machine, approvalUrl)
+            : undefined;
+          if (!blocker) clearFleetBlocker(machine);
           // Expected connect outcomes are structured 200 results, not
           // HTTP errors: a 502 only adds console noise in the browser.
           return sendJson(res, 200, {
@@ -1418,15 +1574,44 @@ export function createBackendServer(options: ServerOptions) {
             state,
             models: [],
             ...(approvalUrl ? { approvalUrl } : {}),
+            ...(blocker ? { blocker } : {}),
             message,
             error: message,
           });
         }
         sshLastResult.delete(key);
+        clearFleetBlocker(machine);
         sshTunnels.set(key, { child, localPort, models, machine });
+        for (const model of models) {
+          try {
+            addCustomProviderModel({
+              name: `${model} (${machine.host})`,
+              apiBase: sshInferenceUrl(machine, localPort),
+              model,
+              provider: machine.provider as
+                | "openai"
+                | "ollama"
+                | "llamarack"
+                | "llama.cpp",
+              origin: "ssh",
+              originName: machine.host,
+              contextLength: modelContextLengths.get(model),
+              ...(secretName && inferenceKey
+                ? {
+                    secretName,
+                    secretRef: secretRefForName(secretName),
+                  }
+                : {}),
+            });
+          } catch {}
+        }
+        for (const manager of managers.values()) {
+          void manager.restart().catch(() => undefined);
+        }
         child.on("exit", () => {
           if (sshTunnels.get(key)?.child !== child) return;
           sshTunnels.delete(key);
+          clearFleetBlocker(machine);
           try {
             purgeSshProviderModels(machine.host);
           } catch {}
@@ -1439,7 +1624,10 @@ export function createBackendServer(options: ServerOptions) {
           ...machine,
           connected: true,
           models,
-          ollamaUrl: `http://127.0.0.1:${localPort}`,
+          inferenceUrl: sshInferenceUrl(machine, localPort),
+          ...(machine.provider === "ollama"
+            ? { ollamaUrl: `http://127.0.0.1:${localPort}` }
+            : {}),
         });
       }
       if (url.pathname === "/api/secrets" && req.method === "GET") {
@@ -1468,7 +1656,20 @@ export function createBackendServer(options: ServerOptions) {
         return sendJson(res, 200, toolStatus());
       }
       if (url.pathname === "/api/logs" && req.method === "GET") {
-        return sendJson(res, 200, { logs: toolLogs.join("\n") });
+        let sessionLogs = "";
+        try {
+          sessionLogs = readFileSync(
+            join(options.dataDir, "global", "logs", "session-debug.log"),
+            "utf8",
+          )
+            .split(/\n/)
+            .filter(Boolean)
+            .slice(-500)
+            .join("\n");
+        } catch {}
+        return sendJson(res, 200, {
+          logs: [toolLogs.join("\n"), sessionLogs].filter(Boolean).join("\n"),
+        });
       }
       if (url.pathname === "/api/workspaces" && req.method === "GET") {
         return sendJson(res, 200, {
@@ -1855,7 +2056,28 @@ export function createBackendServer(options: ServerOptions) {
             );
           }
         });
-        manager.send(msg);
+        try {
+          manager.send(msg);
+        } catch (error) {
+          // Engine stopping or crashed during a restart: the tracked
+          // request already rejected with an error frame above. A
+          // configUpdate here must never crash the backend process.
+          if (!tracked && client.readyState === client.OPEN) {
+            client.send(
+              JSON.stringify({
+                messageType: msg.messageType,
+                messageId: msg.messageId,
+                data: {
+                  done: true,
+                  status: "error",
+                  error: String((error as Error)?.message ?? error),
+                },
+                schemaVersion: IPC_SCHEMA_VERSION,
+                workspaceId: entry.id,
+              }),
+            );
+          }
+        }
       });
       client.on("close", () => {
         set.delete(client);

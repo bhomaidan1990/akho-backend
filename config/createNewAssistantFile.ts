@@ -11,7 +11,7 @@ schema: v1
 
 models:
   - name: Example local model
-    provider: ollama
+    provider: llamarack
     model: AUTODETECT
     roles:
       - chat

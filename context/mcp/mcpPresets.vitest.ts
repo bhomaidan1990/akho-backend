@@ -774,6 +774,14 @@ describe("local-swarm-mcp preset", () => {
     expect(LOCAL_SWARM_ALLOWED_TOOLS).not.toContain("spawn_agent_task");
     const policy = mcpPresetToolPolicy({ url: LOCAL_SWARM_MCP_URL });
     expect(policy?.allowedTools).toEqual(LOCAL_SWARM_ALLOWED_TOOLS);
+    expect(mcpPresetToolPolicy({
+      url: "http://machine-b:18091/mcp",
+      inference: { kind: "local-swarm", endpointId: "machine-b:swarm", deviceId: "machine-b:gpu0", modelId: "m-b" },
+    } as any)?.allowedTools).toEqual(LOCAL_SWARM_ALLOWED_TOOLS);
+    expect(mcpPresetToolPolicy({
+      command: "local-swarm-mcp",
+      inference: { kind: "local-swarm" },
+    } as any)).toBeUndefined();
   });
 });
 

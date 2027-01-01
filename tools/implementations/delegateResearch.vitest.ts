@@ -221,6 +221,49 @@ describe("delegate_research decomposition plan path", () => {
     expect(parsed.workersStarted).toBe(0);
   });
 
+  it("repairs tiny budgets and inactive tools instead of starting zero workers", async () => {
+    const { delegateResearchImpl } = await import("./delegateResearch");
+    const { bindSessionToolAuthorization, forgetSessionToolAuthorization } =
+      await import("../../internal/tools/permissions/permissionModes");
+    bindSessionToolAuthorization("s1-repair", {
+      sessionMode: "agent",
+      permissionMode: "autonomous",
+      autonomousOptedIn: true,
+      effectiveTools: ["ls", "grep_search", "read_file", "delegate_research"],
+    });
+    const toolsSeen: string[][] = [];
+    try {
+      const items = await delegateResearchImpl(
+        {
+          plan: {
+            schemaVersion: 1,
+            objective: "Review frontend backend docs",
+            subtasks: ["frontend", "backend", "docs"].map((id) => ({
+              id,
+              objective: `Review ${id}`,
+              acceptanceCriteria: ["evidence"],
+              dependencies: [],
+              requiredReadCapabilities: ["file_glob_search"],
+              risk: "low",
+              budget: { contextTokens: 1106, toolCalls: 1, timeSeconds: 10 },
+            })),
+          },
+        },
+        extras(true, [], "Deny", false, false, "-repair", toolsSeen),
+      );
+      const parsed = JSON.parse(items[0].content);
+      expect(parsed.workersStarted).toBe(3);
+      expect(parsed.workers).toHaveLength(3);
+      for (const worker of parsed.workers) {
+        expect(worker.toolsAllowed).not.toContain("file_glob_search");
+        expect(worker.fleet.context.allocatedTokens).toBeGreaterThanOrEqual(32768);
+      }
+      expect(toolsSeen.flat()).not.toContain("file_glob_search");
+    } finally {
+      forgetSessionToolAuthorization("s1-repair");
+    }
+  });
+
   it("enabled plan runs sequentially, blocker blocks dependent visibly", async () => {
     const { delegateResearchImpl } = await import("./delegateResearch");
     const partials: unknown[] = [];
@@ -801,5 +844,418 @@ describe("delegate_research decomposition plan path", () => {
     expect(parsed.repairReplan.approval.status).toBe("approved");
     expect(parsed.workersStarted).toBe(1);
     expect(JSON.stringify(partials)).toContain("Waiting for replan approval");
+  });
+});
+
+describe("delegate_research auto fleet placement", () => {
+  it("runs independent workers concurrently across live local and SSH machines only", async () => {
+    process.env.CONTINUE_GLOBAL_DIR = "/tmp/akho-fleet-test-empty";
+    const { delegateResearchImpl, fleetPlacementModels } = await import(
+      "./delegateResearch"
+    );
+    let active = 0;
+    let maxActive = 0;
+    const started: string[] = [];
+    const makeModel = (overrides: Record<string, unknown>) => ({
+      title: "model-local",
+      model: "model-local",
+      providerName: "ollama",
+      apiBase: "http://localhost:11434",
+      contextLength: 32768,
+      knownContextLength: 32768,
+      capabilities: { tools: true, uploadImage: false },
+      getConfigurationStatus: () => LLMConfigurationStatuses.VALID,
+      countTokens: (text: string) => Math.ceil(text.length / 4),
+      async *streamChat(messages: { content: unknown; role?: string }[]) {
+        const text = JSON.stringify(messages);
+        const taskId = text.includes("Trace b")
+          ? "b"
+          : text.includes("Trace c")
+            ? "c"
+            : "a";
+        const alreadyRead = messages.some((message) => message.role === "tool");
+        if (!alreadyRead) {
+          started.push(taskId);
+          active += 1;
+          maxActive = Math.max(maxActive, active);
+          await new Promise((resolve) => setTimeout(resolve, 60));
+          active -= 1;
+          yield {
+            role: "assistant",
+            content: "",
+            toolCalls: [
+              {
+                id: `read-${taskId}`,
+                type: "function",
+                function: {
+                  name: "read_file",
+                  arguments: JSON.stringify({ filepath: "a.ts" }),
+                },
+              },
+            ],
+          };
+          return { role: "assistant", content: "" };
+        }
+        yield {
+          role: "assistant",
+          content: "",
+          toolCalls: [
+            {
+              id: `call-${taskId}`,
+              type: "function",
+              function: {
+                name: "submit_result",
+                arguments: JSON.stringify({
+                  status: "completed",
+                  summary: `done ${taskId}`,
+                  findings: [
+                    {
+                      claim: `finding ${taskId}`,
+                      evidence: [
+                        { path: "a.ts", line: 1, observation: "seen" },
+                      ],
+                    },
+                  ],
+                  filesRead: ["a.ts"],
+                  blockers: [],
+                }),
+              },
+            },
+          ],
+        };
+        return { role: "assistant", content: "" };
+      },
+      ...overrides,
+    });
+    const local = makeModel({});
+    const ssh = makeModel({
+      title: "model-ssh",
+      model: "model-ssh",
+      apiBase: "http://127.0.0.1:18100",
+      origin: "ssh",
+      originName: "gpu-box",
+    });
+    const disconnected = makeModel({
+      title: "model-off",
+      model: "model-off",
+      apiBase: "http://127.0.0.1:18101",
+      origin: "ssh",
+      originName: "off-box",
+      unavailable: true,
+    });
+    const missingMachine = makeModel({
+      title: "model-anon",
+      model: "model-anon",
+      apiBase: "http://127.0.0.1:18102",
+      origin: "ssh",
+    });
+    const noTools = makeModel({
+      title: "model-notools",
+      model: "model-notools",
+      capabilities: { tools: false, uploadImage: false },
+    });
+    const models = [local, ssh, disconnected, missingMachine, noTools];
+    expect(
+      fleetPlacementModels(models as never, local as never).map(
+        (model: { model: string }) => model.model,
+      ),
+    ).toEqual(["model-local", "model-ssh"]);
+    const sshUnknownTools = makeModel({
+      title: "model-ssh-unknown-tools",
+      model: "model-ssh-unknown-tools",
+      providerName: "openai",
+      apiBase: "http://127.0.0.1:18103/v1",
+      origin: "ssh",
+      originName: "gpu-box",
+      capabilities: undefined,
+    });
+    expect(
+      fleetPlacementModels([local, sshUnknownTools, noTools] as never, local as never).map(
+        (model: { model: string }) => model.model,
+      ),
+    ).toEqual(["model-local", "model-ssh-unknown-tools"]);
+
+    const fleetPlan = {
+      schemaVersion: 1,
+      objective: "Trace areas",
+      subtasks: ["a", "b", "c"].map((id) => ({
+        id,
+        objective: `Trace ${id}`,
+        acceptanceCriteria: ["evidence"],
+        dependencies: id === "b" ? ["a"] : [],
+        requiredReadCapabilities: ["read_file"],
+        risk: "low",
+        budget: { contextTokens: 8000, toolCalls: 8, timeSeconds: 300 },
+      })),
+    };
+    const partials: { contextItems: { content: string }[] }[] = [];
+    const items = await delegateResearchImpl({ plan: fleetPlan }, {
+      config: {
+        modelsByRole: { chat: models },
+        selectedModelByRole: { chat: local },
+        experimental: {
+          enableSubagentsPhaseA: true,
+          enableDecompositionPlanning: true,
+          enableParallelReadOnlyWorkers: false,
+        },
+      },
+      sessionId: "fleet-session",
+      toolCallId: "fleet-tool",
+      abortSignal: new AbortController().signal,
+      internalOptions: { waitForCompletion: true, autoFleet: true },
+      onPartialOutput: (output: never) => partials.push(output),
+      ide: {
+        getWorkspaceDirs: async () => ["/tmp/ws"],
+        readFile: async () => "line1\nline2",
+        fileExists: async () => true,
+        showToast: async () => "Deny",
+      },
+      llm: local,
+    } as never);
+    const parsed = JSON.parse(items[0].content);
+    expect(maxActive).toBe(2);
+    expect(started.indexOf("b")).toBeGreaterThan(started.indexOf("a"));
+    expect(parsed.workersStarted).toBe(3);
+    const machines = parsed.workers.map(
+      (worker: { fleet?: { machine: string } }) => worker.fleet?.machine,
+    );
+    expect(new Set(machines)).toEqual(new Set(["local", "gpu-box"]));
+    for (const worker of parsed.workers) {
+      expect(worker.fleet).toMatchObject({
+        agentId: worker.workerId,
+        task: `Trace ${worker.workerId}`,
+        status: "completed",
+        resultSummary: `done ${worker.workerId}`,
+      });
+      expect(worker.fleet.modelId).toBeTruthy();
+      expect(worker.fleet.endpointId).toBeTruthy();
+    }
+    const firstSnapshot = JSON.parse(partials[0].contextItems[0].content);
+    expect(
+      firstSnapshot.workers.map(
+        (worker: { fleet?: { machine: string; status: string } }) =>
+          worker.fleet?.machine,
+      ),
+    ).toContain("gpu-box");
+    expect(firstSnapshot.blockers).toEqual([]);
+  });
+
+  it("delegated tasks without a plan spread across local and SSH pools", async () => {
+    const { delegateResearchImpl } = await import("./delegateResearch");
+    let active = 0;
+    let maxActive = 0;
+    const makeModel = (overrides: Record<string, unknown>) => ({
+      title: "model-local",
+      model: "model-local",
+      providerName: "ollama",
+      apiBase: "http://localhost:11434",
+      contextLength: 32768,
+      knownContextLength: 32768,
+      capabilities: { tools: true, uploadImage: false },
+      getConfigurationStatus: () => LLMConfigurationStatuses.VALID,
+      countTokens: (text: string) => Math.ceil(text.length / 4),
+      async *streamChat() {
+        active += 1;
+        maxActive = Math.max(maxActive, active);
+        await new Promise((resolve) => setTimeout(resolve, 60));
+        active -= 1;
+        yield {
+          role: "assistant",
+          content: "",
+          toolCalls: [
+            {
+              id: "call-submit",
+              type: "function",
+              function: {
+                name: "submit_result",
+                arguments: JSON.stringify({
+                  status: "completed",
+                  summary: "done",
+                  findings: [],
+                  filesRead: [],
+                  blockers: [],
+                }),
+              },
+            },
+          ],
+        };
+        return { role: "assistant", content: "" };
+      },
+      ...overrides,
+    });
+    const local = makeModel({});
+    const ssh = makeModel({
+      title: "model-ssh",
+      model: "model-ssh",
+      apiBase: "http://127.0.0.1:18100",
+      origin: "ssh",
+      originName: "gpu-box",
+    });
+    const extrasFor = (sessionId: string) =>
+      ({
+        config: {
+          modelsByRole: { chat: [local, ssh] },
+          selectedModelByRole: { chat: ssh },
+          experimental: { enableSubagentsPhaseA: true },
+        },
+        sessionId,
+        toolCallId: sessionId + "-tool",
+        abortSignal: new AbortController().signal,
+        ide: {
+          getWorkspaceDirs: async () => ["/tmp/ws"],
+          readFile: async () => "line1",
+          showToast: async () => "Deny",
+        },
+        llm: ssh,
+      }) as never;
+    const items = await delegateResearchImpl(
+      {
+        tasks: [
+          { title: "Trace a", prompt: "Trace a, no tools" },
+          { title: "Trace b", prompt: "Trace b, no tools" },
+        ],
+      },
+      extrasFor("fleet-tasks-session"),
+    );
+    const parsed = JSON.parse(items[0].content);
+    expect(maxActive).toBe(2);
+    expect(
+      new Set(parsed.workers.map((worker: any) => worker.fleet?.machine)),
+    ).toEqual(new Set(["gpu-box", "local"]));
+    expect(
+      new Set(parsed.workers.map((worker: any) => worker.scheduling?.poolKey)),
+    ).toEqual(
+      new Set(["model-host:ssh:gpu-box", "model-host:local:local-host"]),
+    );
+    for (const worker of parsed.workers) {
+      expect(worker.scheduling.capacityStatus).not.toBe("unknown");
+      expect(worker.scheduling.resourceLimit).toBe(1);
+    }
+    expect(parsed.capacity.status).not.toBe("unknown");
+
+    maxActive = 0;
+    const single = await delegateResearchImpl(
+      { tasks: [{ title: "Trace a", prompt: "Trace a, no tools" }] },
+      extrasFor("fleet-single-session"),
+    );
+    const singleParsed = JSON.parse(single[0].content);
+    expect(singleParsed.workers).toHaveLength(1);
+    expect(singleParsed.workers[0].fleet.machine).toBe("gpu-box");
+  });
+});
+
+describe("chooseFleetModel placement discipline", () => {
+  it("uses a live local tool model with a smaller window instead of pinning every worker to the selected SSH model", async () => {
+    const { chooseFleetModel } = await import("./delegateResearch");
+    const base = {
+      providerName: "ollama",
+      capabilities: { tools: true, uploadImage: false },
+      getConfigurationStatus: () => LLMConfigurationStatuses.VALID,
+      countTokens: (text: string) => Math.ceil(text.length / 4),
+    };
+    const ssh = {
+      ...base,
+      title: "lfm3 ssh",
+      model: "lfm3",
+      apiBase: "http://127.0.0.1:18100",
+      origin: "ssh",
+      originName: "ai-pc",
+      knownContextLength: 32768,
+      effectiveContextLength: 32768,
+    };
+    const local = {
+      ...base,
+      title: "lfm3 local",
+      model: "lfm3-local",
+      apiBase: "http://localhost:11434",
+      knownContextLength: 8192,
+      effectiveContextLength: 8192,
+    };
+    const assigned = new Map<string, number>();
+    const picks: string[] = [];
+    for (let i = 0; i < 3; i++) {
+      const picked = chooseFleetModel({
+        task: { budget: { contextTokens: 16000 } },
+        models: [ssh, local] as never,
+        selected: ssh as never,
+        assignedByMachine: assigned,
+        capacityForMachine: () => 1,
+      }) as unknown as { title: string; origin?: string; originName?: string };
+      picks.push(picked.origin === "ssh" ? picked.originName! : "local");
+      const machine = picks[picks.length - 1];
+      assigned.set(machine, (assigned.get(machine) ?? 0) + 1);
+    }
+    expect(picks).toContain("local");
+    expect(picks).toContain("ai-pc");
+    expect(picks.filter((pick) => pick === "local").length).toBeGreaterThanOrEqual(1);
+  });
+});
+
+describe("measured fleet placement majority", () => {
+  it("gives the stronger measured device the majority at 32K", async () => {
+    const { chooseFleetModel, fleetMachineForModel } =
+      await import("./delegateResearch");
+    const base = {
+      providerName: "ollama",
+      capabilities: { tools: true, uploadImage: false },
+      getConfigurationStatus: () => LLMConfigurationStatuses.VALID,
+      countTokens: (text: string) => Math.ceil(text.length / 4),
+      trainedContextLength: 128000,
+      loadedContextLength: 8192,
+      effectiveContextLength: 8192,
+      modelWeightsMiB: 5000,
+      kvCacheBytesPerToken: 131072,
+    };
+    const weak = {
+      ...base,
+      title: "weak",
+      model: "m-weak",
+      apiBase: "http://localhost:11434",
+      routing: {
+        devices: [{ id: "gpu0", vramFreeMiB: 7192, vramTotalMiB: 12288 }],
+      },
+    };
+    const strong = {
+      ...base,
+      title: "strong",
+      model: "m-strong",
+      apiBase: "http://127.0.0.1:18100",
+      origin: "ssh",
+      originName: "remote-box",
+      routing: {
+        devices: [{ id: "gpu0", vramFreeMiB: 15480, vramTotalMiB: 20480 }],
+      },
+    };
+    const assigned = new Map<string, number>();
+    const picks: string[] = [];
+    for (let i = 0; i < 4; i++) {
+      const picked = chooseFleetModel({
+        task: { budget: { contextTokens: 32768 } },
+        models: [weak, strong] as never,
+        selected: weak as never,
+        assignedByMachine: assigned,
+        capacityForMachine: () => 1,
+        workerCount: 4,
+      });
+      const machine = fleetMachineForModel(picked);
+      picks.push(machine);
+      assigned.set(machine, (assigned.get(machine) ?? 0) + 1);
+    }
+    expect(picks.filter((pick) => pick === "remote-box").length).toBe(3);
+    expect(picks.filter((pick) => pick === "local").length).toBe(1);
+  });
+});
+
+describe("fleet provider priority", () => {
+  it("auto fleet chooses preferred over legacy and does not silently fall back", async () => {
+    const { chooseFleetModel } = await import("./delegateResearch");
+    const base = { capabilities: { tools: true }, getConfigurationStatus: () => LLMConfigurationStatuses.VALID, trainedContextLength: 128000, knownContextLength: 32768 };
+    const legacy = { ...base, title: "legacy", model: "m-legacy", providerName: "ollama", apiBase: "http://127.0.0.1:18100", origin: "ssh", originName: "remote-box" };
+    const preferred = { ...base, title: "preferred", model: "m-pref", providerName: "llamarack", apiBase: "http://llamarack:8000/v1/" };
+    const args = { task: { budget: { contextTokens: 32768 } }, assignedByMachine: new Map(), capacityForMachine: () => 4, workerCount: 3 };
+    expect(chooseFleetModel({ ...args, models: [legacy, preferred] as never, selected: preferred as never })).toBe(preferred);
+    const down = { ...preferred, unavailable: true };
+    expect(chooseFleetModel({ ...args, models: [legacy, down] as never, selected: preferred as never })).toBe(preferred);
+    expect(chooseFleetModel({ ...args, models: [legacy, down] as never, selected: legacy as never })).toBe(legacy);
   });
 });

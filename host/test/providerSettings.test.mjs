@@ -298,7 +298,7 @@ test(
         assert.ok(args.includes("-tt"));
         assert.deepEqual(args.slice(-2), [
           "gpu-box",
-          "exec env OLLAMA_HOST=127.0.0.1:11435 ollama serve",
+          "exec env OLLAMA_HOST=127.0.0.1:11435 OLLAMA_NUM_PARALLEL=1 OLLAMA_MAX_LOADED_MODELS=1 ollama serve",
         ]);
         const route = args[args.indexOf("-L") + 1];
         assert.match(route, /^127\.0\.0\.1:\d+:127\.0\.0\.1:11435$/);
@@ -635,7 +635,7 @@ test("no keychain: edit rotation is session-only with warning, no plaintext anyw
   }
 });
 
-test("duplicate default Ollama is not emitted twice; key is trimmed", async () => {
+test("explicit Ollama emitted once beside default LlamaRack; key is trimmed", async () => {
   const { dir, store } = tempStore(true);
   try {
     const added = await saveProviderSettings(
@@ -657,7 +657,9 @@ test("duplicate default Ollama is not emitted twice; key is trimmed", async () =
       "Continue Desktop",
       "http://localhost:11434",
     );
-    assert.equal(yaml.match(/AUTODETECT/g).length, 1);
+    assert.equal(yaml.match(/AUTODETECT/g).length, 2);
+    assert.equal(yaml.match(/provider: ollama/g).length, 1);
+    assert.equal(yaml.match(/provider: llamarack/g).length, 1);
     assert.doesNotMatch(yaml, /^context:/m);
     assert.doesNotMatch(yaml, /provider: (folder|tree|web|docs|codebase)\b/);
     assert.match(yaml, /apiKey: \$\{\{ secrets\./);
@@ -1129,6 +1131,34 @@ test("custom harvest keeps engine edits, removal does not resurrect", async () =
   }
 });
 
+test("harvest keeps AUTODETECT contextLength and routing across regeneration", async () => {
+  const { dir, store } = tempStore();
+  try {
+    const fileText = stringifyYaml({
+      name: "Main Config",
+      version: "1.0.0",
+      schema: "v1",
+      models: [
+        {
+          name: "Autodetect",
+          provider: "llamarack",
+          model: "AUTODETECT",
+          contextLength: 32768,
+          routing: { parallelSlots: 1, contextPerSlot: 32768 },
+        },
+      ],
+    });
+    const harvested = harvestCustomModels(fileText, [], undefined, store);
+    assert.equal(harvested.localModelDetail.contextLength, 32768);
+    const yaml = appConfigYaml([], store, undefined, harvested);
+    assert.match(yaml, /contextLength: 32768/);
+    assert.match(yaml, /contextPerSlot: 32768/);
+    assert.match(yaml, /parallelSlots: 1/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("app config honors a migrated secretRef on a provider", async () => {
   const { dir, store } = tempStore();
   try {
@@ -1414,5 +1444,42 @@ test("Ollama probe timeout is offline, distinct from SSH auth failure", async (t
   );
   t.after(() => tunnel.stop());
   const status = await waitForStatus(tunnel, (s) => s.state === "offline");
-  assert.match(status.detail, /No Ollama response/);
+  assert.match(status.detail, /No inference response/);
+});
+
+test("default route is LlamaRack autodetect, Ollama only when explicitly configured", () => {
+  const { store } = tempStore(true);
+  const models = parseYaml(appConfigYaml([], store, "http://host.docker.internal:11434")).models;
+  assert.equal(models.some((m) => m.provider === "ollama"), false);
+  assert.deepEqual(models.filter((m) => m.provider === "llamarack").map((m) => m.model), ["AUTODETECT"]);
+  const explicit = parseYaml(appConfigYaml([{ id: "o1", provider: "ollama", title: "Legacy", models: [], apiBase: "http://127.0.0.1:11434" }], store)).models;
+  assert.equal(explicit.some((m) => m.provider === "ollama"), true);
+});
+
+test("default LlamaRack entry consumes AKHO_LLAMARACK_URL and secret reference only", () => {
+  const { store } = tempStore(true);
+  const prevUrl = process.env.AKHO_LLAMARACK_URL;
+  const prevKey = process.env.LLAMARACK_INFERENCE_API_KEY;
+  process.env.AKHO_LLAMARACK_URL = "http://rack:9000/v1/";
+  process.env.LLAMARACK_INFERENCE_API_KEY = "env-secret-value";
+  try {
+    const yaml = appConfigYaml([], store);
+    const models = parseYaml(yaml).models;
+    assert.equal(models[0].provider, "llamarack");
+    assert.equal(models[0].apiBase, "http://rack:9000/v1/");
+    assert.equal(models[0].apiKey, "${{ secrets.LLAMARACK_INFERENCE_API_KEY }}");
+    assert.ok(!yaml.includes("env-secret-value"));
+  } finally {
+    if (prevUrl === undefined) delete process.env.AKHO_LLAMARACK_URL;
+    else process.env.AKHO_LLAMARACK_URL = prevUrl;
+    if (prevKey === undefined) delete process.env.LLAMARACK_INFERENCE_API_KEY;
+    else process.env.LLAMARACK_INFERENCE_API_KEY = prevKey;
+  }
+});
+
+test("validateSsh generic provider, startOllama only for legacy", () => {
+  const gpu = { mode: "managed", host: "gpu-box", remotePort: 8888, autoConnect: false };
+  assert.equal(validateSsh({ ...gpu, provider: "llamarack", startOllama: true }).startOllama, false);
+  assert.equal(validateSsh({ ...gpu, provider: "ollama", startOllama: true }).startOllama, true);
+  assert.throws(() => validateSsh({ ...gpu, provider: "bogus" }), /provider must be/);
 });

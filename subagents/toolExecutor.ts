@@ -9,6 +9,7 @@ import {
   readFileTool,
 } from "../internal/tools/definitions/index";
 import { redactSecrets } from "../internal/util/errorReport";
+import { getSessionToolAuthorization } from "../internal/tools/permissions/permissionModes";
 
 import { fileGlobSearchImpl } from "../tools/implementations/globSearch";
 import { grepSearchImpl } from "../tools/implementations/grepSearch";
@@ -41,14 +42,33 @@ import {
  * directories and checked for containment after normalization.
  */
 
-export function workerToolDefinitions(): Tool[] {
-  return [
+export function workerToolDefinitions(
+  activeToolNames?: readonly string[],
+): Tool[] {
+  const tools = [
     lsTool,
     grepSearchTool,
     globSearchTool,
     readFileTool,
     readFileRangeTool,
   ];
+  if (!activeToolNames) return tools;
+  const active = new Set(activeToolNames);
+  return tools.filter((tool) => active.has(tool.function.name));
+}
+
+export function activeWorkerToolNames(
+  sessionId: string | undefined,
+  configuredToolNames?: readonly string[],
+): string[] | undefined {
+  const effective = getSessionToolAuthorization(sessionId)?.effectiveTools;
+  if (!effective && !configuredToolNames) return undefined;
+  const configured = configuredToolNames
+    ? new Set(configuredToolNames)
+    : undefined;
+  return (effective ?? [...(configured ?? [])]).filter(
+    (name) => !configured || configured.has(name),
+  );
 }
 
 /** Normalize separators for analysis only; never rewrites user input. */
@@ -171,6 +191,17 @@ export function createWorkerToolExecutor(
     }
     if (!WORKER_TOOL_ALLOWLIST.includes(toolName as never)) {
       return `Blocked: tool "${toolName}" is not available to read-only workers.`;
+    }
+    const activeNames = activeWorkerToolNames(
+      extras.sessionId,
+      extras.config.tools?.map((tool) => tool.function.name),
+    );
+    if (activeNames && !activeNames.includes(toolName)) {
+      return (
+        `Blocked: tool "${toolName}" is inactive in central tool settings. ` +
+        `Active read tools only: ${activeNames.filter((name) => WORKER_TOOL_ALLOWLIST.includes(name as never)).join(", ") || "none"}. ` +
+        `Do not retry "${toolName}" unchanged; use an active tool or submit a blocked result.`
+      );
     }
     let workspaceDirs: string[] = [];
     try {

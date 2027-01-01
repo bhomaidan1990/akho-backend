@@ -18,7 +18,10 @@ import {
   normalizeCheckRecord,
 } from "../internal/subagents/verification";
 import { redactSecrets } from "../internal/util/errorReport";
-import type {
+import {
+  normalizeWorkerFleetContext,
+  workerFleetProvenance,
+  WorkerFleetProvenance,
   WorkerRoutingTrace,
   WorkerSchedulingState,
 } from "../internal/subagents/workerResult";
@@ -1185,6 +1188,34 @@ export interface ReconciledWorker {
   contextTokens?: number;
   scheduling?: WorkerSchedulingState;
   routing?: WorkerRoutingTrace;
+  fleet?: WorkerFleetProvenance;
+}
+
+function parseFleet(value: unknown): WorkerFleetProvenance | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const raw = value as Record<string, unknown>;
+  const origin = raw.origin;
+  if (
+    typeof raw.agentId !== "string" ||
+    typeof raw.task !== "string" ||
+    typeof raw.modelId !== "string" ||
+    !["local", "ssh", "remote", "cloud", "unknown"].includes(origin as string)
+  ) {
+    return undefined;
+  }
+  return workerFleetProvenance({
+    agentId: raw.agentId,
+    task: raw.task,
+    status: (typeof raw.status === "string" ? raw.status : "queued") as never,
+    machine: typeof raw.machine === "string" ? raw.machine : undefined,
+    origin: origin as WorkerFleetProvenance["origin"],
+    endpointId: typeof raw.endpointId === "string" ? raw.endpointId : undefined,
+    deviceId: typeof raw.deviceId === "string" ? raw.deviceId : undefined,
+    instanceId: typeof raw.instanceId === "string" ? raw.instanceId : undefined,
+    modelId: raw.modelId,
+    modelTitle: typeof raw.modelTitle === "string" ? raw.modelTitle : undefined,
+    context: normalizeWorkerFleetContext(raw.context as never),
+  });
 }
 
 function boundedNumber(value: unknown, max: number): number | undefined {
@@ -1461,6 +1492,7 @@ export function reconcileJournal(journal: WorkerJournal): ReconciledRun[] {
               existing.contextTokens;
             existing.scheduling =
               parseScheduling(entry.scheduling) ?? existing.scheduling;
+            existing.fleet = parseFleet(entry.fleet) ?? existing.fleet;
             const routing = parseRouting(entry.routing);
             existing.routing = routing
               ? {
@@ -1503,6 +1535,7 @@ export function reconcileJournal(journal: WorkerJournal): ReconciledRun[] {
               contextTokens: boundedNumber(entry.contextTokens, 10_000_000),
               scheduling: parseScheduling(entry.scheduling),
               routing: parseRouting(entry.routing),
+              fleet: parseFleet(entry.fleet),
             });
           }
         }

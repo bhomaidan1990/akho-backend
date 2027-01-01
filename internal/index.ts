@@ -88,6 +88,8 @@ export interface ILLM
   configuredContextLength?: number;
   /** Window a request will actually use, when known. */
   effectiveContextLength?: number;
+  modelWeightsMiB?: number;
+  kvCacheBytesPerToken?: number;
 
   lastRequestId?: string;
 
@@ -527,6 +529,7 @@ export interface McpUiState {
 
 export interface InternalToolCallOptions {
   waitForCompletion?: boolean;
+  autoFleet?: boolean;
 }
 
 // Will exist only on "assistant" messages with tool calls
@@ -1166,12 +1169,14 @@ export type ToolOverride = ToolOverrideConfig & {
   name: string;
 };
 
-interface ToolChoice {
-  type: "function";
-  function: {
-    name: string;
-  };
-}
+type ToolChoice =
+  | "required"
+  | {
+      type: "function";
+      function: {
+        name: string;
+      };
+    };
 
 export interface ConfigDependentToolParams {
   configErrors?: ConfigValidationError[];
@@ -1219,11 +1224,41 @@ export interface BaseCompletionOptions {
    */
   reasoningLevel?: "low" | "high";
   promptCaching?: boolean;
+  affinitySessionId?: string;
+  /** Requested per-worker context allocation, honored only where supported. */
+  contextLength?: number;
 }
 
 /** Generic routing metadata supplied in model config, never inferred from names. */
+export interface InferenceDeviceMetadata {
+  id: string;
+  resourceId?: string;
+  name?: string;
+  capacity?: number;
+  parallelSlots?: number;
+  vramFreeMiB?: number;
+  vramTotalMiB?: number;
+}
+export interface McpInferenceMetadata {
+  kind: "local-swarm";
+  endpointId?: string;
+  deviceId?: string;
+  instanceId?: string;
+  modelId?: string;
+  capacity?: number;
+  parallelSlots?: number;
+  devices?: InferenceDeviceMetadata[];
+}
 export interface ModelRoutingMetadata {
   tier?: "fast" | "balanced" | "strong";
+  parallelSlots?: number;
+  instanceId?: string;
+  deviceIds?: string[];
+  devices?: InferenceDeviceMetadata[];
+  vramPerSlotMiB?: number;
+  contextPerSlot?: number;
+  modelWeightsMiB?: number;
+  kvCacheBytesPerToken?: number;
   pricing?: {
     inputPerMillion?: number;
     outputPerMillion?: number;
@@ -1451,6 +1486,7 @@ type BaseInternalMCPOptions = {
   name: string;
   /** Declared session recovery metadata or false opt-out (issue 440). */
   sessionRecovery?: McpSessionRecoverySetting;
+  inference?: McpInferenceMetadata;
   faviconUrl?: string;
   timeout?: number;
   requestOptions?: RequestOptions;
@@ -1581,6 +1617,7 @@ export interface ManagedMcpServer {
   sessionRecovery?: McpSessionRecoverySetting;
   /** Effective recovery summary including preset metadata, masked. */
   sessionRecoverySummary?: McpSessionRecoverySetting;
+  inference?: McpInferenceMetadata;
   tools: MCPTool[];
   prompts: MCPPrompt[];
   resources: MCPResource[];
@@ -1844,6 +1881,7 @@ export interface ExperimentalConfig {
     taskType?: "simple" | "standard" | "complex";
     risk?: "low" | "normal" | "high";
     allowedOrigins?: Array<"local" | "ssh" | "remote" | "cloud" | "unknown">;
+    allowLegacyProviderFallback?: boolean;
     maxCost?: number;
     maxPricingAgeDays?: number;
   };
@@ -1885,6 +1923,8 @@ export interface ExperimentalConfig {
     /** Global worker limit across concurrent plan runs (issue #22). */
     globalConcurrencyLimit?: number;
     maxTelemetryAgeMs?: number;
+    /** Minimum worker context window, default 32768. */
+    minContextTokens?: number;
   };
   onlyUseSystemMessageTools?: boolean;
 
@@ -2233,6 +2273,8 @@ export interface CompleteOnboardingPayload {
     chat?: string;
     autocomplete?: string;
     embed?: string;
+    provider?: string;
+    legacy?: boolean;
   };
 }
 

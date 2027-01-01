@@ -62,6 +62,7 @@ export interface McpFingerprintFields {
    * Absent only when omitted with no preset metadata, so existing
    * fingerprints for other servers are unchanged.
    */
+  inference?: string;
   sessionRecovery?: string;
   transport: string;
   url: string | null;
@@ -257,6 +258,20 @@ function canonicalSessionRecovery(
   return canonicalMcpSessionRecoveryHash(server.sessionRecovery);
 }
 
+function canonicalInference(server: Record<string, unknown>): string | undefined {
+  if (!server.inference || typeof server.inference !== "object" || Array.isArray(server.inference)) {
+    return undefined;
+  }
+  const inference = server.inference as Record<string, unknown>;
+  const devices = Array.isArray(inference.devices)
+    ? inference.devices.map((device) => {
+        const item = device && typeof device === "object" ? device as Record<string, unknown> : {};
+        return { capacity: item.capacity ?? null, id: item.id ?? null, name: item.name ?? null, parallelSlots: item.parallelSlots ?? null, resourceId: item.resourceId ?? null, vramFreeMiB: item.vramFreeMiB ?? null, vramTotalMiB: item.vramTotalMiB ?? null };
+      }).sort((a, b) => String(a.id).localeCompare(String(b.id)))
+    : null;
+  return JSON.stringify({ capacity: inference.capacity ?? null, deviceId: inference.deviceId ?? null, devices, endpointId: inference.endpointId ?? null, instanceId: inference.instanceId ?? null, kind: inference.kind ?? null, modelId: inference.modelId ?? null, parallelSlots: inference.parallelSlots ?? null });
+}
+
 function canonicalHeaders(server: Record<string, unknown>): string[] {
   const requestOptions =
     server.requestOptions && typeof server.requestOptions === "object"
@@ -326,6 +341,7 @@ export function mcpFingerprintFields(
     // on the host locale.
     envKeys: Object.keys(env).sort(),
     headers: canonicalHeaders(raw),
+    inference: canonicalInference(raw),
     sessionRecovery: canonicalSessionRecovery(raw),
     transport: explicitType ?? (command ? "stdio" : "streamable-http"),
     url,
@@ -348,6 +364,7 @@ export function canonicalMcpFingerprintInput(
     cwd: fields.cwd,
     envKeys: [...fields.envKeys].sort(),
     headers: [...fields.headers].sort(),
+    inference: fields.inference,
     sessionRecovery: fields.sessionRecovery,
     transport: fields.transport,
     url: fields.url,

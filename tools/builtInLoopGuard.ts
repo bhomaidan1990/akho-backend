@@ -184,3 +184,41 @@ export function recordBuiltInLoopSuccess(
 export function resetBuiltInLoopGuardForTests(): void {
   guard.clearAll();
 }
+
+
+// Identical inactive retries are blocked until central settings change.
+export function inactiveToolBlockedMessage(
+  sessionId: string | undefined,
+  toolName: string,
+  args: unknown,
+): string | undefined {
+  if (!validSession(sessionId)) return undefined;
+  const identical = guard.countFor(
+    sessionId,
+    BUILTIN_SERVER_ID,
+    toolName,
+    signature(args),
+  );
+  if (identical < 1) return undefined;
+  return (
+    `Blocked identical retry of inactive tool "${toolName}": this exact ` +
+    `call already failed because the tool is inactive in central tool ` +
+    `settings, so it was not executed again. Use an active tool, ` +
+    `activate "${toolName}" in Settings, or stop and report the blocker.`
+  );
+}
+
+export function recordInactiveToolFailure(
+  sessionId: string | undefined,
+  toolName: string,
+  args: unknown,
+  eventId?: string,
+): string | undefined {
+  return recordBuiltInLoopFailure(
+    sessionId,
+    toolName,
+    args,
+    "inactive-tool",
+    eventId,
+  );
+}

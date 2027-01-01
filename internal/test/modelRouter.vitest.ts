@@ -30,6 +30,26 @@ const req = {
 };
 
 describe("routeModel", () => {
+  it("provider priority: preferred beats legacy, disconnected preferred blocks silent legacy fallback", () => {
+    const legacy = { ...local, id: "legacy", providerRank: 2, inferenceScore: 1 } as never;
+    const preferred = { ...local, id: "preferred", providerRank: 0, inferenceScore: 999 } as never;
+    expect(routeModel({ enabled: true, models: [legacy, preferred], requirements: req }).modelId).toBe("preferred");
+    const down = { ...(preferred as object), healthy: false } as never;
+    expect(routeModel({ enabled: true, models: [legacy, down], requirements: req }).status).toBe("no-eligible-model");
+    expect(routeModel({ enabled: true, models: [legacy, down], requirements: { ...req, allowLegacyFallback: true } as never }).modelId).toBe("legacy");
+    expect(routeModel({ enabled: true, models: [legacy, down], explicitModelId: "legacy", requirements: req }).modelId).toBe("legacy");
+    expect(routeModel({ enabled: true, models: [legacy, cloud], requirements: req }).modelId).toBe("legacy");
+  });
+
+  it("disabled routing cannot route legacy by default when preferred is configured", () => {
+    const legacy = { ...local, id: "legacy", providerRank: 2 } as never;
+    const preferred = { ...local, id: "preferred", providerRank: 0, healthy: false } as never;
+    expect(routeModel({ enabled: false, models: [legacy, preferred], defaultModelId: "legacy", requirements: req }).modelId).toBe("preferred");
+    expect(routeModel({ enabled: false, models: [legacy], defaultModelId: "legacy", requirements: req }).modelId).toBe("legacy");
+    expect(routeModel({ enabled: false, models: [legacy, preferred], explicitModelId: "legacy", requirements: req }).modelId).toBe("legacy");
+    expect(routeModel({ enabled: false, models: [legacy, preferred], defaultModelId: "legacy", requirements: { ...req, allowLegacyFallback: true } as never }).modelId).toBe("legacy");
+  });
+
   it("explicit selection beats automatic routing", () => {
     const d = routeModel({
       enabled: true,

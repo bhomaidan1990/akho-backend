@@ -36,12 +36,13 @@ export function convertYamlMcpConfigToInternalMcpOptions(
   config: MCPServer,
   globalRequestOptions?: RequestOptions,
 ): InternalMcpOptions {
-  const { connectionTimeout, faviconUrl, name, sourceFile, sessionRecovery } =
+  const { connectionTimeout, faviconUrl, inference, name, sourceFile, sessionRecovery } =
     config;
   const shared = {
     id: name,
     name,
     sessionRecovery,
+    inference,
     faviconUrl: faviconUrl,
     timeout: connectionTimeout,
     sourceFile,

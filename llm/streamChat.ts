@@ -25,7 +25,10 @@ import {
 } from "../subagents/autoDelegation";
 import { callTool } from "../tools/callTool";
 import { bindSessionToolAuthorization } from "../internal/tools/permissions/permissionModes";
-import type { ContextItem } from "../internal/index";
+import type { ContextItem, Tool, ToolCallDelta } from "../internal/index";
+import { loadToolsTool, normalizeLoadToolNames } from "../internal/tools/definitions/loadTools";
+import { createPlanTool } from "../internal/tools/definitions/createPlan";
+import { appendSessionLog } from "../util/sessionLog";
 import { fetchwithRequestOptions } from "./openai-adapters/fetch";
 
 import { TTS } from "../util/tts";
@@ -97,6 +100,266 @@ export async function drainAbortedStream(
   }
 }
 
+const SMALL_CONTEXT_TOOLS: Record<string, ReadonlySet<string>> = {
+  plan: new Set(["create_plan"]),
+  chat: new Set(["read_file", "read_file_range", "ls", "grep_search", "load_tools"]),
+  agent: new Set(["create_plan", "update_plan", "delegate_research", "delegate_status", "read_file", "read_file_range", "ls", "grep_search", "create_new_file", "edit_existing_file", "run_terminal_command", "load_tools"]),
+};
+
+export function toolsForSmallContext(
+  tools: Tool[] | undefined,
+  mode: string | undefined,
+  effectiveContextLength: number | undefined,
+  messages: ChatMessage[],
+): Tool[] | undefined {
+  if (!tools?.length || !effectiveContextLength || effectiveContextLength > 8192) {
+    return tools;
+  }
+  const loaded = new Set<string>();
+  for (const message of messages) {
+    for (const call of (message as { toolCalls?: ToolCallDelta[] }).toolCalls ?? []) {
+      if (call.function?.name !== "load_tools") continue;
+      try {
+        const args = JSON.parse(call.function.arguments || "{}");
+        for (const name of normalizeLoadToolNames(args.names)) loaded.add(name);
+      } catch {}
+    }
+  }
+  const essential = SMALL_CONTEXT_TOOLS[mode ?? "agent"] ?? SMALL_CONTEXT_TOOLS.agent;
+  const kept = tools
+    .filter(
+      (tool) => essential.has(tool.function.name) || loaded.has(tool.function.name),
+    )
+    .map((tool) =>
+      mode === "plan" && tool.function.name === "create_plan"
+        ? {
+            ...tool,
+            function: {
+              ...tool.function,
+              description:
+                "Create the structured plan now. Include title, objective, summary, and 3 to 6 tasks. Every task needs a short title and description. Never send empty tasks.",
+              parameters: {
+                type: "object",
+                required: ["title", "objective", "summary", "tasks"],
+                properties: {
+                  title: { type: "string" },
+                  objective: { type: "string" },
+                  summary: { type: "string" },
+                  tasks: {
+                    type: "array",
+                    minItems: 3,
+                    maxItems: 6,
+                    items: {
+                      type: "object",
+                      required: ["title", "description"],
+                      properties: {
+                        title: { type: "string" },
+                        description: { type: "string" },
+                      },
+                    },
+                  },
+                  risks: { type: "array", items: { type: "string" } },
+                  test_strategy: {
+                    type: "array",
+                    items: { type: "string" },
+                  },
+                },
+              },
+            },
+          }
+        : tool,
+    );
+  const deferred = tools.filter((tool) => !kept.includes(tool));
+  if (!deferred.length) return tools;
+  if (mode === "plan") return kept;
+  const loader = kept.find((tool) => tool.function.name === "load_tools") ?? loadToolsTool;
+  const catalog = deferred.map((tool) => tool.function.name).join(", ");
+  return [
+    ...kept.filter((tool) => tool.function.name !== "load_tools"),
+    {
+      ...loader,
+      function: {
+        ...loader.function,
+        description: `${loader.function.description} Deferred for this small-context model, load by exact name when needed: ${catalog}`,
+      },
+    },
+  ];
+}
+
+export function toolChoiceForSmallContext(
+  tools: Tool[] | undefined,
+  mode: string | undefined,
+  effectiveContextLength: number | undefined,
+  messages: ChatMessage[],
+) {
+  if (
+    mode !== "plan" ||
+    !effectiveContextLength ||
+    effectiveContextLength > 8192 ||
+    !tools?.some((tool) => tool.function.name === "create_plan")
+  ) {
+    return undefined;
+  }
+  const alreadyPlanned = hasPriorCreatePlan(messages);
+  return alreadyPlanned ? undefined : ("required" as const);
+}
+
+export function validCreatePlanArgs(raw: string): boolean {
+  try {
+    const args = JSON.parse(raw) as { tasks?: unknown };
+    return (
+      Array.isArray(args.tasks) &&
+      args.tasks.length > 0 &&
+      args.tasks.every(
+        (task) =>
+          task !== null &&
+          typeof task === "object" &&
+          typeof (task as { title?: unknown }).title === "string" &&
+          ((task as { title: string }).title.trim().length > 0) &&
+          typeof (task as { description?: unknown }).description ===
+            "string" &&
+          ((task as { description: string }).description.trim().length > 0),
+      )
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function hasPriorCreatePlan(messages: ChatMessage[]): boolean {
+  return messages.some((message) => {
+    const calls =
+      (message as { toolCalls?: ToolCallDelta[] }).toolCalls ?? [];
+    if (
+      calls.some(
+        (call) =>
+          call.function?.name === "create_plan" &&
+          validCreatePlanArgs(call.function.arguments ?? ""),
+      )
+    ) {
+      return true;
+    }
+    const text =
+      typeof message.content === "string"
+        ? message.content
+        : message.content
+            .map((part) => (part.type === "text" ? part.text : ""))
+            .join("\n");
+    return (
+      text.includes("Tool output for create_plan") ||
+      (text.includes("plan_id") && text.includes("plan_markdown"))
+    );
+  });
+}
+
+const SMALL_PLAN_SYSTEM =
+  "You are in Plan mode on a small-context model. Call create_plan only, with no prose before it. Keep title, objective, and summary short. Include 3 to 6 tasks, each with a short title and description, covering every part of the request, plus short risks and test_strategy. Never send empty tasks. If a previous create_plan call failed, call it again with complete tasks instead of asking for clarification.";
+
+export function compactSmallContextPlanMessages(
+  messages: ChatMessage[],
+  mode: string | undefined,
+  effectiveContextLength: number | undefined,
+): ChatMessage[] {
+  if (
+    mode !== "plan" ||
+    !effectiveContextLength ||
+    effectiveContextLength > 8192 ||
+    hasPriorCreatePlan(messages)
+  ) {
+    return messages;
+  }
+  // The full system message carries every tool definition as text and
+  // teaches a fence format that competes with the native create_plan
+  // call. On a small slot that bloats the prompt and the model writes
+  // a prose plan, then an empty tool call. Keep the conversation and
+  // request, replace only the system text with the compact contract.
+  return [
+    { role: "system", content: SMALL_PLAN_SYSTEM },
+    ...messages.filter((message) => message.role !== "system"),
+  ];
+}
+
+function cleanPlanLine(line: string): string {
+  return line
+    .replace(/^\s*(?:[-*]|\d+[.)])\s*/, "")
+    .replace(/\*\*/g, "")
+    .replace(/`/g, "")
+    .trim();
+}
+
+export function salvageCreatePlanArgs(
+  text: string,
+  requestText: string,
+): string | undefined {
+  if (text.trim().length < 200) return undefined;
+  const lines = text.split(/\n+/).map((line) => line.trim()).filter(Boolean);
+  const numbered: string[] = [];
+  const headings: string[] = [];
+  const bullets: string[] = [];
+  let inSteps = false;
+  const stepItems: string[] = [];
+  for (const line of lines) {
+    const heading = line.match(/^#{1,3}\s+(.+)/);
+    if (heading) {
+      inSteps = /implementation|steps|tasks/i.test(heading[1]);
+      if (!/overview|conclusion|risk|summary/i.test(heading[1])) {
+        headings.push(cleanPlanLine(heading[1]));
+      }
+      continue;
+    }
+    if (/^\d+[.)]\s+/.test(line)) {
+      numbered.push(cleanPlanLine(line));
+      if (inSteps) stepItems.push(cleanPlanLine(line));
+    } else if (/^[-*]\s+/.test(line)) {
+      bullets.push(cleanPlanLine(line));
+    }
+  }
+  const jsonTasks = [
+    ...text.matchAll(
+      /"title"\s*:\s*"([^"]{3,80})"\s*,\s*"description"\s*:\s*"([^"]{8,240})"/g,
+    ),
+  ].map((match) => `${match[1]}: ${match[2]}`);
+  const source =
+    jsonTasks.length >= 3
+      ? jsonTasks
+      : stepItems.length >= 3
+        ? stepItems
+        : numbered.length >= 3
+          ? numbered
+          : headings.length >= 3
+            ? headings
+            : bullets;
+  const seen = new Set<string>();
+  const tasks = source
+    .filter((item) => item.length >= 8 && !seen.has(item.toLowerCase()) && seen.add(item.toLowerCase()))
+    .slice(0, 8)
+    .map((item) => {
+      const split = item.match(/^([^:]{3,80}):\s*(.+)$/);
+      return {
+        title: (split ? split[1] : item).slice(0, 80).trim(),
+        description: (split ? split[2] : item).slice(0, 240).trim(),
+      };
+    })
+    .filter((task) => task.title && task.description);
+  if (tasks.length === 0) return undefined;
+  const jsonField = (name: string) =>
+    text.match(new RegExp(`"${name}"\\s*:\\s*"([^"]{3,400})"`))?.[1];
+  const titleLine = lines.find((line) => /^#\s+/.test(line));
+  const summaryLine = lines.find(
+    (line) => !line.startsWith("#") && !/^[-*\d]/.test(line) && line.length >= 40,
+  );
+  return JSON.stringify({
+    title: (jsonField("title") ?? (titleLine ? cleanPlanLine(titleLine.replace(/^#\s+/, "")) : "Structured Plan")).slice(0, 100),
+    objective: (jsonField("objective") ?? requestText.trim()).slice(0, 300) || tasks[0].title,
+    summary: (jsonField("summary") ?? summaryLine ?? tasks.map((task) => task.title).join("; ")).slice(0, 400),
+    tasks,
+    risks: /offline|not run/i.test(text)
+      ? ["Offline or unavailable components stay NOT RUN until verified live."]
+      : [],
+    test_strategy: ["Verify each task against its stated outcome before execution."],
+  });
+}
+
 const PLANNER_TIMEOUT_MS = 180000;
 
 async function maybeRunAutoDelegation(args: {
@@ -137,6 +400,24 @@ async function maybeRunAutoDelegation(args: {
     ),
     configuredTool: configuredDelegateTool,
   });
+  const advertisedTools = (completionOptions.tools ?? []).map(
+    (t) => t.function.name,
+  );
+  const effectiveTools = data.toolAuthorization?.effectiveTools;
+  const activeToolNames = effectiveTools
+    ? advertisedTools.filter((name) => effectiveTools.includes(name))
+    : advertisedTools;
+  appendSessionLog(
+    "decomposition.auto.gate",
+    {
+      allowed: gate.allowed,
+      reason: gate.reason,
+      mode: data.mode,
+      activeTools: activeToolNames,
+      contextLimit: model.effectiveContextLength ?? model.knownContextLength,
+    },
+    data.sessionId,
+  );
   const alreadyDelegated = hasAutoDelegationInCurrentTurn(describedMessages);
   const toolCallId = autoDelegationIdForCurrentTurn(
     data.sessionId,
@@ -167,6 +448,9 @@ async function maybeRunAutoDelegation(args: {
           ) / 4,
         ),
         contextLimit: model.effectiveContextLength ?? model.knownContextLength,
+        activeToolNames,
+        onLog: (event, detail) =>
+          appendSessionLog(event, detail, data.sessionId),
         planner: async (repair) => {
           const plannerController = new AbortController();
           const onParentAbort = () => plannerController.abort();
@@ -182,7 +466,11 @@ async function maybeRunAutoDelegation(args: {
               [
                 {
                   role: "user",
-                  content: buildPlannerPrompt(requestText, repair),
+                  content: buildPlannerPrompt(
+                    requestText,
+                    repair,
+                    activeToolNames,
+                  ),
                 },
               ],
               plannerController.signal,
@@ -233,7 +521,7 @@ async function maybeRunAutoDelegation(args: {
               abortSignal: abortController.signal,
               sessionId: data.sessionId,
               autonomousOptedIn: toolAuthorization.autonomousOptedIn === true,
-              internalOptions: { waitForCompletion: true },
+              internalOptions: { waitForCompletion: true, autoFleet: true },
               onPartialOutput,
             },
           );
@@ -249,6 +537,17 @@ async function maybeRunAutoDelegation(args: {
           void ide.showToast("info", notice).catch(() => undefined);
         },
       });
+      appendSessionLog(
+        "decomposition.auto.outcome",
+        {
+          mode: auto.mode,
+          outcome: auto.outcome,
+          workersStarted: auto.workersStarted,
+          failures: auto.failures,
+          notice: auto.notice,
+        },
+        data.sessionId,
+      );
       const injected = buildAutoDelegationContextMessages(auto, toolCallId);
       if (injected.length > 0) {
         const insertAt =
@@ -289,7 +588,8 @@ export async function* llmStreamChat(
     void TTS.kill();
   }
 
-  const { completionOptions, messageOptions } = msg.data;
+  const { messageOptions } = msg.data;
+  const completionOptions = { ...msg.data.completionOptions, affinitySessionId: msg.data.sessionId };
   if (msg.data.toolAuthorization) {
     bindSessionToolAuthorization(msg.data.sessionId, {
       sessionMode: msg.data.mode,
@@ -389,8 +689,60 @@ export async function* llmStreamChat(
     // Same assembly API as llm/compileChat; idempotent, so GUI
     // precompiled messages (already injected) are not injected twice,
     // while direct streamChat callers still get memory.
-    const gen = model.streamChat(
+    completionOptions.tools = toolsForSmallContext(
+      completionOptions.tools,
+      msg.data.mode,
+      model.effectiveContextLength ?? model.knownContextLength,
       messages,
+    );
+    const planToolAllowed =
+      !msg.data.toolAuthorization?.effectiveTools ||
+      msg.data.toolAuthorization.effectiveTools.includes("create_plan");
+    if (
+      msg.data.mode === "plan" &&
+      planToolAllowed &&
+      (model.effectiveContextLength ?? model.knownContextLength ?? 0) > 0 &&
+      (model.effectiveContextLength ?? model.knownContextLength ?? 0) <= 8192 &&
+      !completionOptions.tools?.some(
+        (tool) => tool.function.name === "create_plan",
+      )
+    ) {
+      // The GUI sends Plan tools as system text, not native tools, so
+      // a small model has no native create_plan to call and writes
+      // prose instead. Offer the compact native tool directly.
+      completionOptions.tools = toolsForSmallContext(
+        [createPlanTool],
+        "plan",
+        model.effectiveContextLength ?? model.knownContextLength,
+        messages,
+      );
+    }
+    completionOptions.toolChoice =
+      toolChoiceForSmallContext(
+        completionOptions.tools,
+        msg.data.mode,
+        model.effectiveContextLength ?? model.knownContextLength,
+        messages,
+      ) ?? completionOptions.toolChoice;
+    const effectiveContextLength =
+      model.effectiveContextLength ?? model.knownContextLength;
+    const sentMessages = compactSmallContextPlanMessages(
+      messages,
+      msg.data.mode,
+      effectiveContextLength,
+    );
+    const smallPlanRequired =
+      planToolAllowed &&
+      msg.data.mode === "plan" &&
+      !!effectiveContextLength &&
+      effectiveContextLength <= 8192 &&
+      (!completionOptions.tools?.length ||
+        completionOptions.tools.some(
+          (tool) => tool.function.name === "create_plan",
+        )) &&
+      !hasPriorCreatePlan(messages);
+    const gen = model.streamChat(
+      sentMessages,
       abortController.signal,
       completionOptions,
       window && model instanceof Ollama
@@ -398,6 +750,9 @@ export async function* llmStreamChat(
         : messageOptions,
     );
     let partialCompletion = "";
+    let bufferedPlanCall:
+      | { id: string; arguments: string }
+      | undefined;
     let partialUsage: PromptLog["usage"];
     let partialMetrics: PromptLog["metrics"];
     let pending = gen.next();
@@ -443,6 +798,36 @@ export async function* llmStreamChat(
       }
       if (next.done) {
         promptLog = next.value;
+        if (smallPlanRequired) {
+          const salvaged =
+            bufferedPlanCall &&
+            !validCreatePlanArgs(bufferedPlanCall.arguments)
+              ? salvageCreatePlanArgs(partialCompletion, requestText)
+              : !bufferedPlanCall
+                ? salvageCreatePlanArgs(partialCompletion, requestText)
+                : undefined;
+          console.warn(
+            `akho small-plan salvage buffered=${!!bufferedPlanCall} salvaged=${!!salvaged} partialChars=${partialCompletion.length} tools=${completionOptions.tools?.length ?? 0}`,
+          );
+          if (bufferedPlanCall || salvaged) {
+            yield {
+              role: "assistant",
+              content: "",
+              toolCalls: [
+                {
+                  id:
+                    bufferedPlanCall?.id ??
+                    `salvaged-create-plan-${msg.data.sessionId ?? "session"}`,
+                  type: "function" as const,
+                  function: {
+                    name: "create_plan",
+                    arguments: salvaged ?? bufferedPlanCall!.arguments,
+                  },
+                },
+              ],
+            } as ChatMessage;
+          }
+        }
         break;
       }
       if (next.value.role === "assistant") {
@@ -456,7 +841,36 @@ export async function* llmStreamChat(
           partialMetrics = next.value.metrics;
         }
       }
-      yield next.value;
+      if (
+        smallPlanRequired &&
+        next.value.role === "assistant" &&
+        next.value.toolCalls?.some(
+          (call) => call.function?.name === "create_plan",
+        )
+      ) {
+        for (const call of next.value.toolCalls) {
+          if (call.function?.name !== "create_plan") continue;
+          bufferedPlanCall = {
+            id: call.id ?? bufferedPlanCall?.id ?? "create-plan",
+            arguments:
+              (bufferedPlanCall?.arguments ?? "") +
+              (call.function.arguments ?? ""),
+          };
+        }
+        const rest = next.value.toolCalls.filter(
+          (call) => call.function?.name !== "create_plan",
+        );
+        if (
+          (typeof next.value.content === "string" && next.value.content) ||
+          rest.length > 0 ||
+          next.value.usage ||
+          next.value.metrics
+        ) {
+          yield { ...next.value, toolCalls: rest } as ChatMessage;
+        }
+      } else {
+        yield next.value;
+      }
       pending = gen.next();
     }
     if (config.experimental?.readResponseTTS && promptLog.completion?.trim()) {
