@@ -303,7 +303,9 @@ export function addCustomProviderModel(
 
   const modelEntry: Record<string, unknown> = {
     name: requestedName,
-    provider: input.provider === "ollama" ? "ollama" : "openai",
+    provider: ["ollama", "llamarack", "llama.cpp"].includes(input.provider ?? "")
+      ? input.provider
+      : "openai",
     model: input.model.trim(),
     apiBase,
     ...(secretRef ? { apiKey: secretRef } : {}),

@@ -1,4 +1,13 @@
 import { modelSelectionKey } from "../internal/llm/modelSelection";
+import {
+  isLegacyProvider,
+  isPreferredProvider,
+  providerPriorityRank,
+} from "../internal/llm/modelKind";
+import {
+  endpointKindRank,
+  globalInferenceRegistry,
+} from "../internal/subagents/multiMachineInference";
 import { ModelRole } from "./yaml-schema";
 
 import { ContinueConfig, ILLM } from "..";
@@ -63,9 +72,40 @@ export function rectifySelectedModelsFromGlobalContext(
     }
 
     if (!newModel && continueConfig.modelsByRole[role].length > 0) {
+      const models = continueConfig.modelsByRole[role];
+      const available = models
+        .filter((m) => !m.unavailable)
+        .sort(
+          (a, b) =>
+            providerPriorityRank(a.providerName, a.apiBase, a.origin, a.originName) -
+            providerPriorityRank(b.providerName, b.apiBase, b.origin, b.originName),
+        );
+      const allowLegacy =
+        continueConfig.experimental?.modelRouting
+          ?.allowLegacyProviderFallback === true;
+      const preferredPresent =
+        models.some((m) => isPreferredProvider(m.providerName)) ||
+        (role === "chat" &&
+          globalInferenceRegistry
+            .snapshot()
+            .endpoints.some((e) => endpointKindRank(e.kind) === 0));
+      const preferredAvailable = available.some((m) =>
+        isPreferredProvider(m.providerName),
+      );
+      const pool =
+        role === "chat" && preferredPresent && !preferredAvailable && !allowLegacy
+          ? available.filter(
+              (m) =>
+                !isLegacyProvider(m.providerName) &&
+                providerPriorityRank(m.providerName, m.apiBase, m.origin, m.originName) < 3,
+            )
+          : available;
       newModel =
-        continueConfig.modelsByRole[role].find((m) => !m.unavailable) ??
-        continueConfig.modelsByRole[role][0];
+        pool[0] ??
+        models.find((m) => isPreferredProvider(m.providerName)) ??
+        (preferredPresent && role === "chat" && !allowLegacy
+          ? null
+          : models[0]);
     }
 
     if (

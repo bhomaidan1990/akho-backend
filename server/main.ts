@@ -133,9 +133,7 @@ export function loadOptions(
         ? ollamaRaw
         : `http://${ollamaRaw}`
       ).replace(/\/+$/, "")
-    : hostRoot === "/host"
-      ? "http://host.docker.internal:11434"
-      : "http://127.0.0.1:11434";
+    : "";
   const sshConfigPath = resolve(
     env.AKHO_SSH_CONFIG ?? join(env.HOME ?? "/tmp", ".ssh", "config"),
   );

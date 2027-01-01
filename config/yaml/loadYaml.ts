@@ -308,7 +308,20 @@ export async function configYamlToContinueConfig(options: {
   }
 
   snapshotProviderModels(
-    Object.values(continueConfig.modelsByRole).flat() as never[],
+    [
+      ...Object.values(continueConfig.modelsByRole).flat(),
+      ...(config.models ?? [])
+        .filter((model) => model.model === "AUTODETECT")
+        .map((model) => ({
+          model: model.model,
+          title: model.name,
+          providerName: model.provider,
+          apiBase: model.apiBase,
+          origin: (model as { origin?: string }).origin,
+          originName: (model as { originName?: string }).originName,
+          unavailable: true,
+        })),
+    ] as never[],
     undefined,
     Date.now(),
     (model) => modelSelectionKey(model as never),

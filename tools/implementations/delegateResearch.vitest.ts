@@ -1231,3 +1231,17 @@ describe("measured fleet placement majority", () => {
     expect(picks.filter((pick) => pick === "local").length).toBe(1);
   });
 });
+
+describe("fleet provider priority", () => {
+  it("auto fleet chooses preferred over legacy and does not silently fall back", async () => {
+    const { chooseFleetModel } = await import("./delegateResearch");
+    const base = { capabilities: { tools: true }, getConfigurationStatus: () => LLMConfigurationStatuses.VALID, trainedContextLength: 128000, knownContextLength: 32768 };
+    const legacy = { ...base, title: "legacy", model: "m-legacy", providerName: "ollama", apiBase: "http://127.0.0.1:18100", origin: "ssh", originName: "remote-box" };
+    const preferred = { ...base, title: "preferred", model: "m-pref", providerName: "llamarack", apiBase: "http://llamarack:8000/v1/" };
+    const args = { task: { budget: { contextTokens: 32768 } }, assignedByMachine: new Map(), capacityForMachine: () => 4, workerCount: 3 };
+    expect(chooseFleetModel({ ...args, models: [legacy, preferred] as never, selected: preferred as never })).toBe(preferred);
+    const down = { ...preferred, unavailable: true };
+    expect(chooseFleetModel({ ...args, models: [legacy, down] as never, selected: preferred as never })).toBe(preferred);
+    expect(chooseFleetModel({ ...args, models: [legacy, down] as never, selected: legacy as never })).toBe(legacy);
+  });
+});

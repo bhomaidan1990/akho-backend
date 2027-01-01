@@ -36,9 +36,15 @@ import {
   WorkerStatus,
 } from "../../internal/subagents/workerResult";
 import {
+  endpointKindRank,
   globalInferenceRegistry,
   providerEndpointId,
 } from "../../internal/subagents/multiMachineInference";
+import {
+  isLegacyProvider,
+  isPreferredProvider,
+  providerPriorityRank,
+} from "../../internal/llm/modelKind";
 import { readFleetBlockers } from "../../subagents/fleetBlockers";
 import { LLMConfigurationStatuses } from "../../internal/llm/constants";
 
@@ -165,7 +171,11 @@ function fleetModelEligible(llm: ILLM, selected: ILLM): boolean {
   }
 }
 
-export function fleetPlacementModels(models: ILLM[], selected: ILLM): ILLM[] {
+export function fleetPlacementModels(
+  models: ILLM[],
+  selected: ILLM,
+  allowLegacyFallback = false,
+): ILLM[] {
   const byKey = new Map<string, ILLM[]>();
   for (const llm of models) {
     const key = modelSelectionKey(llm);
@@ -176,7 +186,19 @@ export function fleetPlacementModels(models: ILLM[], selected: ILLM): ILLM[] {
     const selectedInGroup = group.filter((llm) => llm === selected);
     return selectedInGroup.length === 1 ? selectedInGroup : [];
   });
-  const eligible = unique.filter((llm) => fleetModelEligible(llm, selected));
+  let eligible = unique.filter((llm) => fleetModelEligible(llm, selected));
+  const preferredPresent =
+    models.some((llm) => isPreferredProvider(llm.providerName)) ||
+    globalInferenceRegistry
+      .snapshot()
+      .endpoints.some((e) => endpointKindRank(e.kind) === 0);
+  if (
+    preferredPresent &&
+    !allowLegacyFallback &&
+    !isLegacyProvider(selected.providerName)
+  ) {
+    eligible = eligible.filter((llm) => !isLegacyProvider(llm.providerName));
+  }
   if (!eligible.includes(selected) && fleetModelEligible(selected, selected)) {
     eligible.push(selected);
   }
@@ -199,11 +221,12 @@ export function autoFleetEnabled(args: {
   modelRoutingEnabled?: boolean;
   models: ILLM[];
   selected: ILLM;
+  allowLegacyFallback?: boolean;
 }): boolean {
   if (args.internalAutoFleet !== undefined) return args.internalAutoFleet;
   if (args.modelRoutingEnabled) return false;
   const machines = new Set(
-    fleetPlacementModels(args.models, args.selected).map(fleetMachineForModel),
+    fleetPlacementModels(args.models, args.selected, args.allowLegacyFallback).map(fleetMachineForModel),
   );
   machines.delete("");
   return machines.size >= 2;
@@ -217,8 +240,13 @@ export function chooseFleetModel(args: {
   capacityForMachine: (machine: string, llm: ILLM) => number;
   workerCount?: number;
   minContextTokens?: number;
+  allowLegacyFallback?: boolean;
 }): ILLM {
-  const candidates = fleetPlacementModels(args.models, args.selected);
+  const candidates = fleetPlacementModels(
+    args.models,
+    args.selected,
+    args.allowLegacyFallback,
+  );
   const byMachine = new Map<string, ILLM[]>();
   for (const llm of candidates) {
     const machine = fleetMachineForModel(llm);
@@ -256,6 +284,8 @@ export function chooseFleetModel(args: {
         const measuredA = measuredCapacityForModel(a, args.minContextTokens);
         const measuredB = measuredCapacityForModel(b, args.minContextTokens);
         return (
+          providerPriorityRank(a.providerName, a.apiBase, a.origin, a.originName) -
+            providerPriorityRank(b.providerName, b.apiBase, b.origin, b.originName) ||
           measuredB.score - measuredA.score ||
           measuredB.allocatedTokens - measuredA.allocatedTokens ||
           (fleetModelContext(b) ?? 0) - (fleetModelContext(a) ?? 0) ||
@@ -277,6 +307,7 @@ export function chooseFleetModel(args: {
         load: assigned / capacity,
         assigned,
         capacity,
+        providerRank: providerPriorityRank(sorted[0].providerName, sorted[0].apiBase, sorted[0].origin, sorted[0].originName),
         score: measured.score,
         slots: measured.slots,
       };
@@ -291,6 +322,7 @@ export function chooseFleetModel(args: {
         // Measured capacity breaks load ties toward the stronger
         // device, so it naturally takes the majority of workers.
         b.capacity - a.capacity ||
+        a.providerRank - b.providerRank ||
         b.score - a.score ||
         a.assigned - b.assigned ||
         // Multi-worker ties keep the selected coordinator free for
@@ -371,6 +403,9 @@ export const delegateResearchImpl: ToolImpl = async (args, extras) => {
         extras.config.experimental?.enableModelRouting === true,
       models: fleetModels,
       selected: extras.llm,
+      allowLegacyFallback:
+        extras.config.experimental?.modelRouting
+          ?.allowLegacyProviderFallback,
     });
     const assignedByMachine = new Map<string, number>();
     const attemptTasks = tasks
@@ -386,6 +421,9 @@ export const delegateResearchImpl: ToolImpl = async (args, extras) => {
               },
               models: fleetModels,
               selected: extras.llm,
+              allowLegacyFallback:
+                extras.config.experimental?.modelRouting
+                  ?.allowLegacyProviderFallback,
               assignedByMachine,
               workerCount: tasks.length,
               minContextTokens: workerMinContextTokens(extras.config),
@@ -685,6 +723,8 @@ async function delegatePlanImpl(
       extras.config.experimental?.enableModelRouting === true,
     models: fleetModels(),
     selected: extras.llm,
+    allowLegacyFallback:
+      extras.config.experimental?.modelRouting?.allowLegacyProviderFallback,
   });
   const parallelEnabled =
     autoFleet ||
@@ -738,7 +778,12 @@ async function delegatePlanImpl(
     if (existing) {
       if (
         !autoFleet ||
-        fleetPlacementModels(fleetModels(), extras.llm).includes(
+        fleetPlacementModels(
+          fleetModels(),
+          extras.llm,
+          extras.config.experimental?.modelRouting
+            ?.allowLegacyProviderFallback,
+        ).includes(
           existing.llm,
         )
       ) {
@@ -793,6 +838,9 @@ async function delegatePlanImpl(
         task,
         models: fleetModels(),
         selected: extras.llm,
+        allowLegacyFallback:
+          extras.config.experimental?.modelRouting
+            ?.allowLegacyProviderFallback,
         assignedByMachine,
         workerCount: validation.plan.subtasks.length,
         minContextTokens: workerMinContextTokens(extras.config),

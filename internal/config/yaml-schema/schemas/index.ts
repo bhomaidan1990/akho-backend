@@ -132,6 +132,7 @@ export const experimentalConfigYamlSchema = z.object({
       allowedOrigins: z
         .array(z.enum(["local", "ssh", "remote", "cloud", "unknown"]))
         .optional(),
+      allowLegacyProviderFallback: z.boolean().optional(),
       maxCost: z.number().nonnegative().optional(),
       maxPricingAgeDays: z.number().nonnegative().optional(),
     })

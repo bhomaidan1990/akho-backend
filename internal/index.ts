@@ -1881,6 +1881,7 @@ export interface ExperimentalConfig {
     taskType?: "simple" | "standard" | "complex";
     risk?: "low" | "normal" | "high";
     allowedOrigins?: Array<"local" | "ssh" | "remote" | "cloud" | "unknown">;
+    allowLegacyProviderFallback?: boolean;
     maxCost?: number;
     maxPricingAgeDays?: number;
   };

@@ -66,6 +66,7 @@ describe("toRoutableModel", () => {
       contextLength: 32768,
       capabilities: { toolUse: true, imageInput: true },
       healthy: true,
+      providerRank: 1,
     });
     expect(
       toRoutableModel(

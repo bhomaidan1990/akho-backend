@@ -16,10 +16,10 @@ The backend binds localhost by default in compose. Workspace access is
 equivalent to shell access: never expose it publicly without auth and TLS.
 Provider keys entered in Settings go to the backend secret store
 (encrypted at rest, injected into engine processes, never returned by the
-API). `OLLAMA_URL` defaults to `http://host.docker.internal:11434` in
-Compose; the meta repo `make up` forwards a loopback-only host Ollama to
-the Compose bridge automatically, so no manual Ollama, origin, or port
-configuration is needed. Compose mounts the host filesystem at `/host`
+API). The default local inference route is LlamaRack/llama.cpp
+discovery. Ollama is legacy explicit only: set `OLLAMA_URL` or configure
+an Ollama provider in Settings to use it; no Ollama route is injected
+by default. Compose mounts the host filesystem at `/host`
 (`AKHO_HOST_MOUNT`, default `/`) and the SSH config read-only. Warning:
 opening a folder makes it writable by the agent wherever your OS user
 permissions allow, including system folders and SSH keys under your home.

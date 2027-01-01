@@ -1,7 +1,7 @@
 import { globalAdmissionManager, ReservationManager } from "./admission";
 import { measuredContextSlots } from "./workerResult";
 
-export type InferenceEndpointKind = "llamarack" | "ollama" | "cloud" | "local-swarm" | "other";
+export type InferenceEndpointKind = "llamarack" | "llama.cpp" | "ollama" | "cloud" | "local-swarm" | "other";
 export interface InferenceDevice {
   id: string; resourceId?: string; index?: number; name?: string; connected?: boolean; healthy?: boolean;
   capacity?: number; parallelSlots?: number; active: number; queueDepth?: number; latencyMs?: number;
@@ -27,6 +27,7 @@ export interface InferenceRouteRequest {
   modelId?: string; selectionId?: string; capability?: string; minContextTokens?: number;
   minVramFreeMiB?: number; contextTokens?: number; vramMiB?: number; fairnessKey?: string;
   kind?: InferenceEndpointKind; deviceId?: string; endpointId?: string; instanceId?: string;
+  allowLegacyFallback?: boolean;
   affinityDeviceId?: string; sessionId?: string; wait?: boolean; queueTimeoutMs?: number;
   affinityTtlMs?: number; scratch?: Record<string, string>;
   excludeRoutes?: string[]; expireAffinityOnFailure?: boolean; routeHealthy?: boolean;
@@ -45,7 +46,10 @@ export function routeKeyParts(endpointId: string, deviceId?: string, instanceId?
 export function routeKey(route: Pick<InferenceRoute, "endpoint" | "device" | "model" | "instanceId">): string {
   return routeKeyParts(route.endpoint.id, route.device?.id, route.instanceId ?? route.model.instanceId, route.model.id);
 }
-const LOCAL_KINDS = new Set<InferenceEndpointKind>(["llamarack", "ollama", "local-swarm"]);
+const LOCAL_KINDS = new Set<InferenceEndpointKind>(["llamarack", "llama.cpp", "ollama", "local-swarm"]);
+export function endpointKindRank(kind: InferenceEndpointKind): number {
+  return kind === "llamarack" || kind === "llama.cpp" || kind === "local-swarm" ? 0 : kind === "ollama" ? 2 : kind === "cloud" ? 3 : 1;
+}
 const validCapacity = (value: number | undefined) =>
   value !== undefined && Number.isInteger(value) && value >= 1 && value <= 64 ? value : undefined;
 export function routePools(route: InferenceRoute): Array<{ poolKey: string; capacity: number }> {
@@ -265,9 +269,19 @@ export class MultiMachineInferenceRegistry {
       .map((m) => ({ endpointId: e.id, deviceId: m.deviceIds?.[0], instanceId: m.instanceId, modelId: m.id, idleSince: m.idleSince! })))
       .sort((a, b) => a.idleSince - b.idleSince);
   }
+  legacyFallbackBlocked(request: InferenceRouteRequest, now = Date.now()): boolean {
+    if (request.allowLegacyFallback || request.kind === "ollama" || request.endpointId || request.selectionId) return false;
+    const all = [...this.endpoints.values()];
+    const preferred = all.filter((e) => endpointKindRank(e.kind) === 0);
+    if (!preferred.length || preferred.some((e) => valid(e, now))) return false;
+    return all.some((e) => e.kind === "ollama" && valid(e, now));
+  }
   route(request: InferenceRouteRequest, now = Date.now(), exclude = new Set<string>()): InferenceRoute | undefined {
     const routes: InferenceRoute[] = [];
+    const preferredPresent = [...this.endpoints.values()].some((e) => endpointKindRank(e.kind) === 0);
+    const explicitLegacy = request.kind === "ollama" || !!request.endpointId || !!request.selectionId;
     for (const endpoint of this.list(now)) {
+      if (endpoint.kind === "ollama" && preferredPresent && !request.allowLegacyFallback && !explicitLegacy) continue;
       if (exclude.has(endpoint.id) || (request.endpointId && endpoint.id !== request.endpointId) || (request.kind && endpoint.kind !== request.kind)) continue;
       for (const model of endpoint.models) {
         if (request.modelId && model.id !== request.modelId) continue;
@@ -323,11 +337,11 @@ export class MultiMachineInferenceRegistry {
           const score = (request.priority === "interactive" ? latency / 100 : latency / 1000) + load * 100 + queue * 10 + fairness - contextBonus - affinityBonus - capacityBonus;
           routes.push({ endpoint, model, device, instanceId: model.instanceId, instanceCapacity, effectiveCapacity, score,
             provenance: { endpointId: endpoint.id, deviceId: device?.id, instanceId: model.instanceId, modelId: model.id, selectionId: model.selectionId },
-            reason: `endpoint ${endpoint.id}${device ? ` device ${device.id}` : ""}${model.instanceId ? ` instance ${model.instanceId}` : ""} model ${model.id} load ${active}/${capacity ?? "unknown"} measuredSlots ${measured?.measuredSlots ?? "unknown"} requestedContext ${requestedContext || "unknown"} weights ${model.modelWeightsMiB ?? "unknown"} MiB KV ${model.kvCacheBytesPerToken ?? "unknown"} bytes/token VRAM free ${free ?? "unknown"}/${device?.vramTotalMiB ?? endpoint.vramTotalMiB ?? "unknown"} MiB queue ${queue} latency ${latency}ms` });
+            reason: `endpoint ${endpoint.id} kind ${endpoint.kind}${device ? ` device ${device.id}` : ""}${model.instanceId ? ` instance ${model.instanceId}` : ""} model ${model.id} load ${active}/${capacity ?? "unknown"} measuredSlots ${measured?.measuredSlots ?? "unknown"} requestedContext ${requestedContext || "unknown"} weights ${model.modelWeightsMiB ?? "unknown"} MiB KV ${model.kvCacheBytesPerToken ?? "unknown"} bytes/token VRAM free ${free ?? "unknown"}/${device?.vramTotalMiB ?? endpoint.vramTotalMiB ?? "unknown"} MiB queue ${queue} latency ${latency}ms` });
         }
       }
     }
-    const route = routes.sort((a, b) => a.score - b.score || routeKey(a).localeCompare(routeKey(b)) || (a.model.selectionId ?? "").localeCompare(b.model.selectionId ?? ""))[0];
+    const route = routes.sort((a, b) => endpointKindRank(a.endpoint.kind) - endpointKindRank(b.endpoint.kind) || a.score - b.score || routeKey(a).localeCompare(routeKey(b)) || (a.model.selectionId ?? "").localeCompare(b.model.selectionId ?? ""))[0];
     if (route) {
       this.lastRoutes = [...this.lastRoutes.slice(-19), { endpointId: route.endpoint.id, deviceId: route.device?.id, instanceId: route.instanceId, modelId: route.model.id, reason: route.reason, at: now }];
     }
@@ -541,7 +555,9 @@ export class FleetScheduler {
       this.queue.push(entry as FleetEntry<unknown>);
       this.pump();
       if (!entry.settled && request.wait === false && this.queue.includes(entry as FleetEntry<unknown>)) {
-        this.settle(entry as FleetEntry<unknown>, entry.lastError ?? new Error("No connected healthy inference endpoint satisfies the request."));
+        this.settle(entry as FleetEntry<unknown>, entry.lastError ?? new Error(this.registry.legacyFallbackBlocked(request, this.now())
+          ? "Preferred local inference provider is disconnected and legacy Ollama fallback is not enabled. Reconnect it, explicitly select Ollama, or enable allowLegacyProviderFallback."
+          : "No connected healthy inference endpoint satisfies the request."));
       }
     });
   }
@@ -737,26 +753,27 @@ export function snapshotProviderModels(
 ): void {
   const grouped = new Map<string, InferenceEndpoint>();
   for (const model of models) {
-    if (!model.model || model.model === "AUTODETECT") continue;
+    if (!model.model) continue;
+    const unavailable = model.unavailable || model.model === "AUTODETECT";
     const id = providerEndpointId(model);
-    const kind: InferenceEndpointKind = model.providerName === "llamarack" ? "llamarack" : model.providerName === "ollama" ? "ollama" : model.origin === "ssh" ? "other" : "cloud";
+    const kind: InferenceEndpointKind = model.providerName === "llamarack" ? "llamarack" : model.providerName === "llama.cpp" ? "llama.cpp" : model.providerName === "local-swarm" ? "local-swarm" : model.providerName === "ollama" ? "ollama" : model.origin === "ssh" ? "other" : "cloud";
     const endpoint = grouped.get(id) ?? {
-      id, kind, connected: !model.unavailable, healthy: !model.unavailable,
+      id, kind, connected: !unavailable, healthy: !unavailable,
       models: [], capacity: model.inferenceCapacity, active: 0,
       latencyMs: model.inferenceLatencyMs, vramFreeMiB: model.vramFreeMiB,
       vramTotalMiB: model.vramTotalMiB, observedAt: now, source: "provider-discovery",
       providerId: model.providerName, origin: model.originName ?? model.origin,
       devices: model.inferenceDevices ?? model.detectedDevices ?? model.routing?.devices?.map((d) => ({ ...d, active: d.active ?? 0 })),
     };
-    endpoint.connected = endpoint.connected || !model.unavailable;
-    endpoint.healthy = endpoint.healthy || !model.unavailable;
+    endpoint.connected = endpoint.connected || !unavailable;
+    endpoint.healthy = endpoint.healthy || !unavailable;
     const incomingDevices = model.inferenceDevices ?? model.detectedDevices ?? model.routing?.devices?.map((d) => ({ ...d, active: d.active ?? 0 }));
     if (incomingDevices?.length) {
       const byId = new Map((endpoint.devices ?? []).map((d) => [d.id, d]));
       for (const d of incomingDevices) byId.set(d.id, { ...byId.get(d.id), ...d });
       endpoint.devices = [...byId.values()];
     }
-    if (!model.unavailable && !endpoint.models.some((m) => m.selectionId === selectionIdFor(model))) {
+    if (!unavailable && !endpoint.models.some((m) => m.selectionId === selectionIdFor(model))) {
       endpoint.models.push({
         id: model.model, selectionId: selectionIdFor(model), instanceId: model.instanceId ?? model.routing?.instanceId,
         contextTokens: model.knownContextLength,
@@ -794,5 +811,10 @@ export function snapshotProviderModels(
       !model.selectionId || selectionOwners.get(model.selectionId)?.size === 1);
     if (!endpoint.models.length) { endpoint.connected = false; endpoint.healthy = false; }
   }
-  registry.replaceSource("provider-discovery", [...grouped.values()]);
+  const endpoints = [...grouped.values()].filter((endpoint) =>
+    endpoint.models.length > 0 ||
+    ![...grouped.values()].some((other) =>
+      other !== endpoint && other.providerId === endpoint.providerId &&
+      other.origin === endpoint.origin && other.models.length > 0));
+  registry.replaceSource("provider-discovery", endpoints);
 }

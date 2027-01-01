@@ -283,3 +283,33 @@ export function isModelKindClass(value: unknown): value is ModelKindClass {
 export function normalizeModelKindClass(value: unknown): ModelKindClass {
   return isModelKindClass(value) ? value : "unknown";
 }
+
+const PREFERRED_PROVIDERS = new Set(["llamarack", "llama.cpp", "local-swarm"]);
+
+export function isPreferredProvider(provider?: string | null): boolean {
+  return PREFERRED_PROVIDERS.has(normalizeProvider(provider));
+}
+
+export function isLegacyProvider(provider?: string | null): boolean {
+  return normalizeProvider(provider) === "ollama";
+}
+
+export function providerPriorityRank(
+  provider?: string | null,
+  apiBase?: string | null,
+  origin?: string | null,
+  originName?: string | null,
+): number {
+  const normalized = normalizeProvider(provider);
+  if (PREFERRED_PROVIDERS.has(normalized)) return 0;
+  if (normalized === "ollama") return 2;
+  const location = deriveModelKindClass({
+    provider,
+    apiBase,
+    origin,
+    originName,
+  }).split("/")[0];
+  if (location === "cloud") return 3;
+  if (location === "unknown" && CLOUD_PROVIDERS.has(normalized)) return 3;
+  return 1;
+}

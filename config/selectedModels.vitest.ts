@@ -118,3 +118,13 @@ it("stale explicit SSH selection creates no placeholder when machine publishes z
   // fallback or a placeholder while the machine is disconnected.
   expect(selections.update).not.toHaveBeenCalled();
 });
+
+it("default selection prefers llama.cpp/LlamaRack over legacy Ollama, explicit stored wins", () => {
+  const legacy = { title: "Legacy", model: "m1", providerName: "ollama", apiBase: "http://127.0.0.1:11434" };
+  const preferred = { title: "Preferred", model: "m2", providerName: "llamarack", apiBase: "http://llamarack:8000/v1/" };
+  const cfg = { modelsByRole: { chat: [legacy, preferred], autocomplete: [], apply: [], edit: [], embed: [], rerank: [] }, selectedModelByRole: {} } as unknown as ContinueConfig;
+  selections.get.mockReturnValue({});
+  expect(rectifySelectedModelsFromGlobalContext(cfg, "desktop").selectedModelByRole.chat).toBe(preferred);
+  selections.get.mockReturnValue({ desktop: { chat: "Legacy" } });
+  expect(rectifySelectedModelsFromGlobalContext(cfg, "desktop").selectedModelByRole.chat).toBe(legacy);
+});

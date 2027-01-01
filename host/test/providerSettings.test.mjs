@@ -298,7 +298,7 @@ test(
         assert.ok(args.includes("-tt"));
         assert.deepEqual(args.slice(-2), [
           "gpu-box",
-          "exec env OLLAMA_HOST=127.0.0.1:11435 ollama serve",
+          "exec env OLLAMA_HOST=127.0.0.1:11435 OLLAMA_NUM_PARALLEL=1 OLLAMA_MAX_LOADED_MODELS=1 ollama serve",
         ]);
         const route = args[args.indexOf("-L") + 1];
         assert.match(route, /^127\.0\.0\.1:\d+:127\.0\.0\.1:11435$/);
@@ -635,7 +635,7 @@ test("no keychain: edit rotation is session-only with warning, no plaintext anyw
   }
 });
 
-test("duplicate default Ollama is not emitted twice; key is trimmed", async () => {
+test("explicit Ollama emitted once beside default LlamaRack; key is trimmed", async () => {
   const { dir, store } = tempStore(true);
   try {
     const added = await saveProviderSettings(
@@ -657,7 +657,9 @@ test("duplicate default Ollama is not emitted twice; key is trimmed", async () =
       "Continue Desktop",
       "http://localhost:11434",
     );
-    assert.equal(yaml.match(/AUTODETECT/g).length, 1);
+    assert.equal(yaml.match(/AUTODETECT/g).length, 2);
+    assert.equal(yaml.match(/provider: ollama/g).length, 1);
+    assert.equal(yaml.match(/provider: llamarack/g).length, 1);
     assert.doesNotMatch(yaml, /^context:/m);
     assert.doesNotMatch(yaml, /provider: (folder|tree|web|docs|codebase)\b/);
     assert.match(yaml, /apiKey: \$\{\{ secrets\./);
@@ -1415,4 +1417,13 @@ test("Ollama probe timeout is offline, distinct from SSH auth failure", async (t
   t.after(() => tunnel.stop());
   const status = await waitForStatus(tunnel, (s) => s.state === "offline");
   assert.match(status.detail, /No Ollama response/);
+});
+
+test("default route is LlamaRack autodetect, Ollama only when explicitly configured", () => {
+  const { store } = tempStore(true);
+  const models = parseYaml(appConfigYaml([], store, "http://host.docker.internal:11434")).models;
+  assert.equal(models.some((m) => m.provider === "ollama"), false);
+  assert.deepEqual(models.filter((m) => m.provider === "llamarack").map((m) => m.model), ["AUTODETECT"]);
+  const explicit = parseYaml(appConfigYaml([{ id: "o1", provider: "ollama", title: "Legacy", models: [], apiBase: "http://127.0.0.1:11434" }], store)).models;
+  assert.equal(explicit.some((m) => m.provider === "ollama"), true);
 });

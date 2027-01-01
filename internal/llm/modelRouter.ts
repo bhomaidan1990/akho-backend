@@ -27,6 +27,7 @@ export interface RoutableModel {
   };
   healthy?: boolean;
   inferenceScore?: number;
+  providerRank?: number;
 }
 
 export type RoutingTaskType = "simple" | "standard" | "complex";
@@ -50,6 +51,7 @@ export interface RoutingRequirements {
   advisoryTier?: ModelTier;
   advisoryScore?: number;
   allowedOrigins?: ModelOrigin[];
+  allowLegacyFallback?: boolean;
   maxCost?: number;
   cloudApproved?: boolean;
   cloudApproval?: CloudApprovalState;
@@ -588,7 +590,7 @@ export function routeModel(input: RoutingInput): RoutingDecision {
     // behavior and intentionally does not validate capabilities, cloud
     // approval, or stale explicit/pinned references. Strict checks apply
     // only when routing is enabled.
-    const model = byId(input.defaultModelId) ?? input.models[0];
+    const model = byId(input.defaultModelId) ?? [...input.models].sort((a, b) => (a.providerRank ?? 1) - (b.providerRank ?? 1))[0];
     return model
       ? finish(
           {
@@ -613,8 +615,12 @@ export function routeModel(input: RoutingInput): RoutingDecision {
 
   const excluded: ExcludedModel[] = [];
   const approval = cloudApprovalState(r);
+  const preferredPresent = input.models.some((m) => m.providerRank === 0);
   const eligible = input.models.filter((m) => {
     const reasons = exclusionReasons(m, r);
+    if (preferredPresent && m.providerRank === 2 && !r.allowLegacyFallback) {
+      reasons.push("legacy provider fallback not enabled while a preferred provider is configured; reconnect the preferred provider, explicitly select the legacy model, or enable allowLegacyProviderFallback");
+    }
     if (approval === "denied" && needsCloudApproval(m)) {
       reasons.push("cloud approval denied");
     }
@@ -644,6 +650,9 @@ export function routeModel(input: RoutingInput): RoutingDecision {
     const oa = originRank(a);
     const ob = originRank(b);
     if (oa !== ob) return oa - ob;
+    const pa = a.providerRank ?? 1;
+    const pb = b.providerRank ?? 1;
+    if (pa !== pb) return pa - pb;
     const ia = a.inferenceScore ?? Number.POSITIVE_INFINITY;
     const ib = b.inferenceScore ?? Number.POSITIVE_INFINITY;
     if (ia !== ib) return ia - ib;

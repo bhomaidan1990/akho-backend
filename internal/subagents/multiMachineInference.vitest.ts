@@ -8,7 +8,18 @@ describe("MultiMachineInferenceRegistry", () => {
     const r = new MultiMachineInferenceRegistry(); r.upsert(ep("slow", 0, 900)); r.upsert(ep("fast", 0, 100)); r.upsert(ep("busy", 1, 1));
     expect(r.route({ priority: "interactive", idempotent: true, capability: "summarization" }, now)?.endpoint.id).toBe("fast");
   });
+it("provider priority: preferred kind beats legacy latency, no silent legacy fallback", () => {
+    const r = new MultiMachineInferenceRegistry();
+    r.upsert({ ...ep("legacy", 0, 1), kind: "ollama" as const });
+    r.upsert(ep("preferred", 0, 900));
+    expect(r.route({ priority: "background", idempotent: true }, now)?.endpoint.id).toBe("preferred");
+    r.disconnect("preferred");
+    expect(r.route({ priority: "background", idempotent: true }, now)).toBeUndefined();
+    expect(r.route({ priority: "background", idempotent: true, allowLegacyFallback: true } as never, now)?.endpoint.id).toBe("legacy");
+    expect(r.route({ priority: "background", idempotent: true, kind: "ollama" }, now)?.endpoint.id).toBe("legacy");
+  });
   it("disconnect removes models and reconnect rediscovers", () => {
+
     const r = new MultiMachineInferenceRegistry(); r.upsert(ep("a", 0, 1)); expect(r.models(now)).toHaveLength(1); r.disconnect("a"); expect(r.models(now)).toHaveLength(0); r.upsert(ep("a", 0, 1)); expect(r.models(now)).toHaveLength(1);
   });
   it("filters context and stale endpoints", () => {
