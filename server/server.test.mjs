@@ -1352,6 +1352,20 @@ test("unconfigured Ollama is legacy explicit only with no default probe", async 
     ).json();
     assert.equal(sshParallel.health.configured, false);
     assert.match(sshParallel.health.error, /legacy explicit only/);
+    const urlParallel = await (
+      await fetch(
+        `${base}/api/ollama/parallel?scope=${encodeURIComponent("http://127.0.0.1:9")}`,
+        { headers: auth },
+      )
+    ).json();
+    assert.equal(urlParallel.health.configured, false);
+    assert.match(urlParallel.health.error, /legacy explicit only/);
+    const urlPost = await fetch(`${base}/api/ollama/parallel`, {
+      method: "POST",
+      headers: { ...auth, "content-type": "application/json", origin: "http://127.0.0.1:8090" },
+      body: JSON.stringify({ scope: "http://127.0.0.1:9", parallelSlots: 2 }),
+    });
+    assert.equal(urlPost.status, 400);
     assert.ok(!log.includes("test-local-secret"));
   } finally {
     child.kill();

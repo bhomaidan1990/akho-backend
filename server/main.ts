@@ -1257,7 +1257,14 @@ export function createBackendServer(options: ServerOptions) {
           };
     }
     if (/^https?:\/\//i.test(scope)) {
-      return { endpoint: scope.replace(/\/+$/, ""), configured: true };
+      const endpoint = scope.replace(/\/+$/, "");
+      return options.ollamaUrl && endpoint === options.ollamaUrl
+        ? { endpoint, configured: true }
+        : {
+            configured: false,
+            error:
+              "Ollama is legacy explicit only: a URL scope must match the explicitly configured OLLAMA_URL. No other endpoint is probed.",
+          };
     }
     const machine = knownSshMachines().find((entry) => entry.host === scope);
     if (!machine) {
@@ -1643,6 +1650,15 @@ export function createBackendServer(options: ServerOptions) {
         try {
           const body = JSON.parse(await readBody(req));
           const settings = validateOllamaParallel(body);
+          if (
+            /^https?:\/\//i.test(settings.scope) &&
+            settings.scope.replace(/\/+$/, "") !== options.ollamaUrl
+          ) {
+            return sendJson(res, 400, {
+              error:
+                "Ollama is legacy explicit only: a URL scope must match the explicitly configured OLLAMA_URL.",
+            });
+          }
           const all = ollamaParallelSettings();
           all[settings.scope] = settings;
           writeFileSync(ollamaParallelFile, JSON.stringify(all, null, 2) + "\n", { mode: 0o600 });
