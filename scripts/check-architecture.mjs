@@ -48,17 +48,25 @@ const paths = (() => {
     return {};
   }
 })();
-const candidates = (base) => [
-  base,
-  base + ".ts",
-  base + ".tsx",
-  base + ".mts",
-  base + ".js",
-  base + ".mjs",
-  join(base, "index.ts"),
-  join(base, "index.tsx"),
-  join(base, "index.js"),
-];
+const candidates = (base) => {
+  const stem = base.replace(/\.(js|mjs)$/, "");
+  return [
+    base,
+    stem + ".ts",
+    stem + ".tsx",
+    stem + ".mts",
+    stem + ".d.ts",
+    base + ".ts",
+    base + ".tsx",
+    base + ".mts",
+    base + ".d.ts",
+    base + ".js",
+    base + ".mjs",
+    join(base, "index.ts"),
+    join(base, "index.d.ts"),
+    join(base, "index.js"),
+  ];
+};
 const resolveSpecifier = (file, spec) => {
   let bases = [];
   if (spec.startsWith(".")) bases = [normalize(join(dirname(file), spec))];
@@ -121,10 +129,10 @@ const graph = new Map();
 for (const file of files) {
   if (file.startsWith("docs/") || file.includes("/docs/"))
     errors.push(
-      `${file}: docs folder is forbidden by repo AGENTS.md policy, no docs folder at any level`,
+      `NEW VIOLATION ${file}: docs folder is forbidden by repo AGENTS.md policy, no docs folder at any level`,
     );
   if (file.endsWith("SKILL.md") && !file.startsWith("plugins-fixture/"))
-    errors.push(`${file}: skills live only in akho-plugins`);
+    errors.push(`NEW VIOLATION ${file}: skills live only in akho-plugins`);
   if (!/\.(ts|tsx|mts|js|mjs)$/.test(file)) continue;
   if (file.startsWith("vendor/")) continue;
   const edges = [];
@@ -132,10 +140,14 @@ for (const file of files) {
     const target = resolveSpecifier(file, spec);
     if (target) edges.push(target);
     if (!isArch(file)) continue;
+    if (!target && spec.startsWith("."))
+      errors.push(
+        `NEW VIOLATION import path ${file} -> ${spec} -> unresolved: relative import does not resolve to a tracked file`,
+      );
     const targetPath = target ?? spec;
     if (legacy.some((dir) => targetPath.includes(dir)))
       errors.push(
-        `${file} -> ${spec} -> ${targetPath}: architecture module imports legacy area`,
+        `NEW VIOLATION import path ${file} -> ${spec} -> ${targetPath}: architecture module imports legacy area`,
       );
     const from = layer(file);
     const to =
@@ -148,15 +160,15 @@ for (const file of files) {
           : null;
     if (to && forbidden[from]?.includes(to))
       errors.push(
-        `${file} -> ${spec} -> ${targetPath}: forbidden dependency direction ${from} to ${to}`,
+        `NEW VIOLATION import path ${file} -> ${spec} -> ${targetPath}: forbidden dependency direction ${from} to ${to}`,
       );
     if (from === "runtime" && targetPath.startsWith("host/"))
       errors.push(
-        `${file} -> ${spec} -> ${targetPath}: runtime must not import host implementation`,
+        `NEW VIOLATION import path ${file} -> ${spec} -> ${targetPath}: runtime must not import host implementation`,
       );
     if (from === "modules" && targetPath.startsWith("host/"))
       errors.push(
-        `${file} -> ${spec} -> ${targetPath}: modules must not import host implementation`,
+        `NEW VIOLATION import path ${file} -> ${spec} -> ${targetPath}: modules must not import host implementation`,
       );
   }
   graph.set(file, edges);
@@ -176,11 +188,55 @@ const findCycles = (nodes) => {
   for (const node of nodes) if (!state.has(node)) visit(node, []);
   return cycles;
 };
+const cycleGroups = (nodes) => {
+  let index = 0;
+  const indices = new Map();
+  const low = new Map();
+  const stack = [];
+  const onStack = new Set();
+  const groups = [];
+  const strongConnect = (node) => {
+    indices.set(node, index);
+    low.set(node, index);
+    index += 1;
+    stack.push(node);
+    onStack.add(node);
+    for (const next of graph.get(node) ?? []) {
+      if (!nodes.has(next)) continue;
+      if (!indices.has(next)) {
+        strongConnect(next);
+        low.set(node, Math.min(low.get(node), low.get(next)));
+      } else if (onStack.has(next)) {
+        low.set(node, Math.min(low.get(node), indices.get(next)));
+      }
+    }
+    if (low.get(node) === indices.get(node)) {
+      const group = [];
+      for (;;) {
+        const member = stack.pop();
+        onStack.delete(member);
+        group.push(member);
+        if (member === node) break;
+      }
+      if (group.length > 1 || (graph.get(node) ?? []).includes(node))
+        groups.push(group.sort());
+    }
+  };
+  for (const node of nodes) if (!indices.has(node)) strongConnect(node);
+  return groups;
+};
 const archNodes = new Set([...graph.keys()].filter(isArch));
 const legacyNodes = new Set([...graph.keys()].filter((f) => !isArch(f)));
 for (const cycle of findCycles(archNodes))
-  errors.push(`new architecture cycle: ${cycle.join(" -> ")}`);
-const baselineCycles = findCycles(legacyNodes);
+  errors.push(
+    `NEW VIOLATION architecture cycle import path: ${cycle.join(" -> ")}`,
+  );
+const baselineCycles = cycleGroups(legacyNodes);
+if (process.env.ARCH_CHECK_VERBOSE === "1")
+  for (const cycle of baselineCycles)
+    console.log(
+      `BASELINE EXCEPTION legacy cycle group (${cycle.length} files): ${cycle.join(" -> ")}`,
+    );
 if (errors.length) {
   console.error(errors.join("\n"));
   process.exit(1);

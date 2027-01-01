@@ -28,8 +28,8 @@ export function defaultContextPorts(): ContextAssemblyPorts {
           await loadMarkdownSkills(ide, { includeContent: { skillName } })
         ).skills.find((candidate) => candidate.name === skillName),
       rankExact: (skills, query) =>
-        rankSkills(skills as never, query, MAX_RESULT_LIMIT).flatMap(
-          (match) => (match.exactNameMatch ? [match.skill.name] : []),
+        rankSkills(skills as never, query, MAX_RESULT_LIMIT).flatMap((match) =>
+          match.exactNameMatch ? [match.skill.name] : [],
         ),
       normalize: normalizeSearchText,
       truncate: truncateSkillContent,

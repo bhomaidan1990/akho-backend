@@ -13,6 +13,7 @@ import type {
 } from "../../index.js";
 import { detectSecret } from "../../shared/contracts/secretScreen.js";
 import type {
+  AssemblyInputs,
   ContextAssemblyPorts,
   MemoryFactLike as MemoryFact,
 } from "./ports";
@@ -175,14 +176,15 @@ function withoutMemory(messages: ChatMessage[]) {
 
 const factVectors = new Map<string, number[]>();
 
-async function similarFacts(facts: MemoryFact[], question: string, ports: ContextAssemblyPorts) {
+async function similarFacts(
+  facts: MemoryFact[],
+  question: string,
+  ports: ContextAssemblyPorts,
+) {
   const missing = facts
     .map(({ text }) => text)
     .filter((text) => !factVectors.has(text));
-  const [target, ...vectors] = await ports.memory.embed([
-    question,
-    ...missing,
-  ]);
+  const [target, ...vectors] = await ports.memory.embed([question, ...missing]);
   missing.forEach((text, i) => factVectors.set(text, vectors[i]));
   return facts
     .map((fact) => ({
@@ -197,7 +199,11 @@ async function similarFacts(facts: MemoryFact[], question: string, ports: Contex
     .map(({ fact }) => fact);
 }
 
-async function relevantFacts(facts: MemoryFact[], question: string, ports: ContextAssemblyPorts) {
+async function relevantFacts(
+  facts: MemoryFact[],
+  question: string,
+  ports: ContextAssemblyPorts,
+) {
   if (!facts.length) return [];
   let timer: NodeJS.Timeout | undefined;
   const similar = await Promise.race([
@@ -430,11 +436,37 @@ export async function assembleChatContext(
   mode: "compile" | "stream" | "precompiled" = "compile",
   window?: ChatContextWindow,
   recallText?: string,
-  providedPorts?: ContextAssemblyPorts,
 ): Promise<ChatMessage[]> {
-  const ports =
-    providedPorts ??
-    (await import("./adapters")).defaultContextPorts();
+  const ports = (await import("./adapters")).defaultContextPorts();
+  return assembleChatContextWithPorts(
+    {
+      messages: original,
+      ide,
+      model,
+      options,
+      composerText,
+      mode,
+      window,
+      recallText,
+    },
+    ports,
+  );
+}
+
+export async function assembleChatContextWithPorts(
+  inputs: AssemblyInputs,
+  ports: ContextAssemblyPorts,
+): Promise<ChatMessage[]> {
+  const {
+    messages: original,
+    ide,
+    model,
+    options,
+    composerText,
+    mode,
+    window,
+    recallText,
+  } = inputs;
   const messages =
     mode === "precompiled"
       ? original
@@ -467,7 +499,12 @@ export async function assembleChatContext(
     }
     const budget = systemBlockFits(clean, model, options, window, ports);
     if (!budget) return clean;
-    return assembleContextWithMemory(clean, facts, budget.fits, ports.memory.isSecret).messages;
+    return assembleContextWithMemory(
+      clean,
+      facts,
+      budget.fits,
+      ports.memory.isSecret,
+    ).messages;
   } catch (e) {
     console.warn(`Memory injection skipped: ${e}`);
     return clean;

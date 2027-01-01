@@ -37,13 +37,22 @@ describe("agent module", () => {
 
   it("conversation list applies the default limit", () => {
     const service = new ConversationService({
-      list: () => [{ sessionId: "a" }, { sessionId: "b" }, { sessionId: "c" }] as never,
-      load: () => ({ history: [], title: "", workspaceDirectory: "", sessionId: "a" }),
+      list: () =>
+        [{ sessionId: "a" }, { sessionId: "b" }, { sessionId: "c" }] as never,
+      load: () => ({
+        history: [],
+        title: "",
+        workspaceDirectory: "",
+        sessionId: "a",
+      }),
       delete: () => undefined,
       clearAll: () => undefined,
       search: () => [],
       export: () => ({ filename: "x.md", content: "" }),
     });
-    expect(service.list({ limit: 2 }).map((entry) => entry.sessionId)).toEqual(["a", "b"]);
+    expect(service.list({ limit: 2 }).map((entry) => entry.sessionId)).toEqual([
+      "a",
+      "b",
+    ]);
   });
 });

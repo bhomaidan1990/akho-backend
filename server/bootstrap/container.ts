@@ -36,7 +36,10 @@ import {
 export { wsProtocols };
 import * as pty from "node-pty";
 
-import { validateEnvelope, IPC_SCHEMA_VERSION } from "../../shared/contracts/envelope";
+import {
+  validateEnvelope,
+  IPC_SCHEMA_VERSION,
+} from "../../shared/contracts/envelope";
 import { workspaceIdForPath } from "../../shared/contracts/workspaceId";
 import {
   EngineManager,
@@ -559,35 +562,36 @@ export function createBackendServer(options: ServerOptions) {
     }
   }
 
-  const server = createServer(
-    createHttpHandler({
-      options,
-      registry,
-      secrets,
-      pairing,
-      clients,
-      managers,
-      shellManager,
-      shellRuns,
-      terminals,
-      sshLastResult,
-      sshTunnels,
-      toolLogs,
-      toolLog,
-      toolStatus,
-      githubAuth,
-      startIndex,
-      knownSshMachines,
-      saveSshMachine,
-      ollamaParallelFile,
-      ollamaParallelSettings,
-      validateOllamaParallel,
-      ollamaParallelFor,
-      ollamaParallelHealth,
-      ollamaParallelWarning,
-      retireWorkspaces,
-    }),
-  );
+  const httpHandler = createHttpHandler({
+    options,
+    registry,
+    secrets,
+    pairing,
+    clients,
+    managers,
+    shellManager,
+    shellRuns,
+    terminals,
+    sshLastResult,
+    sshTunnels,
+    toolLogs,
+    toolLog,
+    toolStatus,
+    githubAuth,
+    startIndex,
+    knownSshMachines,
+    saveSshMachine,
+    ollamaParallelFile,
+    ollamaParallelSettings,
+    validateOllamaParallel,
+    ollamaParallelFor,
+    ollamaParallelHealth,
+    ollamaParallelWarning,
+    retireWorkspaces,
+  });
+  const server = createServer((req, res) => {
+    void httpHandler(req, res);
+  });
 
   const wss = createWebSocketGateway({
     server,

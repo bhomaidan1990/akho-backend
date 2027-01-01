@@ -48,7 +48,6 @@ describe("tool execution module", () => {
   });
 });
 
-
 describe("production callTool traversal", () => {
   it("routes through ToolExecutor observability and preserves error result", async () => {
     const events: string[] = [];
