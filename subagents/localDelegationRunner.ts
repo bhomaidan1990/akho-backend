@@ -846,7 +846,13 @@ export function createLocalDelegationSubtaskRunner(deps: {
     const executeOnce = async (
       selected: LocalSwarmEndpoint,
       durableState: DelegationDurableState,
+      leaseSignal?: AbortSignal,
     ) => {
+      const signal = leaseSignal
+        ? args.signal
+          ? AbortSignal.any([args.signal, leaseSignal])
+          : leaseSignal
+        : args.signal;
       const adapter = new LocalDelegationAdapter(selected.callTool, {
         onExternalId: (_worker, externalTaskId) => {
           deps.journal?.append({
@@ -877,7 +883,7 @@ export function createLocalDelegationSubtaskRunner(deps: {
       try {
         return await adapter.execute(workerId, request, {
           timeoutMs: Math.max(1000, args.subtask.budget.timeSeconds * 1000),
-          signal: args.signal,
+          signal,
         });
       } catch (error) {
         return {
@@ -885,7 +891,7 @@ export function createLocalDelegationSubtaskRunner(deps: {
           reason: error instanceof Error ? error.message : String(error),
           provenance: "local-swarm-mcp" as const,
           externalTaskId: adapter.externalTaskId(workerId),
-          state: args.signal?.aborted ? ("cancelled" as const) : ("failed" as const),
+          state: signal?.aborted ? ("cancelled" as const) : ("failed" as const),
         };
       }
     };
@@ -909,7 +915,16 @@ export function createLocalDelegationSubtaskRunner(deps: {
       if (release) {
         try {
           const durableState = claimDelegationSubmission(deps.journal, deps.runId, workerId, args.attempt, request.kind, endpoint);
-          delegated = await executeOnce(endpoint, durableState);
+          delegated = await executeOnce(endpoint, durableState, release.signal);
+          if (!release.isCurrent()) {
+            delegated = {
+              ok: false, text: "",
+              reason: "Worker lease expired without heartbeat; outcome unknown, never completed.",
+              provenance: "local-swarm-mcp" as const,
+              externalTaskId: delegated.externalTaskId,
+              state: "interrupted" as const,
+            };
+          }
         } catch {
           delegated = {
             ok: false, text: "", reason: "Delegation journal claim failed before submission.",
@@ -988,7 +1003,18 @@ export function createLocalDelegationSubtaskRunner(deps: {
           grant.fail(new Error("Delegation journal claim failed before submission."), true, true);
           return deps.nativeRunner(args);
         }
-        const result = await executeOnce(endpoint, durableState);
+        const result = await executeOnce(endpoint, durableState, grant.signal);
+        if (!grant.isCurrent()) {
+          grant.release();
+          delegated = {
+            ok: false, text: "",
+            reason: "Worker lease expired without heartbeat; outcome unknown, never completed.",
+            provenance: "local-swarm-mcp" as const,
+            externalTaskId: result.externalTaskId,
+            state: "interrupted" as const,
+          };
+          break;
+        }
         const unsubmitted = !result.ok && !result.externalTaskId &&
           result.reason.startsWith("Local delegation MCP server is no longer trusted");
         if (unsubmitted && !args.signal?.aborted) {
