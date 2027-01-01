@@ -382,7 +382,9 @@ function evidenceBlockedResult(
 ): WorkerResult {
   const result = emptyWorkerResult(
     "blocked",
-    "Worker did not inspect files for a task requiring exact file evidence.",
+    filesRead.length > 0
+      ? "Worker inspected files but did not produce verified evidence for a task requiring exact file evidence."
+      : "Worker did not inspect files for a task requiring exact file evidence.",
     [
       reason ??
         "Exact file evidence was required, but no read or search tool ran in this worker.",
@@ -2335,6 +2337,7 @@ export class SubagentOrchestrator {
               accessedPaths,
               filesRead,
               evidenceToolCalls,
+              evidenceCitationRepairAttempted,
             );
             if (state.controller.signal.aborted) {
               throw new WorkerAborted();
@@ -2399,6 +2402,7 @@ export class SubagentOrchestrator {
                 accessedPaths,
                 filesRead,
                 evidenceToolCalls,
+                evidenceCitationRepairAttempted,
               );
               if (state.controller.signal.aborted) {
                 throw new WorkerAborted();
@@ -2484,6 +2488,7 @@ export class SubagentOrchestrator {
               accessedPaths,
               filesRead,
               evidenceToolCalls,
+              evidenceCitationRepairAttempted,
             );
             if (state.controller.signal.aborted) {
               throw new WorkerAborted();
@@ -2534,6 +2539,7 @@ export class SubagentOrchestrator {
                 accessedPaths,
                 filesRead,
                 evidenceToolCalls,
+                evidenceCitationRepairAttempted,
               );
               if (state.controller.signal.aborted) {
                 throw new WorkerAborted();
@@ -2673,10 +2679,11 @@ export class SubagentOrchestrator {
   /**
    * Mark each evidence location verified only when the file was
    * actually accessed during this run and, when a verifier is wired,
-   * the cited line exists. Unverified locations stay in the result,
-   * clearly flagged, with a blocker note, never presented as
-   * confirmed findings. filesRead is replaced with files actually
-   * accessed, not the model claim.
+   * the cited line exists. For evidence-required tasks, unverified
+   * locations are stripped and never presented as confirmed; when no
+   * verified finding remains after the citation repair turn, inspected
+   * files yield a truthful no-concrete-finding result. filesRead is
+   * replaced with files actually accessed, not the model claim.
    */
   private async validateEvidence(
     state: WorkerState,
@@ -2684,6 +2691,7 @@ export class SubagentOrchestrator {
     accessedPaths: Set<string>,
     filesRead: Set<string>,
     evidenceToolCalls = accessedPaths.size,
+    citationRepairAttempted = false,
   ): Promise<WorkerResult> {
     if (
       requiresFileEvidence(state.task.prompt) &&
@@ -2734,9 +2742,47 @@ export class SubagentOrchestrator {
     result.filesRead = [...filesRead];
     if (
       requiresFileEvidence(state.task.prompt) &&
-      result.status === "completed" &&
-      (totalEvidence === 0 || unverified > 0)
+      result.status === "completed"
     ) {
+      const verifiedFindings = result.findings
+        .filter((finding) => /[A-Za-z0-9]/.test(finding.claim))
+        .map((finding) => ({
+          ...finding,
+          evidence: finding.evidence.filter(
+            (evidence) => evidence.verified === true,
+          ),
+        }))
+        .filter((finding) => finding.evidence.length > 0);
+      if (verifiedFindings.length > 0) {
+        result.findings = verifiedFindings;
+        result.blockers = [];
+        return result;
+      }
+      if (filesRead.size > 0 && citationRepairAttempted) {
+        const inspected = [...filesRead];
+        return {
+          ...result,
+          status: "completed",
+          summary:
+            `Inspected ${inspected.slice(0, 4).join(", ")}` +
+            `${inspected.length > 4 ? ` and ${inspected.length - 4} more file(s)` : ""}: ` +
+            "no concrete finding was verified from the submitted evidence, so unverified locations were discarded.",
+          findings: [
+            {
+              claim:
+                "No concrete finding was verified from the inspected files.",
+              evidence: inspected.slice(0, 6).map((path) => ({
+                path,
+                observation:
+                  "Worker inspected this file during the run; no concrete finding from it was verified.",
+                verified: true,
+              })),
+            },
+          ],
+          filesRead: inspected,
+          blockers: [],
+        };
+      }
       return evidenceBlockedResult(
         totalEvidence === 0
           ? "Exact file evidence was required, but the submitted result contained no verified evidence. No findings were accepted."

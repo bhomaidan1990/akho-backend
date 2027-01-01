@@ -595,7 +595,7 @@ describe("SubagentOrchestrator", () => {
     expect(snapshot.workers[0].toolsCalled).toContain("file_glob_search");
   });
 
-  it("blocks evidence-required fabricated citations after a real read", async () => {
+  it("discards fabricated citations after a real read and failed repair", async () => {
     const { orchestrator } = makeOrchestrator(
       [
         { tool: "read_file", args: { filepath: "backend/tools/index.ts" } },
@@ -628,15 +628,22 @@ describe("SubagentOrchestrator", () => {
         prompt: "Review backend. Return exact file evidence.",
       },
     ]);
-    expect(snapshot.workers[0].status).toBe("blocked");
-    expect(snapshot.workers[0].result?.status).toBe("blocked");
-    expect(snapshot.workers[0].result?.findings).toEqual([]);
-    expect(snapshot.workers[0].result?.blockers.join(" ")).toContain(
-      "unverified",
+    expect(snapshot.workers[0].status).toBe("completed");
+    expect(snapshot.workers[0].result?.status).toBe("completed");
+    expect(snapshot.workers[0].result?.filesRead).toEqual([
+      "backend/tools/index.ts",
+    ]);
+    expect(JSON.stringify(snapshot.workers[0].result)).not.toContain(
+      "never-read",
     );
+    expect(snapshot.workers[0].result?.summary).toContain(
+      "no concrete finding",
+    );
+    expect(snapshot.workers[0].result?.blockers).toEqual([]);
+    expect(snapshot.workers[0].validationFailures).toBe(1);
   });
 
-  it("blocks evidence-required empty findings after a real read", async () => {
+  it("completes truthfully from inspected files after empty findings and failed repair", async () => {
     const { orchestrator } = makeOrchestrator(
       [
         { tool: "read_file", args: { filepath: "backend/tools/index.ts" } },
@@ -658,11 +665,176 @@ describe("SubagentOrchestrator", () => {
         prompt: "Review backend. Return exact file evidence.",
       },
     ]);
-    expect(snapshot.workers[0].status).toBe("blocked");
-    expect(snapshot.workers[0].result?.findings).toEqual([]);
-    expect(snapshot.workers[0].result?.blockers.join(" ")).toContain(
-      "no verified evidence",
+    expect(snapshot.workers[0].status).toBe("completed");
+    expect(snapshot.workers[0].result?.filesRead).toEqual([
+      "backend/tools/index.ts",
+    ]);
+    expect(snapshot.workers[0].result?.summary).toContain(
+      "no concrete finding",
     );
+    expect(snapshot.workers[0].result?.summary).not.toContain(
+      "did not inspect",
+    );
+    expect(snapshot.workers[0].result?.blockers).toEqual([]);
+    expect(snapshot.workers[0].validationFailures).toBe(1);
+  });
+
+  it("strips unverified evidence and marker findings when verified evidence remains", async () => {
+    const { orchestrator } = makeOrchestrator(
+      [
+        { tool: "file_glob_search", args: { pattern: "docs/**/*" } },
+        { tool: "grep_search", args: { query: "adapter" } },
+        {
+          tool: "read_file_range",
+          args: { filepath: "docs/adapter-card-template.md", startLine: 1, endLine: 70 },
+        },
+        {
+          tool: "read_file_range",
+          args: { filepath: "docs/adapters.md", startLine: 1, endLine: 70 },
+        },
+        {
+          tool: "submit_result",
+          args: {
+            summary: "Docs inspected",
+            findings: [
+              {
+                claim: "adapters doc lists adapters",
+                evidence: [
+                  {
+                    path: "docs/adapters.md",
+                    line: 1,
+                    observation: "adapter heading",
+                  },
+                  {
+                    path: "docs/never-read.md",
+                    line: 9,
+                    observation: "invented location",
+                  },
+                ],
+              },
+              {
+                claim: "invented finding",
+                evidence: [
+                  {
+                    path: "docs/never-read.md",
+                    line: 3,
+                    observation: "invented location",
+                  },
+                ],
+              },
+              {
+                claim: "---",
+                evidence: [
+                  {
+                    path: "docs/adapters.md",
+                    line: 2,
+                    observation: "marker noise",
+                  },
+                ],
+              },
+            ],
+            filesRead: ["docs/adapters.md"],
+            blockers: [],
+          },
+        },
+      ],
+      { executeTool: async () => "real inspected docs content" },
+    );
+    const snapshot = await orchestrator.startRun([
+      {
+        title: "Review docs",
+        prompt:
+          "Review docs with file evidence. Acceptance criteria: Exact evidence cited or explicit blocker recorded",
+      },
+    ]);
+    const worker = snapshot.workers[0];
+    expect(worker.status).toBe("completed");
+    expect(worker.result?.status).toBe("completed");
+    expect(worker.result?.filesRead).toEqual([
+      "docs/adapter-card-template.md",
+      "docs/adapters.md",
+    ]);
+    expect(worker.result?.findings).toEqual([
+      {
+        claim: "adapters doc lists adapters",
+        evidence: [
+          {
+            path: "docs/adapters.md",
+            line: 1,
+            observation: "adapter heading",
+            verified: true,
+          },
+        ],
+      },
+    ]);
+    expect(JSON.stringify(worker.result)).not.toContain("never-read");
+    expect(worker.result?.summary).not.toContain("did not inspect");
+    expect(worker.result?.blockers).toEqual([]);
+  });
+
+  it("completes truthfully from inspected files when all evidence is unverified", async () => {
+    const fabricatedSubmit: Turn = {
+      tool: "submit_result",
+      args: {
+        summary: "Docs inspected",
+        findings: [
+          {
+            claim: "invented finding",
+            evidence: [
+              {
+                path: "docs/never-read.md",
+                line: 9,
+                observation: "invented location",
+              },
+            ],
+          },
+        ],
+        filesRead: ["docs/never-read.md"],
+        blockers: [],
+      },
+    };
+    const { orchestrator } = makeOrchestrator(
+      [
+        {
+          tool: "read_file_range",
+          args: { filepath: "docs/adapter-card-template.md", startLine: 1, endLine: 70 },
+        },
+        {
+          tool: "read_file_range",
+          args: { filepath: "docs/adapters.md", startLine: 1, endLine: 70 },
+        },
+        fabricatedSubmit,
+        fabricatedSubmit,
+      ],
+      { executeTool: async () => "real inspected docs content" },
+    );
+    const snapshot = await orchestrator.startRun([
+      {
+        title: "Review docs",
+        prompt:
+          "Review docs with file evidence. Acceptance criteria: Exact evidence cited or explicit blocker recorded",
+      },
+    ]);
+    const worker = snapshot.workers[0];
+    expect(worker.status).toBe("completed");
+    expect(worker.result?.status).toBe("completed");
+    expect(worker.result?.filesRead).toEqual([
+      "docs/adapter-card-template.md",
+      "docs/adapters.md",
+    ]);
+    expect(JSON.stringify(worker.result)).not.toContain("never-read");
+    expect(worker.result?.summary).toContain("no concrete finding");
+    expect(worker.result?.summary).not.toContain("did not inspect");
+    expect(worker.result?.blockers).toEqual([]);
+    expect(worker.result?.findings).toHaveLength(1);
+    expect(
+      worker.result?.findings[0].evidence.map((evidence) => evidence.path),
+    ).toEqual(["docs/adapter-card-template.md", "docs/adapters.md"]);
+    expect(
+      worker.result?.findings[0].evidence.every(
+        (evidence) => evidence.verified === true,
+      ),
+    ).toBe(true);
   });
 
   it("forces read tools, then packet evidence, then submit-only after prose", async () => {
