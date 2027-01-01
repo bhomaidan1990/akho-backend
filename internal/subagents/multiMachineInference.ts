@@ -86,6 +86,8 @@ export interface InferenceRouteRequest {
   endpointId?: string;
   instanceId?: string;
   allowLegacyFallback?: boolean;
+  allowUnknownQualification?: boolean;
+  selectionOnly?: boolean;
   affinityDeviceId?: string;
   sessionId?: string;
   wait?: boolean;
@@ -200,6 +202,7 @@ function valid(e: InferenceEndpoint, now: number): boolean {
     e.connected &&
     e.healthy &&
     Number.isFinite(e.observedAt) &&
+    (e.lastHeartbeat === undefined || Number.isFinite(e.lastHeartbeat)) &&
     now - (e.lastHeartbeat ?? e.observedAt) <= MAX_AGE_MS &&
     now >= (e.lastHeartbeat ?? e.observedAt) &&
     now >= e.observedAt &&
@@ -625,6 +628,7 @@ export class MultiMachineInferenceRegistry {
     const endpoint = this.endpoints.get(id);
     if (!endpoint || !valid(endpoint, now)) return;
     endpoint.observedAt = now;
+    endpoint.lastHeartbeat = now;
     for (const device of endpoint.devices ?? []) {
       if (
         device.observedAt !== undefined &&
@@ -708,6 +712,7 @@ export class MultiMachineInferenceRegistry {
         vramFreeMiB: e.vramFreeMiB,
         vramTotalMiB: e.vramTotalMiB,
         observedAt: e.observedAt,
+        lastHeartbeat: e.lastHeartbeat,
         models: e.models.map((m) => ({
           id: m.id,
           selectionId: m.selectionId,
@@ -723,6 +728,8 @@ export class MultiMachineInferenceRegistry {
           kvCacheBytesPerToken: m.kvCacheBytesPerToken,
           deviceIds: m.deviceIds,
           parallelSlots: m.parallelSlots,
+          qualification: m.qualification ?? "unknown",
+          supervisedOnly: m.supervisedOnly ?? false,
           active: m.active ?? 0,
         })),
         devices: (e.devices ?? []).map((d) => ({ ...d })),
@@ -763,8 +770,9 @@ export class MultiMachineInferenceRegistry {
     const e = this.endpoints.get(endpointId);
     if (!e) return;
     e.observedAt = now;
+    e.lastHeartbeat = now;
     const device = e.devices?.find((d) => d.id === deviceId);
-    if (device) device.observedAt = e.observedAt;
+    if (device) { device.observedAt = e.observedAt; device.lastHeartbeat = now; }
     this.reconcileActivity(e);
   }
   recordEnd(
@@ -798,6 +806,7 @@ export class MultiMachineInferenceRegistry {
     if (e.connected) {
       e.healthy = healthy;
       e.observedAt = now;
+      e.lastHeartbeat = now;
     }
     const device = e.devices?.find((d) => d.id === deviceId);
     if (device) {
@@ -805,6 +814,7 @@ export class MultiMachineInferenceRegistry {
       if (e.connected) {
         device.healthy = healthy;
         device.observedAt = e.observedAt;
+        device.lastHeartbeat = now;
       }
     }
     this.reconcileActivity(e);
@@ -899,6 +909,7 @@ export class MultiMachineInferenceRegistry {
     request: InferenceRouteRequest,
     now = Date.now(),
     exclude = new Set<string>(),
+    explicitChoiceOverride?: boolean,
   ): InferenceRoute | undefined {
     const routes: InferenceRoute[] = [];
     const preferredPresent = [...this.endpoints.values()].some(
@@ -933,16 +944,21 @@ export class MultiMachineInferenceRegistry {
           !(model.capabilities ?? []).includes(request.capability)
         )
           continue;
-        const explicitChoice = !!(
-          request.modelId ||
-          request.selectionId ||
-          request.endpointId ||
-          request.instanceId
-        );
+        const explicitChoice =
+          explicitChoiceOverride ??
+          !!(
+            request.modelId ||
+            request.selectionId ||
+            request.endpointId ||
+            request.instanceId
+          );
         if (
           request.priority === "background" &&
           !explicitChoice &&
-          (model.supervisedOnly || model.qualification === "unqualified")
+          (model.supervisedOnly ||
+            model.qualification === "unqualified" ||
+            (model.qualification === "unknown" &&
+              !request.allowUnknownQualification))
         )
           continue;
         const fixedContext =
@@ -998,7 +1014,9 @@ export class MultiMachineInferenceRegistry {
           const deviceHeartbeat = device?.lastHeartbeat ?? device?.observedAt;
           if (
             deviceHeartbeat !== undefined &&
-            (now - deviceHeartbeat > MAX_AGE_MS || now < deviceHeartbeat)
+            (!Number.isFinite(deviceHeartbeat) ||
+              now - deviceHeartbeat > MAX_AGE_MS ||
+              now < deviceHeartbeat)
           )
             continue;
           const free = device?.vramFreeMiB ?? endpoint.vramFreeMiB;
@@ -1048,6 +1066,7 @@ export class MultiMachineInferenceRegistry {
             [model.active ?? 0, instanceCapacity],
           ];
           if (
+            !request.selectionOnly &&
             scopes.some(
               ([active, capacity]) =>
                 capacity !== undefined && active >= capacity,
@@ -1055,6 +1074,7 @@ export class MultiMachineInferenceRegistry {
           )
             continue;
           if (
+            !request.selectionOnly &&
             !scopes.some(([, capacity]) => capacity !== undefined) &&
             LOCAL_KINDS.has(endpoint.kind) &&
             endpoint.active >= 1
@@ -1635,6 +1655,12 @@ export class FleetScheduler {
             pin.selectionId !== undefined &&
             request.selectionId !== pin.selectionId));
       if (pin && !explicitConflict) {
+        const originalExplicit = !!(
+          request.modelId ||
+          request.selectionId ||
+          request.endpointId ||
+          request.instanceId
+        );
         return this.registry.route(
           {
             ...request,
@@ -1645,6 +1671,7 @@ export class FleetScheduler {
           },
           this.now(),
           entry.exclude,
+          originalExplicit,
         );
       }
       if (
