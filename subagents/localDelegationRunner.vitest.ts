@@ -55,7 +55,7 @@ describe("local delegation plan runner", () => {
       throw new Error("native should not run");
     });
     const callTool = vi.fn(async (tool: string) =>
-      tool === "spawn_task"
+      tool === "list_backends" ? { backends: ["test","local-swarm-mcp","mcp-swarm-a","machine-a-swarm","machine-b-swarm","model-a","model-b"].map((name) => ({ name })) } : tool === "spawn_task"
         ? { task_id: "ext-1" }
         : { state: "completed", result: "Short summary" },
     );
@@ -115,7 +115,7 @@ describe("local delegation plan runner", () => {
         throw new Error("native should not run");
       }),
       callTool: async (tool: string) =>
-        tool === "spawn_task"
+        tool === "list_backends" ? { backends: ["test","local-swarm-mcp","mcp-swarm-a","machine-a-swarm","machine-b-swarm","model-a","model-b"].map((name) => ({ name })) } : tool === "spawn_task"
           ? { task_id: "ext-2" }
           : { state: "completed", result: "not json" },
       runId: "run-1",
@@ -144,7 +144,7 @@ describe("local delegation plan runner", () => {
       payload: { status: "running", provenance: "local-swarm-mcp", externalTaskId: "ext-old", kind: "summarization" },
     }];
     const callTool = vi.fn(async (tool: string) =>
-      tool === "spawn_task"
+      tool === "list_backends" ? { backends: ["test","local-swarm-mcp","mcp-swarm-a","machine-a-swarm","machine-b-swarm","model-a","model-b"].map((name) => ({ name })) } : tool === "spawn_task"
         ? { task_id: "ext-new" }
         : { state: "completed", result: "Recovered summary" },
     );
@@ -217,7 +217,7 @@ describe("local delegation plan runner", () => {
     const events: any[] = [];
     const runner = createLocalDelegationSubtaskRunner({
       nativeRunner: vi.fn(async () => { throw new Error("native should not run"); }),
-      callTool: async (tool: string) => tool === "spawn_task" ? { task_id: "ext-result-journal" } : { state: "completed", result: "Short summary" },
+      callTool: async (tool: string) => tool === "list_backends" ? { backends: ["test","local-swarm-mcp","mcp-swarm-a","machine-a-swarm","machine-b-swarm","model-a","model-b"].map((name) => ({ name })) } : tool === "spawn_task" ? { task_id: "ext-result-journal" } : { state: "completed", result: "Short summary" },
       journal: {
         readAll: () => events,
         append: (event: any) => {
@@ -336,7 +336,7 @@ describe("local delegation journal recovery", () => {
       nativeRunner: vi.fn(async () => { throw new Error("native should not run"); }),
       resolveEndpoint: () => ({
         endpointId: "mcp:swarm-a", deviceId: "gpu1",
-        callTool: async (tool: string) => tool === "spawn_task" ? { task_id: "ext-fleet" } : { state: "completed", result: "Fleet summary" },
+        callTool: async (tool: string) => tool === "list_backends" ? { backends: ["test","local-swarm-mcp","mcp-swarm-a","machine-a-swarm","machine-b-swarm","model-a","model-b"].map((name) => ({ name })) } : tool === "spawn_task" ? { task_id: "ext-fleet" } : { state: "completed", result: "Fleet summary" },
       }),
       journal: { append: (event: any) => { events.push({ ...event, seq: events.length + 1 }); return events[events.length - 1]; }, readAll: () => events } as any,
       runId: "run-fleet",
@@ -366,7 +366,7 @@ describe("local delegation journal recovery", () => {
       },
       "machine-b:swarm": {
         endpointId: "machine-b:swarm", deviceId: "machine-b:gpu0", instanceId: "inst-b", modelId: "model-b",
-        callTool: async (tool: string) => tool === "spawn_task" ? { task_id: "ext-b" } : { state: "completed", result: "Summary from B" },
+        callTool: async (tool: string) => tool === "list_backends" ? { backends: ["test","local-swarm-mcp","mcp-swarm-a","machine-a-swarm","machine-b-swarm","model-a","model-b"].map((name) => ({ name })) } : tool === "spawn_task" ? { task_id: "ext-b" } : { state: "completed", result: "Summary from B" },
       },
     };
     const runner = createLocalDelegationSubtaskRunner({
@@ -498,7 +498,7 @@ describe("attempt identity (issue #45)", () => {
     const { WorkerJournal } = await import("./journal");
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "attempt-id-"));
     const journal = new WorkerJournal(dir);
-    const callTool = vi.fn(async (tool: string) => tool === "spawn_task" ? { task_id: "ext-a" } : { state: "completed", result: "Short summary" });
+    const callTool = vi.fn(async (tool: string) => tool === "list_backends" ? { backends: ["test","local-swarm-mcp","mcp-swarm-a","machine-a-swarm","machine-b-swarm","model-a","model-b"].map((name) => ({ name })) } : tool === "spawn_task" ? { task_id: "ext-a" } : { state: "completed", result: "Short summary" });
     const runner = createLocalDelegationSubtaskRunner({
       nativeRunner: vi.fn(async () => { throw new Error("native should not run"); }),
       callTool, journal, runId: "run-a",
