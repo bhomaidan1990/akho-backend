@@ -3,6 +3,7 @@ import {
   DECOMPOSITION_CAPS,
   DecompositionBudgetLimits,
   DecompositionPlan,
+  repairDecompositionPlan,
   validateDecompositionPlan,
 } from "../internal/subagents/decompositionPlan";
 
@@ -78,7 +79,11 @@ export async function planDecomposition(args: {
   enabled: boolean;
   planner: PlannerFn;
   limits?: DecompositionBudgetLimits;
+  activeToolNames?: readonly string[];
+  minContextTokens?: number;
+  objective?: string;
   onNotice?: (notice: string) => void;
+  onEvent?: (event: string, detail: Record<string, unknown>) => void;
 }): Promise<DecompositionDecision> {
   const fallback = (
     notice: string,
@@ -123,9 +128,20 @@ export async function planDecomposition(args: {
         repairAttempted,
       );
     }
-    previousOutput = (
+    const rawText = (
       typeof raw === "string" ? raw : JSON.stringify(raw) ?? ""
     ).slice(0, DECOMPOSITION_CAPS.maxPlannerOutputChars);
+    if (attempt > 0 && rawText === previousOutput) {
+      args.onEvent?.("decomposition.planner.identical-retry-blocked", {
+        attempt: attempt + 1,
+        errors: lastErrors,
+      });
+      return fallback(
+        `Decomposition planner repeated the identical invalid decision (${lastErrors.join("; ")}), so it was not retried again. Deterministic fallback applies, falling back to the single-agent path if no fallback plan applies. No workers started by the planner.`,
+        repairAttempted,
+      );
+    }
+    previousOutput = rawText;
     const parsed = parsePlannerOutput(raw);
     const verdict = parsed.error
       ? ({ kind: "invalid", errors: [parsed.error] } as PlannerVerdict)
@@ -141,10 +157,74 @@ export async function planDecomposition(args: {
         repairAttempted,
       };
     }
+    const repaired =
+      verdict.kind === "plan"
+        ? repairDecompositionPlan(verdict.plan, {
+            activeToolNames: args.activeToolNames,
+            minContextTokens: args.minContextTokens,
+            objective: args.objective,
+          })
+        : undefined;
+    const repairedCount =
+      repaired &&
+      typeof repaired === "object" &&
+      Array.isArray((repaired as { subtasks?: unknown }).subtasks)
+        ? ((repaired as { subtasks: unknown[] }).subtasks.length)
+        : 0;
+    const floor =
+      args.minContextTokens !== undefined &&
+      Number.isSafeInteger(args.minContextTokens) &&
+      args.minContextTokens > 0
+        ? args.minContextTokens
+        : 32768;
+    const limits: DecompositionBudgetLimits = {
+      maxContextTokens: Math.max(
+        args.limits?.maxContextTokens ?? 200000,
+        repairedCount * floor,
+      ),
+      maxToolCalls: Math.max(args.limits?.maxToolCalls ?? 120, repairedCount * 10),
+      maxTimeSeconds: Math.max(
+        args.limits?.maxTimeSeconds ?? 1800,
+        repairedCount * 300,
+      ),
+      ...(args.limits?.maxCostUsd === undefined
+        ? {}
+        : { maxCostUsd: args.limits.maxCostUsd }),
+    };
     const result =
       verdict.kind === "invalid"
         ? { ok: false as const, errors: verdict.errors }
-        : validateDecompositionPlan(verdict.plan, args.limits);
+        : validateDecompositionPlan(repaired, limits);
+    args.onEvent?.(
+      result.ok
+        ? "decomposition.planner.valid"
+        : "decomposition.planner.invalid",
+      {
+        attempt: attempt + 1,
+        subtasks: repairedCount,
+        budgets:
+          repaired &&
+          typeof repaired === "object" &&
+          Array.isArray((repaired as { subtasks?: unknown }).subtasks)
+            ? (repaired as { subtasks: { budget?: { contextTokens?: number } }[] }).subtasks.map(
+                (task) => task.budget?.contextTokens,
+              )
+            : [],
+        capabilities:
+          repaired &&
+          typeof repaired === "object" &&
+          Array.isArray((repaired as { subtasks?: unknown }).subtasks)
+            ? [
+                ...new Set(
+                  (repaired as { subtasks: { requiredReadCapabilities?: string[] }[] }).subtasks.flatMap(
+                    (task) => task.requiredReadCapabilities ?? [],
+                  ),
+                ),
+              ]
+            : [],
+        ...(result.ok ? {} : { errors: result.errors }),
+      },
+    );
     if (result.ok) {
       const notice = `Decomposed into ${result.plan.subtasks.length} read-only subtasks: ${result.order.join(", ")}.`;
       args.onNotice?.(notice);

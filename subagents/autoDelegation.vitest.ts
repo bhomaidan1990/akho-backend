@@ -15,6 +15,7 @@ import {
   hasAutoDelegationInCurrentTurn,
   maybeAutoDelegate,
   allocateWorkerBudgets,
+  fallbackDecompositionPlan,
 } from "./autoDelegation";
 
 const complexRequest = [
@@ -52,6 +53,112 @@ describe("buildPlannerPrompt", () => {
     expect(prompt).toContain('"mode":"single"');
     expect(prompt).toContain('"mode":"decomposed"');
     expect(prompt).not.toMatch(/fleet|spawn|parallel agents|user asked/i);
+  });
+});
+
+describe("fleet decomposition repair", () => {
+  it("planner prompt names active tools only and the 32K floor", () => {
+    const prompt = buildPlannerPrompt(
+      "Review frontend, backend, and docs",
+      undefined,
+      ["ls", "grep_search", "read_file"],
+    );
+    expect(prompt).toContain("Active read tools only: ls, grep_search, read_file");
+    expect(prompt).not.toContain("file_glob_search");
+    expect(prompt).toContain('"contextTokens":32768');
+  });
+
+  it("fallback excludes inactive file_glob_search and floors budgets", () => {
+    const plan = fallbackDecompositionPlan(
+      "Review frontend, backend, and docs separately. Consolidate.",
+      false,
+      ["ls", "grep_search", "read_file"],
+    );
+    expect(plan?.subtasks.map((task) => task.id)).toEqual([
+      "review-frontend",
+      "review-backend",
+      "review-docs",
+    ]);
+    expect(
+      plan?.subtasks.flatMap((task) => task.requiredReadCapabilities),
+    ).not.toContain("file_glob_search");
+    expect(
+      plan?.subtasks.every((task) => task.budget.contextTokens >= 32768),
+    ).toBe(true);
+  });
+
+  it("identical invalid planner output falls back once with active tools and floor budgets", async () => {
+    const planner = vi.fn(async () => ({
+      mode: "decomposed",
+      schemaVersion: 1,
+      objective: "Review",
+      subtasks: [
+        {
+          id: "frontend",
+          objective: "Review frontend",
+          acceptanceCriteria: ["evidence"],
+          dependencies: [],
+          requiredReadCapabilities: ["file_glob_search"],
+          risk: "low",
+          budget: { contextTokens: 1106, toolCalls: 1, timeSeconds: 10 },
+        },
+      ],
+    }));
+    const dispatch = vi.fn(async (plan: unknown) => {
+      const subtasks = (
+        plan as {
+          subtasks: {
+            id: string;
+            budget: { contextTokens: number };
+            requiredReadCapabilities: string[];
+          }[];
+        }
+      ).subtasks;
+      expect(subtasks).toHaveLength(3);
+      expect(
+        subtasks.every((task) => task.budget.contextTokens >= 32768),
+      ).toBe(true);
+      expect(
+        subtasks.flatMap((task) => task.requiredReadCapabilities),
+      ).not.toContain("file_glob_search");
+      return [
+        {
+          content: JSON.stringify({
+            workers: subtasks.map((task) => ({
+              workerId: task.id,
+              status: "completed",
+            })),
+            synthesis: { status: "completed" },
+            workersStarted: subtasks.length,
+          }),
+        },
+      ];
+    });
+    const logs: string[] = [];
+    const result = await maybeAutoDelegate({
+      flags: enabledFlags,
+      requestText:
+        "Review frontend, backend, and docs separately. Consolidate a prioritized report.",
+      contextLimit: 1106,
+      activeToolNames: ["ls", "grep_search", "read_file", "delegate_research"],
+      planner,
+      dispatch,
+      authorize,
+      onLog: (event) => logs.push(event),
+    });
+    expect(planner).toHaveBeenCalledTimes(2);
+    expect(result.workersStarted).toBe(3);
+    expect(logs).toContain("decomposition.planner.identical-retry-blocked");
+    expect(logs).toContain("decomposition.auto.dispatch");
+  });
+
+  it("allocateWorkerBudgets never shrinks below floor for a small selected context", () => {
+    const allocated = allocateWorkerBudgets(validPlan as never, {
+      contextLimit: 1106,
+    });
+    expect(
+      allocated.subtasks.map((task) => task.budget.contextTokens),
+    ).toEqual([32768, 32768, 32768]);
   });
 });
 

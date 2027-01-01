@@ -408,15 +408,32 @@ describe("worker fleet context allocation", () => {
     expect(a.allocationKey).not.toBe(b.allocationKey);
     expect(a.isolation).toBe("worker");
   });
-  it("falls back only at a trained hard limit with exact evidence", () => {
+  it("queues at full floor below a trained hard limit, never shrinks", () => {
     const ctx = allocateWorkerFleetContext({
       ...base,
       workerId: "a",
       trainedContextTokens: 8192,
     });
-    expect(ctx.allocatedTokens).toBe(8192);
-    expect(ctx.fallbackReason).toContain("model hard limit is 8192");
-    expect(ctx.fallbackReason).toContain("trained 8192");
+    expect(ctx.allocatedTokens).toBe(32768);
+    expect(ctx.queued).toBe(true);
+    expect(ctx.fallbackReason).toContain("hard limit is 8192");
+    expect(ctx.fallbackReason).toContain("below the worker floor");
+  });
+  it("queues at full floor when VRAM fit is below the floor", () => {
+    const ctx = allocateWorkerFleetContext({
+      ...base,
+      workerId: "a",
+      trainedContextTokens: 131072,
+      vramTotalMiB: 8192,
+      vramFreeMiB: 100,
+      modelWeightsMiB: 7000,
+      kvCacheBytesPerToken: 1048576,
+      activeSlots: 0,
+    });
+    expect(ctx.allocatedTokens).toBe(32768);
+    expect(ctx.queued).toBe(true);
+    expect(ctx.queueReason).toContain("below the worker floor");
+    expect(ctx.evidence?.measuredSlots).toBe(0);
   });
   it("measures slots from weights, KV per token, and live VRAM", () => {
     const strong = measuredContextSlots({

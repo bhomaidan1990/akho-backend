@@ -1231,6 +1231,22 @@ export class SubagentOrchestrator {
       );
       return;
     }
+    const fleetContext = worker.fleet?.context;
+    if (
+      fleetContext?.fallbackReason?.includes("below the worker floor")
+    ) {
+      this.finish(
+        state,
+        snapshot,
+        "blocked",
+        emptyWorkerResult(
+          "blocked",
+          fleetContext.queueReason ?? fleetContext.fallbackReason,
+          [fleetContext.fallbackReason],
+        ),
+      );
+      return;
+    }
     worker.startedAt = this.now();
     worker.waitingReason = undefined;
     if (worker.fleet?.context) {

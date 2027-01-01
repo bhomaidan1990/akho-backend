@@ -57,6 +57,22 @@ export async function readInterruptedOperations(sessionId: string) {
   return readToolJournal(sessionId);
 }
 
+export function appendToolJournalFailure(
+  sessionId: string,
+  toolCall: ToolCall,
+  errorMessage: string,
+): void {
+  append(sessionId, {
+    toolCallId: toolCall.id,
+    toolName: toolCall.function.name,
+    effect: "read-only",
+    startedAt: Date.now(),
+    endedAt: Date.now(),
+    contextItems: [],
+    errorMessage,
+  });
+}
+
 export function settleToolJournal({ sessionId, history }: Session) {
   const operations = readToolJournal(sessionId);
   const settled = new Set(

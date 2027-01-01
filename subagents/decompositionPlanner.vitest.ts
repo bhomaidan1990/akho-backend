@@ -131,6 +131,36 @@ describe("planDecomposition", () => {
     expect(empty.workersStarted).toBe(0);
   });
 
+  it("deterministically repairs tiny budgets and inactive read tools", async () => {
+    const result = await planDecomposition({
+      enabled: true,
+      activeToolNames: ["ls", "grep_search", "read_file"],
+      planner: async () => ({
+        mode: "decomposed",
+        schemaVersion: 1,
+        objective: "Review",
+        subtasks: ["frontend", "backend", "docs"].map((id) => ({
+          id,
+          objective: `Review ${id}`,
+          acceptanceCriteria: ["evidence"],
+          dependencies: [],
+          requiredReadCapabilities: ["file_glob_search", "file_glob_search"],
+          risk: "low",
+          budget: { contextTokens: 1106, toolCalls: 1, timeSeconds: 10 },
+        })),
+      }),
+    });
+    expect(result.mode).toBe("decomposed");
+    expect(
+      result.plan?.subtasks.every(
+        (task) =>
+          task.budget.contextTokens >= 32768 &&
+          task.budget.toolCalls >= 6 &&
+          !task.requiredReadCapabilities.includes("file_glob_search" as never),
+      ),
+    ).toBe(true);
+  });
+
   it("capability escalation in planner output is rejected", async () => {
     const escalated = {
       ...validPlan,

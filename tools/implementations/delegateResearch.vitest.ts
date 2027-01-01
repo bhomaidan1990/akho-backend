@@ -221,6 +221,49 @@ describe("delegate_research decomposition plan path", () => {
     expect(parsed.workersStarted).toBe(0);
   });
 
+  it("repairs tiny budgets and inactive tools instead of starting zero workers", async () => {
+    const { delegateResearchImpl } = await import("./delegateResearch");
+    const { bindSessionToolAuthorization, forgetSessionToolAuthorization } =
+      await import("../../internal/tools/permissions/permissionModes");
+    bindSessionToolAuthorization("s1-repair", {
+      sessionMode: "agent",
+      permissionMode: "autonomous",
+      autonomousOptedIn: true,
+      effectiveTools: ["ls", "grep_search", "read_file", "delegate_research"],
+    });
+    const toolsSeen: string[][] = [];
+    try {
+      const items = await delegateResearchImpl(
+        {
+          plan: {
+            schemaVersion: 1,
+            objective: "Review frontend backend docs",
+            subtasks: ["frontend", "backend", "docs"].map((id) => ({
+              id,
+              objective: `Review ${id}`,
+              acceptanceCriteria: ["evidence"],
+              dependencies: [],
+              requiredReadCapabilities: ["file_glob_search"],
+              risk: "low",
+              budget: { contextTokens: 1106, toolCalls: 1, timeSeconds: 10 },
+            })),
+          },
+        },
+        extras(true, [], "Deny", false, false, "-repair", toolsSeen),
+      );
+      const parsed = JSON.parse(items[0].content);
+      expect(parsed.workersStarted).toBe(3);
+      expect(parsed.workers).toHaveLength(3);
+      for (const worker of parsed.workers) {
+        expect(worker.toolsAllowed).not.toContain("file_glob_search");
+        expect(worker.fleet.context.allocatedTokens).toBeGreaterThanOrEqual(32768);
+      }
+      expect(toolsSeen.flat()).not.toContain("file_glob_search");
+    } finally {
+      forgetSessionToolAuthorization("s1-repair");
+    }
+  });
+
   it("enabled plan runs sequentially, blocker blocks dependent visibly", async () => {
     const { delegateResearchImpl } = await import("./delegateResearch");
     const partials: unknown[] = [];

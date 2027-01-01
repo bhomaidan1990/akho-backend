@@ -60,11 +60,17 @@ import type {
 import { resolveWorkingDirectory } from "./tools/implementations/runTerminalCommand";
 import { describeAttachedImages } from "./tools/implementations/readImage";
 import {
+  appendToolJournalFailure,
   deleteToolJournal,
   readInterruptedOperations,
   recordOperation,
   settleToolJournal,
 } from "./util/toolJournal";
+import { appendSessionLog } from "./util/sessionLog";
+import {
+  inactiveToolBlockedMessage,
+  recordInactiveToolFailure,
+} from "./tools/builtInLoopGuard";
 import { ChatDescriber, pickTitleModel } from "./util/chatDescriber";
 import { compactConversation } from "./util/conversationCompaction";
 import { GlobalContext } from "./util/GlobalContext";
@@ -1951,9 +1957,52 @@ export class Core {
     const tool = config.tools.find(
       (t) => t.function.name === toolCall.function.name,
     );
+    let gateArgs: Record<string, unknown> = {};
+    try {
+      const parsed = JSON.parse(toolCall.function.arguments || "{}");
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        gateArgs = parsed;
+      }
+    } catch {}
+    const gateFailure = (errorMessage: string, inactive = false) => {
+      const blocked = inactive
+        ? inactiveToolBlockedMessage(
+            sessionId,
+            toolCall.function.name,
+            gateArgs,
+          )
+        : undefined;
+      const message = blocked ?? errorMessage;
+      if (inactive && !blocked) {
+        recordInactiveToolFailure(
+          sessionId,
+          toolCall.function.name,
+          gateArgs,
+          toolCall.id,
+        );
+      }
+      appendSessionLog(
+        blocked ? "tool.inactive.identical-retry-blocked" : "tool.gate.failure",
+        { tool: toolCall.function.name, inactive, error: message },
+        sessionId,
+      );
+      if (sessionId) {
+        try {
+          appendToolJournalFailure(sessionId, toolCall, message);
+        } catch {}
+      }
+      return {
+        contextItems: [],
+        errorReason: ContinueErrorReason.Unspecified,
+        errorMessage: message,
+      };
+    };
 
     if (!tool) {
-      return { contextItems: [], ...unavailableTool(toolCall.function.name) };
+      return gateFailure(
+        unavailableTool(toolCall.function.name).errorMessage,
+        true,
+      );
     }
 
     const persisted = sessionId
@@ -1975,6 +2024,17 @@ export class Core {
             hasPlan: Boolean(persisted.plan),
           }
         : undefined);
+    const effectiveTools =
+      freshAuthorization?.effectiveTools ??
+      (bound as { effectiveTools?: string[] } | undefined)?.effectiveTools;
+    if (effectiveTools && !effectiveTools.includes(tool.function.name)) {
+      return gateFailure(
+        `Tool "${tool.function.name}" is inactive in central tool settings. ` +
+          `Active tools only: ${effectiveTools.join(", ") || "none"}. ` +
+          `Use an active tool or activate it in Settings. Do not retry unchanged.`,
+        true,
+      );
+    }
     const permissionMode =
       freshAuthorization &&
       (PERMISSION_MODES as readonly string[]).includes(
@@ -2134,14 +2194,12 @@ export class Core {
           : undefined,
       );
       if (!execution.allowed) {
-        return {
-          contextItems: [],
-          errorReason: ContinueErrorReason.Unspecified,
-          errorMessage:
-            execution.reason === "approval-required"
-              ? `${tool.function.name} requires user approval for this exact tool call in this session (${execution.reason}). Approve it in the UI, then retry. Do not retry unchanged.`
-              : `${tool.function.name} is unavailable by center tool settings or tool policy (${execution.reason}). Change center tool settings or switch mode. Do not retry unchanged.`,
-        };
+        return gateFailure(
+          execution.reason === "approval-required"
+            ? `${tool.function.name} requires user approval for this exact tool call in this session (${execution.reason}). Approve it in the UI, then retry. Do not retry unchanged.`
+            : `${tool.function.name} is unavailable by center tool settings or tool policy (${execution.reason}). Change center tool settings or switch mode. Do not retry unchanged.`,
+          execution.reason !== "approval-required",
+        );
       }
     }
 

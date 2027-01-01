@@ -514,9 +514,23 @@ export function bindSessionToolAuthorization(
   sessionId: string | undefined,
   authorization: SessionToolAuthorization,
 ): void {
-  if (sessionId) {
-    sessionToolAuthorizations.set(sessionId, authorization);
-  }
+  if (!sessionId) return;
+  const previous = sessionToolAuthorizations.get(sessionId);
+  // Central registry activation persists across turns: a later bind
+  // that omits a field never reactivates tools the user turned off.
+  // An explicit empty effectiveTools list is a real deactivation and
+  // replaces the previous list.
+  sessionToolAuthorizations.set(sessionId, {
+    ...previous,
+    ...authorization,
+    toolModeAccess: authorization.toolModeAccess ?? previous?.toolModeAccess,
+    toolPolicies: authorization.toolPolicies ?? previous?.toolPolicies,
+    delegateResearchPolicy:
+      authorization.delegateResearchPolicy ?? previous?.delegateResearchPolicy,
+    permissionRules: authorization.permissionRules ?? previous?.permissionRules,
+    hasPlan: authorization.hasPlan ?? previous?.hasPlan,
+    effectiveTools: authorization.effectiveTools ?? previous?.effectiveTools,
+  });
 }
 
 export function getSessionToolAuthorization(

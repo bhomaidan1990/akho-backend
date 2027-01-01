@@ -1498,7 +1498,20 @@ export function createBackendServer(options: ServerOptions) {
         return sendJson(res, 200, toolStatus());
       }
       if (url.pathname === "/api/logs" && req.method === "GET") {
-        return sendJson(res, 200, { logs: toolLogs.join("\n") });
+        let sessionLogs = "";
+        try {
+          sessionLogs = readFileSync(
+            join(options.dataDir, "global", "logs", "session-debug.log"),
+            "utf8",
+          )
+            .split(/\n/)
+            .filter(Boolean)
+            .slice(-500)
+            .join("\n");
+        } catch {}
+        return sendJson(res, 200, {
+          logs: [toolLogs.join("\n"), sessionLogs].filter(Boolean).join("\n"),
+        });
       }
       if (url.pathname === "/api/workspaces" && req.method === "GET") {
         return sendJson(res, 200, {

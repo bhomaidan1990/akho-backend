@@ -233,11 +233,22 @@ test("backend server health, auth, workspace files, websocket streamChat", async
     assert.match(toolsStatus.codeReview.cacheDir, /code-review-graph\/[0-9a-f]{16}$/);
     assert.equal(toolsStatus.github.state, "error");
     assert.match(toolsStatus.github.detail, /gh auth login/);
+    mkdirSync(join(dataDir, "global", "logs"), { recursive: true });
+    writeFileSync(
+      join(dataDir, "global", "logs", "session-debug.log"),
+      JSON.stringify({
+        event: "decomposition.plan.dispatch",
+        sessionId: "server-test",
+        detail: { budgets: [{ contextTokens: 32768 }] },
+      }) + "\n",
+    );
     const logsBody = await (
       await fetch(`${base}/api/logs`, { headers: auth })
     ).json();
     assert.match(logsBody.logs, /code-review-graph ready/);
     assert.match(logsBody.logs, /github MCP error/);
+    assert.match(logsBody.logs, /decomposition\.plan\.dispatch/);
+    assert.match(logsBody.logs, /32768/);
     const workspaces = await (
       await fetch(`${base}/api/workspaces`, { headers: auth })
     ).json();

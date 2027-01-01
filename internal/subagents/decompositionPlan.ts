@@ -40,6 +40,184 @@ export const READ_CAPABILITIES = [
 ] as const;
 export type ReadCapability = (typeof READ_CAPABILITIES)[number];
 
+export function activeReadCapabilities(
+  activeToolNames?: readonly string[],
+): ReadCapability[] {
+  if (!activeToolNames) return [...READ_CAPABILITIES];
+  const active = new Set(activeToolNames);
+  return READ_CAPABILITIES.filter((name) => active.has(name));
+}
+
+function boundedText(value: unknown, max: number): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const text = value.replace(/\s+/g, " ").trim().slice(0, max);
+  return text || undefined;
+}
+
+function slugId(value: unknown, fallback: string, used: Set<string>): string {
+  let base = (typeof value === "string" ? value : fallback)
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, "-")
+    .replace(/^[^a-z0-9]+/, "")
+    .slice(0, DECOMPOSITION_CAPS.idChars)
+    .replace(/-+$/, "");
+  if (!base) base = fallback;
+  let id = base;
+  let n = 2;
+  while (used.has(id)) {
+    const suffix = `-${n++}`;
+    id = `${base.slice(0, DECOMPOSITION_CAPS.idChars - suffix.length)}${suffix}`;
+  }
+  used.add(id);
+  return id;
+}
+
+function positiveInt(value: unknown, fallback: number, max: number): number {
+  const n = typeof value === "number" ? Math.floor(value) : NaN;
+  return Number.isFinite(n) && n > 0 ? Math.min(n, max) : fallback;
+}
+
+// Deterministic repair is enforced before validation.
+export function repairDecompositionPlan(
+  input: unknown,
+  options: {
+    activeToolNames?: readonly string[];
+    minContextTokens?: number;
+    objective?: string;
+  } = {},
+): unknown {
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    return input;
+  }
+  const record = input as Record<string, unknown>;
+  const rawSubtasks = Array.isArray(record.subtasks) ? record.subtasks : [];
+  const active = activeReadCapabilities(options.activeToolNames);
+  const floor =
+    options.minContextTokens !== undefined &&
+    Number.isSafeInteger(options.minContextTokens) &&
+    options.minContextTokens > 0
+      ? options.minContextTokens
+      : 32768;
+  const used = new Set<string>();
+  const idMap = new Map<string, string>();
+  const subtasks: Record<string, unknown>[] = [];
+  for (const [index, raw] of rawSubtasks.slice(0, DECOMPOSITION_CAPS.maxTasks).entries()) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+    const task = raw as Record<string, unknown>;
+    const objective = boundedText(task.objective, DECOMPOSITION_CAPS.objectiveChars);
+    if (!objective) continue;
+    const originalId = typeof task.id === "string" ? task.id : "";
+    const id = slugId(task.id, `subtask-${index + 1}`, used);
+    if (originalId && !idMap.has(originalId)) idMap.set(originalId, id);
+    const rawCapabilities = Array.isArray(task.requiredReadCapabilities)
+      ? task.requiredReadCapabilities
+      : [];
+    const escalated = rawCapabilities.some(
+      (name) =>
+        typeof name !== "string" ||
+        !(READ_CAPABILITIES as readonly string[]).includes(name),
+    );
+    const requested = rawCapabilities.filter(
+      (name): name is ReadCapability =>
+        typeof name === "string" && active.includes(name as ReadCapability),
+    );
+    const capabilities = [...new Set(requested)];
+    if (capabilities.length === 0) {
+      capabilities.push(
+        ...active.filter((name) =>
+          ["ls", "grep_search", "read_file"].includes(name),
+        ),
+      );
+    }
+    if (capabilities.length === 0) continue;
+    const criteriaRaw = Array.isArray(task.acceptanceCriteria)
+      ? task.acceptanceCriteria
+      : [];
+    const criteria = [
+      ...new Set(
+        criteriaRaw
+          .map((item) => boundedText(item, DECOMPOSITION_CAPS.acceptanceChars))
+          .filter((item): item is string => Boolean(item)),
+      ),
+    ].slice(0, DECOMPOSITION_CAPS.maxAcceptanceCriteria);
+    const budgetRaw =
+      task.budget && typeof task.budget === "object" && !Array.isArray(task.budget)
+        ? (task.budget as Record<string, unknown>)
+        : {};
+    const filesRaw = Array.isArray(task.files) ? task.files : undefined;
+    const files = filesRaw
+      ? [
+          ...new Set(
+            filesRaw.filter(
+              (file): file is string =>
+                typeof file === "string" && file.trim().length > 0 && file.length <= 300,
+            ),
+          ),
+        ].slice(0, 40)
+      : undefined;
+    subtasks.push({
+      id,
+      objective,
+      ...(boundedText(task.context, DECOMPOSITION_CAPS.maxTaskContextChars)
+        ? { context: boundedText(task.context, DECOMPOSITION_CAPS.maxTaskContextChars) }
+        : {}),
+      ...(files && files.length > 0 ? { files } : {}),
+      acceptanceCriteria:
+        criteria.length > 0 ? criteria : [`${id} findings cite exact evidence`],
+      dependencies: Array.isArray(task.dependencies)
+        ? task.dependencies.filter(
+            (dep): dep is string => typeof dep === "string" && dep.length > 0,
+          )
+        : [],
+      requiredReadCapabilities: escalated
+        ? rawCapabilities
+        : capabilities,
+      requiresVision: task.requiresVision === true,
+      kind: task.kind === "write" ? "write" : "read",
+      writeCapabilities: Array.isArray(task.writeCapabilities)
+        ? task.writeCapabilities
+        : [],
+      risk: ["low", "normal", "high"].includes(String(task.risk))
+        ? task.risk
+        : "low",
+      budget: {
+        contextTokens: Math.max(
+          floor,
+          positiveInt(budgetRaw.contextTokens, floor, 200000),
+        ),
+        toolCalls: Math.max(6, positiveInt(budgetRaw.toolCalls, 8, 100)),
+        timeSeconds: Math.max(60, positiveInt(budgetRaw.timeSeconds, 300, 3600)),
+        ...(typeof budgetRaw.costUsd === "number" &&
+        Number.isFinite(budgetRaw.costUsd) &&
+        budgetRaw.costUsd >= 0
+          ? { costUsd: Math.min(budgetRaw.costUsd, 1000) }
+          : {}),
+      },
+      status: "pending",
+      mode: task.kind === "write" ? "write" : "read-only",
+    });
+  }
+  const ids = new Set(subtasks.map((task) => task.id as string));
+  for (const task of subtasks) {
+    task.dependencies = [
+      ...new Set(
+        (task.dependencies as string[])
+          .map((dep) => idMap.get(dep) ?? dep)
+          .filter((dep) => ids.has(dep) && dep !== task.id),
+      ),
+    ].slice(0, DECOMPOSITION_CAPS.maxDependenciesPerTask);
+  }
+  return {
+    schemaVersion: DECOMPOSITION_PLAN_SCHEMA_VERSION,
+    objective:
+      boundedText(record.objective, DECOMPOSITION_CAPS.objectiveChars) ??
+      boundedText(options.objective, DECOMPOSITION_CAPS.objectiveChars) ??
+      "Investigate the request in independent read-only subtasks",
+    subtasks,
+  };
+}
+
+
 /** Write capabilities a write subtask may request. Phase B allowlist subset. */
 export const WRITE_CAPABILITIES = [
   "write_file",

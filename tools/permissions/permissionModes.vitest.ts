@@ -727,6 +727,39 @@ describe("Plan to Act trusted session authorization", () => {
   });
 });
 
+describe("central registry activation persistence", () => {
+  it("omitted effectiveTools never reactivates deactivated tools", () => {
+    bindSessionToolAuthorization("active-session", {
+      sessionMode: "agent",
+      permissionMode: "autonomous",
+      autonomousOptedIn: true,
+      effectiveTools: ["ls", "grep_search", "read_file"],
+      toolPolicies: { file_glob_search: "disabled" },
+    });
+    bindSessionToolAuthorization("active-session", {
+      sessionMode: "agent",
+      permissionMode: "autonomous",
+      autonomousOptedIn: true,
+    });
+    expect(getSessionToolAuthorization("active-session")?.effectiveTools).toEqual([
+      "ls",
+      "grep_search",
+      "read_file",
+    ]);
+    expect(
+      getSessionToolAuthorization("active-session")?.toolPolicies,
+    ).toEqual({ file_glob_search: "disabled" });
+    bindSessionToolAuthorization("active-session", {
+      sessionMode: "agent",
+      permissionMode: "autonomous",
+      autonomousOptedIn: true,
+      effectiveTools: [],
+    });
+    expect(getSessionToolAuthorization("active-session")?.effectiveTools).toEqual([]);
+    forgetSessionToolAuthorization("active-session");
+  });
+});
+
 describe("backend execution authorization", () => {
   const approval = (over: Record<string, unknown> = {}) => ({
     sessionId: "s1",

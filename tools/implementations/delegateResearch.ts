@@ -4,7 +4,11 @@ import type {
   RoutingRequirements,
 } from "../../internal/llm/modelRouter";
 import { modelSelectionKey } from "../../internal/llm/modelSelection";
-import { validateDecompositionPlan } from "../../internal/subagents/decompositionPlan";
+import {
+  repairDecompositionPlan,
+  validateDecompositionPlan,
+} from "../../internal/subagents/decompositionPlan";
+import { appendSessionLog } from "../../util/sessionLog";
 import { deriveOrchestrationAvailability } from "../../internal/subagents/orchestrationAvailability";
 import {
   ApprovalState,
@@ -73,6 +77,7 @@ import {
 } from "../../config/chatModelRouting";
 import { asyncRunRegistry, AsyncRunRef } from "../../subagents/registry";
 import {
+  activeWorkerToolNames,
   createWorkerToolExecutor,
   workerToolDefinitions,
 } from "../../subagents/toolExecutor";
@@ -218,15 +223,21 @@ export function chooseFleetModel(args: {
   for (const llm of candidates) {
     const machine = fleetMachineForModel(llm);
     if (!machine) continue;
-    const context = fleetModelContext(llm);
-    // A worker packet is bounded to the assigned model window, so a
-    // smaller live window is usable. Only a window too small for a
-    // narrow packet is excluded; the full task budget must not pin
-    // every worker to the selected model, which is exempt here.
+    const hardContext =
+      llm.trainedContextLength ??
+      llm.configuredContextLength ??
+      llm.routing?.contextPerSlot;
+    const floor = args.minContextTokens ?? 32768;
+    // A hard trained/configured/per-slot window below the worker
+    // floor cannot serve the full allocation, local or SSH. A loaded
+    // or effective window below the floor can grow on request when
+    // trained context supports it, so it stays eligible and measured
+    // capacity queues it; allocation never shrinks.
     if (
-      llm !== args.selected &&
-      context !== undefined &&
-      context < Math.min(args.task.budget.contextTokens, 4096)
+      typeof hardContext === "number" &&
+      Number.isFinite(hardContext) &&
+      hardContext > 0 &&
+      hardContext < floor
     ) {
       continue;
     }
@@ -267,11 +278,15 @@ export function chooseFleetModel(args: {
         assigned,
         capacity,
         score: measured.score,
+        slots: measured.slots,
       };
     })
     .sort((a, b) => {
       const selectedMachine = fleetMachineForModel(args.selected);
+      const aZero = a.slots === 0 ? 1 : 0;
+      const bZero = b.slots === 0 ? 1 : 0;
       return (
+        aZero - bZero ||
         a.load - b.load ||
         // Measured capacity breaks load ties toward the stronger
         // device, so it naturally takes the majority of workers.
@@ -389,8 +404,10 @@ export const delegateResearchImpl: ToolImpl = async (args, extras) => {
         return {
           ...task,
           workerId: task.workerId ?? `w${index + 1}`,
-          budgetTokens:
+          budgetTokens: Math.max(
+            workerMinContextTokens(extras.config),
             Math.ceil(task.prompt.length / 4) + WORKER_MAX_OUTPUT_TOKENS,
+          ),
           llm,
           capacitySnapshot: capacitySnapshotForModel(llm, extras.config, {
             explicitMaxWorkers:
@@ -423,7 +440,12 @@ export const delegateResearchImpl: ToolImpl = async (args, extras) => {
         orchestrator = new SubagentOrchestrator({
           llm: extras.llm,
           minContextTokens: workerMinContextTokens(extras.config),
-          tools: workerToolDefinitions(),
+          tools: workerToolDefinitions(
+            activeWorkerToolNames(
+              extras.sessionId,
+              extras.config.tools?.map((tool) => tool.function.name),
+            ),
+          ),
           executeTool: createWorkerToolExecutor(extras),
           maxWorkers: clampMaxWorkers(
             extras.config.experimental?.subagentsMaxWorkers,
@@ -555,9 +577,60 @@ async function delegatePlanImpl(
     extras.config.experimental ?? {},
   );
   const enabled = availability.researchPlanDecomposition.active;
+  const activeToolNames = activeWorkerToolNames(
+    extras.sessionId,
+    extras.config.tools?.map((tool) => tool.function.name),
+  );
+  const repairedPlan = enabled
+    ? repairDecompositionPlan(planInput, {
+        activeToolNames,
+        minContextTokens: workerMinContextTokens(extras.config),
+      })
+    : planInput;
+  const repairedCount =
+    repairedPlan &&
+    typeof repairedPlan === "object" &&
+    Array.isArray((repairedPlan as { subtasks?: unknown }).subtasks)
+      ? (repairedPlan as { subtasks: unknown[] }).subtasks.length
+      : 0;
+  const planLimits = {
+    maxContextTokens: Math.max(
+      200000,
+      repairedCount * workerMinContextTokens(extras.config),
+    ),
+    maxToolCalls: Math.max(120, repairedCount * 10),
+    maxTimeSeconds: Math.max(1800, repairedCount * 300),
+  };
   const initialValidation = enabled
-    ? validateDecompositionPlan(planInput)
+    ? validateDecompositionPlan(repairedPlan, planLimits)
     : undefined;
+  appendSessionLog(
+    initialValidation?.ok
+      ? "decomposition.plan.valid"
+      : "decomposition.plan.invalid",
+    {
+      enabled,
+      subtasks: repairedCount,
+      activeTools: activeToolNames,
+      budgets:
+        repairedPlan &&
+        typeof repairedPlan === "object" &&
+        Array.isArray((repairedPlan as { subtasks?: unknown }).subtasks)
+          ? (repairedPlan as { subtasks: { id?: string; budget?: { contextTokens?: number }; requiredReadCapabilities?: string[] }[] }).subtasks.map(
+              (task) => ({
+                id: task.id,
+                contextTokens: task.budget?.contextTokens,
+                capabilities: task.requiredReadCapabilities,
+              }),
+            )
+          : [],
+      errors:
+        initialValidation && !initialValidation.ok
+          ? initialValidation.errors
+          : undefined,
+    },
+    extras.sessionId,
+  );
   // A caller budget can be only a seed estimate (prompt size plus a
   // small margin). Without allocation the worker starts past the
   // submit-only context threshold, is offered no read tools, and can
@@ -570,26 +643,10 @@ async function delegatePlanImpl(
       ? allocateWorkerBudgets(initialValidation.plan, {
           preserveTaskIdentity: true,
           minContextTokens: workerMinContextTokens(extras.config),
-          contextLimit:
-            extras.llm.trainedContextLength ??
-            Math.max(
-              extras.llm.effectiveContextLength ??
-                extras.llm.knownContextLength ??
-                0,
-              workerMinContextTokens(extras.config),
-            ),
         })
       : undefined;
   const validation = allocatedPlan
-    ? validateDecompositionPlan(allocatedPlan, {
-        maxContextTokens: Math.max(
-          200000,
-          allocatedPlan.subtasks.length *
-            workerMinContextTokens(extras.config),
-        ),
-        maxToolCalls: 120,
-        maxTimeSeconds: 1800,
-      })
+    ? validateDecompositionPlan(allocatedPlan, planLimits)
     : initialValidation;
   if (!enabled || !validation?.ok) {
     const notice = !enabled
@@ -1166,9 +1223,32 @@ async function delegatePlanImpl(
     sessionId: extras.sessionId,
     minContextTokens: workerMinContextTokens(extras.config),
   });
+  appendSessionLog(
+    "decomposition.plan.dispatch",
+    {
+      runId,
+      autoFleet,
+      subtasks: validation.plan.subtasks.map((task) => ({
+        id: task.id,
+        budget: task.budget,
+        capabilities: task.requiredReadCapabilities,
+        assignedMachine: taskAssignments.get(task.id)
+          ? fleetMachineForModel(taskAssignments.get(task.id)!.llm)
+          : undefined,
+        measured: taskAssignments.get(task.id)
+          ? measuredCapacityForModel(
+              taskAssignments.get(task.id)!.llm,
+              workerMinContextTokens(extras.config),
+            )
+          : undefined,
+      })),
+    },
+    extras.sessionId,
+  );
   const result = await executeSequentialPlan({
     enabled: true,
     planInput: validation.plan,
+    limits: planLimits,
     runSubtask: runner,
     admission: {
       pools: [],

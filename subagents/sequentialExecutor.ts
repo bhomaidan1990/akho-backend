@@ -43,7 +43,7 @@ import {
   SubagentOrchestrator,
   WorkerToolExecutor,
 } from "./orchestrator";
-import { workerToolDefinitions } from "./toolExecutor";
+import { activeWorkerToolNames, workerToolDefinitions } from "./toolExecutor";
 
 /**
  * Sequential read-only decomposition execution (issue #17, M2.S3).
@@ -1057,7 +1057,9 @@ export function createPhaseASubtaskRunner(deps: {
   return async ({ subtask, prompt, attempt, signal, onWorkerSnapshot }) => {
     const assignment = deps.modelForSubtask?.(subtask);
     const workerLlm = assignment?.llm ?? deps.llm;
-    const tools: Tool[] = workerToolDefinitions().filter((tool) =>
+    const tools: Tool[] = workerToolDefinitions(
+      activeWorkerToolNames(deps.sessionId),
+    ).filter((tool) =>
       subtask.requiredReadCapabilities.includes(
         tool.function.name as (typeof subtask.requiredReadCapabilities)[number],
       ),
@@ -1067,7 +1069,9 @@ export function createPhaseASubtaskRunner(deps: {
       capacitySnapshot: assignment?.capacitySnapshot,
       tools,
       executeTool: deps.executeTool,
-      toolAllowlist: subtask.requiredReadCapabilities,
+      toolAllowlist: subtask.requiredReadCapabilities.filter((name) =>
+        tools.some((tool) => tool.function.name === name),
+      ),
       maxWorkers: 1,
       maxStepsPerWorker: Math.max(12, Math.min(16, subtask.budget.toolCalls) + 8),
       submitAfterToolSteps: Math.max(6, Math.min(16, subtask.budget.toolCalls)),

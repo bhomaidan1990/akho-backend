@@ -843,14 +843,11 @@ export function allocateWorkerFleetContext(args: {
   if (perSlot) hardCaps.push({ value: perSlot, source: "context-per-slot" });
   const hardCap = hardCaps.sort((a, b) => a.value - b.value)[0];
   const knownWindow = effective ?? loaded ?? modelContext;
-  let allocatedTokens = hardCap
-    ? Math.min(requestedTokens, hardCap.value)
-    : knownWindow
-      ? Math.min(requestedTokens, Math.max(knownWindow, requestedTokens))
-      : 0;
-  if (!hardCap && knownWindow && knownWindow >= requestedTokens) {
-    allocatedTokens = requestedTokens;
-  }
+  // Allocation never shrinks below the requested floor. A hard cap
+  // or VRAM fit below the floor queues the worker for measured
+  // capacity on another endpoint or device instead of starting it
+  // in a tiny context that cannot hold the bounded packet.
+  let allocatedTokens = requestedTokens;
   const evidence: WorkerFleetContextEvidence = {
     ...(args.provider?.trim()
       ? { provider: args.provider.trim().slice(0, 128) }
@@ -918,17 +915,27 @@ export function allocateWorkerFleetContext(args: {
         kvBytes,
     );
     if (fitTokens < requestedTokens) {
-      allocatedTokens = Math.max(0, fitTokens);
-      fallbackReason =
-        `Allocated ${allocatedTokens} of requested ${requestedTokens} tokens: ` +
-        `device VRAM hard limit fits ${fitTokens} tokens at this KV size; ${proof}.`;
+      queued = true;
+      queueReason =
+        `Queued for a ${requestedTokens} token slot: device VRAM fits ` +
+        `${fitTokens} tokens at this KV size, below the worker floor; ` +
+        `allocation was not shrunk. ${proof}.`;
+      fallbackReason = queueReason;
     }
   }
-  if (allocatedTokens < requestedTokens && !fallbackReason) {
+  if (hardCap && hardCap.value < requestedTokens) {
+    queued = true;
+    queueReason =
+      `Queued for a ${requestedTokens} token slot: ${hardCap.source} ` +
+      `hard limit is ${hardCap.value}, below the worker floor; ` +
+      `allocation was not shrunk. ${proof}.`;
+    fallbackReason = queueReason;
+  } else if (!knownWindow && !hardCap) {
     fallbackReason =
-      `Allocated ${allocatedTokens} of requested ${requestedTokens} tokens: ` +
-      `${hardCap ? `${hardCap.source} hard limit is ${hardCap.value}` : "no live model context was reported"}; ${proof}.`;
+      `Allocated ${allocatedTokens} tokens with no live model context ` +
+      `reported; measured capacity must confirm the slot. ${proof}.`;
   } else if (
+    !queued &&
     measured.measuredSlots !== undefined &&
     activeSlots >= measured.measuredSlots
   ) {
@@ -942,7 +949,7 @@ export function allocateWorkerFleetContext(args: {
     measured.measuredSlots !== undefined &&
     measured.measuredSlots > 0
       ? "measured"
-      : hardCap && allocatedTokens === hardCap.value
+      : hardCap && hardCap.value >= requestedTokens
         ? hardCap.source
         : effective
           ? "effective"

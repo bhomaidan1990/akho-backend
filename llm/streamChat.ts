@@ -28,6 +28,7 @@ import { bindSessionToolAuthorization } from "../internal/tools/permissions/perm
 import type { ContextItem, Tool, ToolCallDelta } from "../internal/index";
 import { loadToolsTool, normalizeLoadToolNames } from "../internal/tools/definitions/loadTools";
 import { createPlanTool } from "../internal/tools/definitions/createPlan";
+import { appendSessionLog } from "../util/sessionLog";
 import { fetchwithRequestOptions } from "./openai-adapters/fetch";
 
 import { TTS } from "../util/tts";
@@ -399,6 +400,24 @@ async function maybeRunAutoDelegation(args: {
     ),
     configuredTool: configuredDelegateTool,
   });
+  const advertisedTools = (completionOptions.tools ?? []).map(
+    (t) => t.function.name,
+  );
+  const effectiveTools = data.toolAuthorization?.effectiveTools;
+  const activeToolNames = effectiveTools
+    ? advertisedTools.filter((name) => effectiveTools.includes(name))
+    : advertisedTools;
+  appendSessionLog(
+    "decomposition.auto.gate",
+    {
+      allowed: gate.allowed,
+      reason: gate.reason,
+      mode: data.mode,
+      activeTools: activeToolNames,
+      contextLimit: model.effectiveContextLength ?? model.knownContextLength,
+    },
+    data.sessionId,
+  );
   const alreadyDelegated = hasAutoDelegationInCurrentTurn(describedMessages);
   const toolCallId = autoDelegationIdForCurrentTurn(
     data.sessionId,
@@ -429,6 +448,9 @@ async function maybeRunAutoDelegation(args: {
           ) / 4,
         ),
         contextLimit: model.effectiveContextLength ?? model.knownContextLength,
+        activeToolNames,
+        onLog: (event, detail) =>
+          appendSessionLog(event, detail, data.sessionId),
         planner: async (repair) => {
           const plannerController = new AbortController();
           const onParentAbort = () => plannerController.abort();
@@ -444,7 +466,11 @@ async function maybeRunAutoDelegation(args: {
               [
                 {
                   role: "user",
-                  content: buildPlannerPrompt(requestText, repair),
+                  content: buildPlannerPrompt(
+                    requestText,
+                    repair,
+                    activeToolNames,
+                  ),
                 },
               ],
               plannerController.signal,
@@ -511,6 +537,17 @@ async function maybeRunAutoDelegation(args: {
           void ide.showToast("info", notice).catch(() => undefined);
         },
       });
+      appendSessionLog(
+        "decomposition.auto.outcome",
+        {
+          mode: auto.mode,
+          outcome: auto.outcome,
+          workersStarted: auto.workersStarted,
+          failures: auto.failures,
+          notice: auto.notice,
+        },
+        data.sessionId,
+      );
       const injected = buildAutoDelegationContextMessages(auto, toolCallId);
       if (injected.length > 0) {
         const insertAt =
