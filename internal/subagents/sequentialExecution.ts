@@ -104,6 +104,44 @@ function isWorkspaceRelativePath(value: string): boolean {
   );
 }
 
+export interface TaskEnvelope {
+  runId: string;
+  planVersion: number;
+  taskId: string;
+  attemptId: string;
+  objective: string;
+  acceptanceCriteria: string[];
+  inputArtifacts: string[];
+  contextBudget: number;
+  requiredCapabilities: string[];
+  allowedTools: string[];
+  outputSchema: Record<string, unknown>;
+  timeout: number;
+}
+
+export function buildTaskEnvelope(input: TaskEnvelope): TaskEnvelope {
+  if (!input.runId || !input.taskId || !input.attemptId || !input.objective.trim()) {
+    throw new Error("Task envelope identity and objective are required.");
+  }
+  if (!Number.isInteger(input.planVersion) || input.planVersion < 1) {
+    throw new Error("Task envelope planVersion must be a positive integer.");
+  }
+  if (!Number.isFinite(input.contextBudget) || input.contextBudget < 1) {
+    throw new Error("Task envelope contextBudget must be positive.");
+  }
+  if (!Number.isFinite(input.timeout) || input.timeout < 1) {
+    throw new Error("Task envelope timeout must be positive.");
+  }
+  return {
+    ...input,
+    acceptanceCriteria: [...input.acceptanceCriteria],
+    inputArtifacts: [...input.inputArtifacts],
+    requiredCapabilities: [...input.requiredCapabilities],
+    allowedTools: [...input.allowedTools],
+    outputSchema: { ...input.outputSchema },
+  };
+}
+
 export interface ResultCheck {
   ok: boolean;
   errors: string[];
@@ -119,8 +157,23 @@ export interface ResultCheck {
 export function checkTypedWorkerResult(
   result: WorkerResult,
   subtask: DecompositionSubtask,
+  envelope?: TaskEnvelope,
 ): ResultCheck {
   const errors: string[] = [];
+  if (envelope) {
+    if (envelope.taskId !== subtask.id) {
+      errors.push(`subtask ${subtask.id}: envelope taskId ${envelope.taskId} does not match`);
+    }
+    if (result.taskId !== undefined && result.taskId !== envelope.taskId) {
+      errors.push(`subtask ${subtask.id}: result taskId ${result.taskId} does not match envelope`);
+    }
+    if (result.attemptId !== undefined && result.attemptId !== envelope.attemptId) {
+      errors.push(`subtask ${subtask.id}: result attemptId does not match envelope attempt`);
+    }
+    if (result.provenance?.attemptId !== undefined && result.provenance.attemptId !== envelope.attemptId) {
+      errors.push(`subtask ${subtask.id}: result provenance attemptId does not match envelope attempt`);
+    }
+  }
   if (result.status !== "completed") {
     if (!result.summary.trim() && result.blockers.length === 0) {
       errors.push(

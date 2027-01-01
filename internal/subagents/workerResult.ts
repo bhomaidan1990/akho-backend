@@ -156,6 +156,10 @@ export const workerResultSchema = z.object({
     .array(cappedString(RESULT_CAPS.blockerChars))
     .max(RESULT_CAPS.maxBlockers),
   truncated: z.boolean().optional(),
+  taskId: z.string().min(1).max(200).optional(),
+  attemptId: z.string().min(1).max(512).optional(),
+  artifacts: z.array(cappedString(RESULT_CAPS.pathChars)).max(40).optional(),
+  tests: z.array(cappedString(RESULT_CAPS.blockerChars)).max(40).optional(),
   provenance: z
     .object({
       source: z.literal("local-swarm-mcp"),
@@ -339,6 +343,10 @@ export function capWorkerResult(input: WorkerResult): WorkerResult {
       .slice(0, RESULT_CAPS.maxBlockers)
       .map((blocker) => cap(blocker, RESULT_CAPS.blockerChars)),
     ...(input.provenance ? { provenance: input.provenance } : {}),
+    ...(input.taskId ? { taskId: input.taskId } : {}),
+    ...(input.attemptId ? { attemptId: input.attemptId } : {}),
+    ...(input.artifacts ? { artifacts: input.artifacts.slice(0, 40) } : {}),
+    ...(input.tests ? { tests: input.tests.slice(0, 40) } : {}),
   };
 
   while (
@@ -1574,6 +1582,10 @@ export const workerSnapshotSchema = z.object({
       ),
       patchPreview: z.string(),
       truncated: z.boolean().optional(),
+  taskId: z.string().min(1).max(200).optional(),
+  attemptId: z.string().min(1).max(512).optional(),
+  artifacts: z.array(cappedString(RESULT_CAPS.pathChars)).max(40).optional(),
+  tests: z.array(cappedString(RESULT_CAPS.blockerChars)).max(40).optional(),
       contentHash: z.string().max(128).optional(),
     })
     .optional(),

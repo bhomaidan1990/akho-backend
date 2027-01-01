@@ -5,6 +5,7 @@ import {
   validateDecompositionPlan,
 } from "./decompositionPlan";
 import {
+  buildTaskEnvelope,
   checkTypedWorkerResult,
   SubtaskExecutionRecord,
   synthesizeSequentialEvidence,
@@ -80,6 +81,16 @@ function record(
 }
 
 describe("checkTypedWorkerResult", () => {
+  it("envelope and result identity gap-G", () => {
+    const task = plan().subtasks[0];
+    const envelope = buildTaskEnvelope({ runId: "run-1", planVersion: 1, taskId: task.id, attemptId: "attempt:run-1:a:1", objective: task.objective, acceptanceCriteria: task.acceptanceCriteria, inputArtifacts: [], contextBudget: 8000, requiredCapabilities: task.requiredReadCapabilities, allowedTools: ["read_file"], outputSchema: { type: "worker-result" }, timeout: 300 });
+    expect(envelope.attemptId).toContain("attempt:");
+    expect(checkTypedWorkerResult({ ...good, taskId: task.id, attemptId: "attempt:wrong", artifacts: [], tests: [] }, task, envelope).ok).toBe(false);
+    expect(checkTypedWorkerResult({ ...good, taskId: task.id, attemptId: envelope.attemptId, artifacts: ["out.md"], tests: ["vitest PASS"] }, task, envelope).ok).toBe(true);
+    expect(checkTypedWorkerResult({ ...good, blockers: ["blocked"] }, task, envelope).ok).toBe(false);
+    expect(() => buildTaskEnvelope({ ...envelope, contextBudget: 0 })).toThrow();
+  });
+
   it("accepts verified evidence-backed success", () => {
     expect(checkTypedWorkerResult(good, plan().subtasks[0]).ok).toBe(true);
   });
