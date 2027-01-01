@@ -207,6 +207,7 @@ export function findLocalSwarmEndpoint(
   const inference = selected?.connection.options.inference;
   return {
     endpointId: selectedId,
+    backend: inference?.backend,
     deviceId: route?.endpoint.id === selectedId ? route.device?.id : inference?.deviceId,
     instanceId: route?.endpoint.id === selectedId ? route.instanceId : inference?.instanceId,
     modelId: route?.endpoint.id === selectedId ? route.model.id : inference?.modelId,
@@ -469,7 +470,7 @@ export async function recoverLocalDelegations(deps: {
           expectedFormat: event.payload.expectedFormat,
           requiredJsonKeys: event.payload.requiredJsonKeys,
           acceptanceCriteria: event.payload.acceptanceCriteria,
-          backend: typeof event.payload.backend === "string" ? event.payload.backend : "recovery",
+          backend: typeof event.payload.backend === "string" ? event.payload.backend : "",
           maxTokens: 1024,
           maxOutputChars: 1200,
         },
@@ -661,6 +662,7 @@ function claimDelegationSubmission(
       deviceId: endpoint?.deviceId,
       instanceId: endpoint?.instanceId,
       modelId: endpoint?.modelId,
+      backend: endpoint?.backend,
       kind,
     },
   });
@@ -680,6 +682,7 @@ export function createLocalDelegationSubtaskRunner(deps: {
   deviceId?: string;
   instanceId?: string;
   modelId?: string;
+  backend?: string;
   journal?: WorkerJournal;
   runId: string;
   sessionId?: string;
@@ -697,7 +700,7 @@ export function createLocalDelegationSubtaskRunner(deps: {
       ? undefined
       : deps.resolveEndpoint?.(request.kind, prior.endpointId) ??
       (deps.resolveCallTool || deps.callTool
-        ? { endpointId: prior.endpointId ?? deps.endpointId ?? "local-swarm-mcp", deviceId: prior.deviceId ?? deps.deviceId, instanceId: prior.instanceId ?? deps.instanceId, modelId: prior.modelId ?? deps.modelId, callTool: (deps.resolveCallTool ? deps.resolveCallTool() : deps.callTool)! }
+        ? { endpointId: prior.endpointId ?? deps.endpointId ?? "local-swarm-mcp", backend: deps.backend, deviceId: prior.deviceId ?? deps.deviceId, instanceId: prior.instanceId ?? deps.instanceId, modelId: prior.modelId ?? deps.modelId, callTool: (deps.resolveCallTool ? deps.resolveCallTool() : deps.callTool)! }
         : undefined);
     if (!probe?.callTool) {
       if (prior.externalTaskId || prior.uncertain) {
@@ -755,10 +758,10 @@ export function createLocalDelegationSubtaskRunner(deps: {
       return deps.nativeRunner(args);
     }
 
-    request.backend = (probe.backend ?? probe.modelId ?? probe.instanceId ?? deps.modelId ?? deps.instanceId ?? probe.endpointId ?? "")
-      .replace(/[^A-Za-z0-9._-]/g, "-")
-      .replace(/^[^A-Za-z0-9]+/, "")
-      .slice(0, 80);
+    request.backend = probe.backend ?? "";
+    if (!request.backend) {
+      return deps.nativeRunner(args);
+    }
     if (!classifyDelegationEligibility(request).eligible) {
       return deps.nativeRunner(args);
     }

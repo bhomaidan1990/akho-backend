@@ -373,19 +373,24 @@ function fieldFromToolResult(result: unknown, field: string): string {
 
 export function backendNamesFromToolResult(result: unknown): string[] {
   const names = new Set<string>();
+  const valid = (name: unknown): name is string =>
+    typeof name === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(name);
   const collect = (value: unknown): void => {
     if (typeof value === "string") {
-      try { collect(JSON.parse(value)); } catch {
-        for (const line of value.split(/\r?\n/)) {
-          const name = line.trim().replace(/^[-*]\s*/, "").split(/\s+/)[0];
-          if (/^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(name)) names.add(name);
+      const text = value.replace(/^\[UNTRUSTED[^\]]*\]\s*/, "");
+      try { collect(JSON.parse(text)); } catch {
+        for (const line of text.split(/\r?\n/)) {
+          const match = line.trim().match(/^(?:[-*]\s*)?(?:backend[:=]\s*)?([A-Za-z0-9][A-Za-z0-9._-]{0,79})(?:\s*\(|\s+-\s|\s*:|\s*$)/);
+          if (match && !/^(backends?|available|name|model|status)$/i.test(match[1])) names.add(match[1]);
         }
       }
     } else if (Array.isArray(value)) value.forEach(collect);
     else if (value && typeof value === "object") {
       const record = value as Record<string, unknown>;
-      if (typeof record.name === "string") names.add(record.name);
-      for (const key of ["backends", "result", "output", "text", "content"]) collect(record[key]);
+      for (const key of ["name", "backend", "id"]) {
+        if (valid(record[key]) && (key !== "id" || record.backend !== undefined || record.name !== undefined)) names.add(record[key]);
+      }
+      for (const key of ["backends", "result", "output", "text", "content", "structuredContent"]) collect(record[key]);
     }
   };
   collect(result);
@@ -975,8 +980,8 @@ export class LocalDelegationGate {
         ? [{ poolKey: "local-delegation:local-swarm-mcp", capacity: this.capacity }]
         : [];
     const result = requirements.length
-      ? this.reservations.tryAcquire(`local-delegation-${++this.sequence}`, requirements)
-      : { ok: true as const, reservation: { release: () => true } };
+      ? this.reservations.tryAcquire(`local-delegation-${++this.sequence}`, requirements, { priority, leaseMs: priority === "interactive" ? 0 : undefined })
+      : { ok: true as const, reservation: { release: () => true, renew: () => false } };
     if (!result.ok) return undefined;
     this.active++;
     if (fairnessKey) this.served.set(fairnessKey, (this.served.get(fairnessKey) ?? 0) + 1);
@@ -984,8 +989,11 @@ export class LocalDelegationGate {
       priority,
       (this.activePriorities.get(priority) ?? 0) + 1,
     );
+    const heartbeat = setInterval(() => result.reservation.renew?.(), 30_000);
+    heartbeat.unref?.();
     let released = false;
     return () => {
+      clearInterval(heartbeat);
       if (released) return false;
       released = true;
       this.active--;
