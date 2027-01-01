@@ -917,6 +917,11 @@ export class LocalDelegationAdapter {
 
 export type DelegationPriority = "interactive" | "background";
 
+export type LeaseRelease = (() => boolean) & {
+  signal: AbortSignal;
+  isCurrent: () => boolean;
+};
+
 export interface DelegationAdmission {
   admitted: boolean;
   reason: string;
@@ -931,7 +936,7 @@ export class LocalDelegationGate {
     pools?: Array<{ poolKey: string; capacity: number }>;
     fairnessKey?: string;
     enqueuedAt: number;
-    resolve: (release: () => boolean) => void;
+    resolve: (release: LeaseRelease) => void;
     reject: (error: Error) => void;
     signal?: AbortSignal;
     onAbort?: () => void;
@@ -979,16 +984,39 @@ export class LocalDelegationGate {
     priority: DelegationPriority,
     pools?: Array<{ poolKey: string; capacity: number }>,
     fairnessKey?: string,
-  ): (() => boolean) | undefined {
+  ): LeaseRelease | undefined {
     if (this.capacity !== undefined && this.active >= this.capacity) return undefined;
     const requirements = pools?.length
       ? pools
       : this.capacity
         ? [{ poolKey: "local-delegation:local-swarm-mcp", capacity: this.capacity }]
         : [];
+    const leaseController = new AbortController();
+    let released = false;
+    let heartbeat: ReturnType<typeof setInterval> | undefined;
+    const finish = (fromExpiry: boolean): boolean => {
+      if (released) return false;
+      released = true;
+      if (heartbeat) clearInterval(heartbeat);
+      this.active--;
+      this.activePriorities.set(
+        priority,
+        Math.max(0, (this.activePriorities.get(priority) ?? 1) - 1),
+      );
+      const releasedReservation = result.ok ? result.reservation.release() : false;
+      this.pump();
+      return fromExpiry ? false : releasedReservation;
+    };
     const result = requirements.length
-      ? this.reservations.tryAcquire(`local-delegation-${++this.sequence}`, requirements, { priority, leaseMs: priority === "interactive" ? 0 : undefined })
-      : { ok: true as const, reservation: { release: () => true, renew: () => false } };
+      ? this.reservations.tryAcquire(`local-delegation-${++this.sequence}`, requirements, {
+          priority,
+          leaseMs: priority === "interactive" ? 0 : undefined,
+          onExpire: () => {
+            leaseController.abort();
+            finish(true);
+          },
+        })
+      : { ok: true as const, reservation: { id: "none", holderId: "local-delegation", pools: [], generation: 0, expired: false, isCurrent: () => true, release: () => true, renew: () => false } };
     if (!result.ok) return undefined;
     this.active++;
     if (fairnessKey) this.served.set(fairnessKey, (this.served.get(fairnessKey) ?? 0) + 1);
@@ -996,22 +1024,16 @@ export class LocalDelegationGate {
       priority,
       (this.activePriorities.get(priority) ?? 0) + 1,
     );
-    const heartbeat = setInterval(() => result.reservation.renew?.(), 30_000);
+    const heartbeatMs = result.reservation.leaseMs
+      ? Math.max(10, Math.min(30_000, Math.floor(result.reservation.leaseMs / 3)))
+      : 30_000;
+    heartbeat = setInterval(() => result.reservation.renew?.(), heartbeatMs);
     heartbeat.unref?.();
-    let released = false;
-    return () => {
-      clearInterval(heartbeat);
-      if (released) return false;
-      released = true;
-      this.active--;
-      this.activePriorities.set(
-        priority,
-        Math.max(0, (this.activePriorities.get(priority) ?? 1) - 1),
-      );
-      const releasedReservation = result.reservation.release();
-      this.pump();
-      return releasedReservation;
-    };
+    const release = (() => finish(false)) as LeaseRelease;
+    release.signal = leaseController.signal;
+    release.isCurrent = () =>
+      !released && !leaseController.signal.aborted && result.reservation.isCurrent();
+    return release;
   }
 
   private pump(): void {
@@ -1045,7 +1067,7 @@ export class LocalDelegationGate {
     signal?: AbortSignal,
     pools?: Array<{ poolKey: string; capacity: number }>,
     fairnessKey?: string,
-  ): Promise<() => boolean> {
+  ): Promise<LeaseRelease> {
     if (signal?.aborted) {
       return Promise.reject(new Error("Local inference admission cancelled."));
     }
