@@ -109,8 +109,9 @@ async function modelConfigToBaseLLM({
   const origin =
     rest.origin ??
     (["llamarack", "llama.cpp"].includes(model.provider) &&
-    defaultLocalUrl &&
-    (rest.apiBase ?? "").trim().replace(/\/+$/, "") === defaultLocalUrl
+    (!rest.apiBase?.trim() ||
+      (defaultLocalUrl &&
+        rest.apiBase.trim().replace(/\/+$/, "") === defaultLocalUrl))
       ? "local"
       : undefined);
   let options: LLMOptions = {
