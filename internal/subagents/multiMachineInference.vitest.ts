@@ -465,6 +465,21 @@ describe("MultiMachineInferenceRegistry", () => {
     scheduler.dispose();
   });
 
+  it("fleet grant isCurrent checks lease generation time, not only abort gap-D", async () => {
+    const r = new MultiMachineInferenceRegistry();
+    r.upsert({ ...ep("only", 0, 1), capacity: 1 });
+    let fakeNow = 1000;
+    const admission = new ReservationManager({ leaseMs: 90, now: () => fakeNow });
+    const scheduler = new FleetScheduler(r, admission, new ConversationAffinityStore());
+    const grant = await scheduler.acquire({ priority: "background", idempotent: true }, "grant-a");
+    expect(grant.isCurrent()).toBe(true);
+    fakeNow += 10000;
+    expect(grant.signal.aborted).toBe(false);
+    expect(grant.isCurrent()).toBe(false);
+    grant.release();
+    scheduler.dispose();
+  });
+
   it("affinity pins endpoint device instance model, concurrent sessions, TTL disconnect migration", async () => {
     const r = new MultiMachineInferenceRegistry();
     const endpoint = (id: string, latencyMs: number) => ({
