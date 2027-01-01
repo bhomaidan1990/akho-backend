@@ -3,6 +3,9 @@ import { LLMConfigurationStatuses } from "../internal/llm/constants";
 import { RoutingRequirements } from "../internal/llm/modelRouter";
 
 import { ContinueConfig, ILLM } from "..";
+import { modelSelectionKey } from "../internal/llm/modelSelection";
+import { snapshotProviderModels } from "../internal/subagents/multiMachineInference";
+
 import {
   cloudApprovalPrompt,
   reportRoutingSelection,
@@ -113,6 +116,23 @@ describe("toRoutableModel", () => {
         }),
       ).origin,
     ).toBe("unknown");
+  });
+
+  it("treats SSH without a live registry endpoint as ineligible", () => {
+    const ssh = fakeModel({
+      title: "Remote",
+      model: "remote-live",
+      origin: "ssh",
+      originName: "gpu-box",
+    });
+    snapshotProviderModels([]);
+    expect(toRoutableModel(ssh).healthy).toBe(false);
+    snapshotProviderModels([ssh] as never[], undefined, Date.now(), (model) =>
+      modelSelectionKey(model as never),
+    );
+    expect(toRoutableModel(ssh).healthy).toBe(true);
+    snapshotProviderModels([]);
+    expect(toRoutableModel(ssh).healthy).toBe(false);
   });
 
   it("treats missing or failed configuration health checks as ineligible", () => {

@@ -1748,8 +1748,22 @@ export function reconcileJournal(journal: WorkerJournal): ReconciledRun[] {
         checkpointEventSeq,
       }),
     });
+    const completion =
+      rest.completion?.status === "completed" &&
+      (run.workers.length === 0 ||
+        run.workers.some((worker) => worker.status !== "completed"))
+        ? {
+            ...rest.completion,
+            status: run.workers.some(
+              (worker) => worker.status === "completed",
+            )
+              ? "partial"
+              : "blocked",
+          }
+        : rest.completion;
     return {
       ...rest,
+      completion,
       settled,
       classification,
       reason,

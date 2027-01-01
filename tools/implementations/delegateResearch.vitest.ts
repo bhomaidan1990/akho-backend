@@ -2,7 +2,19 @@ import { describe, expect, it } from "vitest";
 import { LLMConfigurationStatuses } from "../../internal/llm/constants";
 import { parseWorkerRunSnapshot } from "../../internal/subagents/workerResult";
 
+import { modelSelectionKey } from "../../internal/llm/modelSelection";
+import { snapshotProviderModels } from "../../internal/subagents/multiMachineInference";
+
 import { parseDelegateTasks } from "./delegateResearch";
+
+function liveModels(models: unknown[]): void {
+  snapshotProviderModels(models as never[], undefined, Date.now(), (model) =>
+    modelSelectionKey(model as never),
+  );
+}
+function clearLiveModels(): void {
+  snapshotProviderModels([]);
+}
 
 describe("parseDelegateTasks", () => {
   it("accepts a native tasks array", () => {
@@ -437,7 +449,7 @@ describe("delegate_research decomposition plan path", () => {
       apiBase: "http://127.0.0.1:11435",
       providerName: "ollama",
       origin: "ssh",
-      originName: "GPU Host",
+      originName: "gpu-host",
       tier: "strong",
     });
     const parent = makeModel({
@@ -478,7 +490,9 @@ describe("delegate_research decomposition plan path", () => {
       ],
     };
 
+    liveModels([fastLocal, strongSsh, parent]);
     const items = await delegateResearchImpl({ plan: mixedPlan }, state);
+    clearLiveModels();
     const parsed = JSON.parse(items[0].content);
     const byId = new Map(
       parsed.workers.map((worker: any) => [worker.workerId, worker]),
@@ -496,7 +510,7 @@ describe("delegate_research decomposition plan path", () => {
     expect((byId.get("strong-task") as any).routing.source).toBe("automatic");
     expect((byId.get("strong-task") as any).routing.origin).toBe("ssh");
     expect((byId.get("strong-task") as any).scheduling.poolKey).toBe(
-      "model-host:ssh:GPU Host",
+      "model-host:ssh:gpu-host",
     );
     expect((byId.get("strong-task") as any).scheduling.capacityStatus).toBe(
       "trusted",
@@ -1053,7 +1067,9 @@ describe("delegate_research exact Plan Act shape", () => {
       },
       llm: local,
     } as never;
+    liveModels([local, sshA, sshB]);
     const items = await delegateResearchImpl({ plan: exactPlan }, state);
+    clearLiveModels();
     const parsed = JSON.parse(items[0].content);
     expect(parseWorkerRunSnapshot(items[0].content)).toBeDefined();
     for (const partial of partials) {
@@ -1233,6 +1249,7 @@ describe("delegate_research auto fleet placement", () => {
       capabilities: { tools: false, uploadImage: false },
     });
     const models = [local, ssh, disconnected, missingMachine, noTools];
+    liveModels(models);
     expect(
       fleetPlacementModels(models as never, local as never).map(
         (model: { model: string }) => model.model,
@@ -1247,12 +1264,14 @@ describe("delegate_research auto fleet placement", () => {
       originName: "gpu-box",
       capabilities: undefined,
     });
+    liveModels([local, sshUnknownTools, noTools]);
     expect(
       fleetPlacementModels(
         [local, sshUnknownTools, noTools] as never,
         local as never,
       ).map((model: { model: string }) => model.model),
     ).toEqual(["model-local", "model-ssh-unknown-tools"]);
+    liveModels(models);
 
     const fleetPlan = {
       schemaVersion: 1,
@@ -1317,6 +1336,7 @@ describe("delegate_research auto fleet placement", () => {
       ),
     ).toContain("gpu-box");
     expect(firstSnapshot.blockers).toEqual([]);
+    clearLiveModels();
   });
 
   it("delegated tasks without a plan spread across local and SSH pools", async () => {
@@ -1387,6 +1407,7 @@ describe("delegate_research auto fleet placement", () => {
         },
         llm: ssh,
       }) as never;
+    liveModels([local, ssh]);
     const items = await delegateResearchImpl(
       {
         tasks: [
@@ -1420,6 +1441,7 @@ describe("delegate_research auto fleet placement", () => {
     const singleParsed = JSON.parse(single[0].content);
     expect(singleParsed.workers).toHaveLength(1);
     expect(singleParsed.workers[0].fleet.machine).toBe("gpu-box");
+    clearLiveModels();
   });
 });
 
@@ -1451,6 +1473,7 @@ describe("chooseFleetModel placement discipline", () => {
       knownContextLength: 8192,
       effectiveContextLength: 8192,
     };
+    liveModels([ssh, local]);
     const assigned = new Map<string, number>();
     const picks: string[] = [];
     for (let i = 0; i < 3; i++) {
@@ -1470,6 +1493,7 @@ describe("chooseFleetModel placement discipline", () => {
     expect(
       picks.filter((pick) => pick === "Local").length,
     ).toBeGreaterThanOrEqual(1);
+    clearLiveModels();
   });
 });
 
@@ -1508,6 +1532,7 @@ describe("fleet instance placement", () => {
       origin: "ssh",
       originName: "gpu-box",
     };
+    liveModels([local, instanceA, instanceB]);
     const assigned = new Map<string, number>();
     const picks: string[] = [];
     for (let i = 0; i < 3; i++) {
@@ -1528,6 +1553,7 @@ describe("fleet instance placement", () => {
     expect(picks).toContain("instance-a");
     expect(picks).toContain("instance-b");
     expect(picks).toContain("local-instance");
+    clearLiveModels();
   });
 });
 
@@ -1566,6 +1592,7 @@ describe("measured fleet placement majority", () => {
         devices: [{ id: "gpu0", vramFreeMiB: 15480, vramTotalMiB: 20480 }],
       },
     };
+    liveModels([weak, strong]);
     const assigned = new Map<string, number>();
     const picks: string[] = [];
     for (let i = 0; i < 4; i++) {
@@ -1577,12 +1604,13 @@ describe("measured fleet placement majority", () => {
         capacityForMachine: () => 1,
         workerCount: 4,
       });
-      const machine = fleetMachineForModel(picked);
+      const machine = fleetMachineForModel(picked!);
       picks.push(machine);
       assigned.set(machine, (assigned.get(machine) ?? 0) + 1);
     }
     expect(picks.filter((pick) => pick === "remote-box").length).toBe(3);
     expect(picks.filter((pick) => pick === "Local").length).toBe(1);
+    clearLiveModels();
   });
 });
 
@@ -1611,6 +1639,7 @@ describe("fleet provider priority", () => {
       providerName: "llamarack",
       apiBase: "http://llamarack:8000/v1/",
     };
+    liveModels([legacy, preferred]);
     const args = {
       task: { budget: { contextTokens: 32768 } },
       assignedByMachine: new Map(),
@@ -1639,5 +1668,68 @@ describe("fleet provider priority", () => {
         selected: legacy as never,
       }),
     ).toBe(legacy);
+    clearLiveModels();
+  });
+
+  it("excludes disconnected or stale SSH and falls back local or blocks", async () => {
+    const { chooseFleetModel, fleetPlacementModels } =
+      await import("./delegateResearch");
+    const base = {
+      providerName: "llamarack",
+      capabilities: { tools: true },
+      getConfigurationStatus: () => LLMConfigurationStatuses.VALID,
+      trainedContextLength: 32768,
+      knownContextLength: 32768,
+    };
+    const local = {
+      ...base,
+      title: "fallback-local",
+      model: "fallback-local",
+      apiBase: "http://llamarack:8000/v1/",
+      origin: "local",
+    };
+    const staleSsh = {
+      ...base,
+      title: "stale-ssh",
+      model: "stale-ssh",
+      apiBase: "http://127.0.0.1:18250/v1/",
+      origin: "ssh",
+      originName: "gpu-box",
+    };
+    const args = {
+      task: { budget: { contextTokens: 32768 } },
+      assignedByMachine: new Map(),
+      capacityForMachine: () => 1,
+      workerCount: 1,
+      minContextTokens: 32768,
+    };
+    clearLiveModels();
+    expect(
+      fleetPlacementModels([local, staleSsh] as never, staleSsh as never),
+    ).toEqual([local]);
+    expect(
+      chooseFleetModel({
+        ...args,
+        models: [local, staleSsh] as never,
+        selected: staleSsh as never,
+      }),
+    ).toBe(local);
+    const smallLocal = { ...local, trainedContextLength: 8192 };
+    expect(
+      chooseFleetModel({
+        ...args,
+        models: [smallLocal, staleSsh] as never,
+        selected: staleSsh as never,
+      }),
+    ).toBeUndefined();
+    liveModels([local, { ...staleSsh, unavailable: true }]);
+    expect(
+      chooseFleetModel({
+        ...args,
+        models: [local, staleSsh] as never,
+        selected: staleSsh as never,
+      }),
+    ).toBe(local);
+    clearLiveModels();
   });
 });

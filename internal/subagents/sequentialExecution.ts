@@ -175,7 +175,8 @@ export function checkTypedWorkerResult(
   const evidenceRequired =
     (subtask.files?.length ?? 0) > 0 ||
     subtask.requiredReadCapabilities.length > 0 ||
-    /(exact file evidence|file and line evidence|with file evidence|cite exact|exact evidence|verified findings)/i.test(
+    subtask.dependencies.length > 0 ||
+    /(exact file evidence|file and line evidence|with file evidence|cite exact|exact evidence|verified findings|\bevidence\b|synthesi[sz]e|synthesis|consolidat\w*|cross[- ]check)/i.test(
       `${subtask.objective} ${subtask.acceptanceCriteria.join(" ")}`,
     );
   const selfContained =

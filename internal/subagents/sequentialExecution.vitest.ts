@@ -332,6 +332,26 @@ describe("truthful blocked synthesis", () => {
       ).ok,
     ).toBe(false);
   });
+  it("dependent synthesis subtask cannot complete with no verified evidence", () => {
+    const task = {
+      ...plan().subtasks[1],
+      requiredReadCapabilities: [],
+      files: undefined,
+    };
+    expect(
+      checkTypedWorkerResult(
+        {
+          schemaVersion: 1,
+          status: "completed",
+          summary: "Synthesis done",
+          findings: [{ claim: "Synthesis done", evidence: [] }],
+          filesRead: [],
+          blockers: [],
+        },
+        task as never,
+      ).ok,
+    ).toBe(false);
+  });
   it("completed record with blocked result synthesizes blocked, not completed", () => {
     const blocked: WorkerResult = {
       schemaVersion: 1,

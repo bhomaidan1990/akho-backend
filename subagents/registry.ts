@@ -1,7 +1,10 @@
 import { randomUUID } from "node:crypto";
 
 import type { WorkerRunSnapshot } from "../internal/subagents/workerResult";
-import { TERMINAL_WORKER_STATUSES } from "../internal/subagents/workerResult";
+import {
+  emptyWorkerResult,
+  TERMINAL_WORKER_STATUSES,
+} from "../internal/subagents/workerResult";
 
 import type { ReconciledRun } from "./journal";
 
@@ -71,6 +74,7 @@ const RETRYABLE_STATUSES = new Set([
 ]);
 
 export class AsyncRunRegistry {
+  private readonly bootAt = Date.now();
   private readonly byKey = new Map<string, RegistryEntry>();
   private readonly byRef = new Map<string, RegistryEntry>();
   private readonly byRunId = new Map<string, RegistryEntry>();
@@ -458,6 +462,25 @@ export class AsyncRunRegistry {
       (input.runRef ? this.byRef.get(input.runRef) : undefined) ??
       this.byRunId.get(input.runId);
     if (existing) {
+      if (existing.ref.restored && existing.ref.attempt === input.attempt) {
+        const previous = new Map(
+          (existing.snapshot?.workers ?? []).map((w) => [w.workerId, w]),
+        );
+        const workers = input.snapshot.workers.map((worker) => {
+          const before = previous.get(worker.workerId);
+          return before &&
+            ((before.status === "completed" &&
+              worker.status !== "completed") ||
+              (TERMINAL_WORKER_STATUSES.has(before.status) &&
+                !TERMINAL_WORKER_STATUSES.has(worker.status)))
+            ? before
+            : worker;
+        });
+        existing.snapshot = structuredClone({ ...input.snapshot, workers });
+        existing.ref.workerIds = workers.map((worker) => worker.workerId);
+        existing.settled = true;
+        existing.settledAt ??= Date.now();
+      }
       return { ...cloneRef(existing.ref), duplicate: true };
     }
     const ref: AsyncRunRef = {
@@ -490,6 +513,12 @@ export class AsyncRunRegistry {
   restoreReconciled(runs: ReconciledRun[]): number {
     let restored = 0;
     for (const run of runs) {
+      const existing =
+        (run.runRef ? this.byRef.get(run.runRef) : undefined) ??
+        this.byRunId.get(run.runId);
+      if (!existing && run.createdAt >= this.bootAt) {
+        continue;
+      }
       const before = this.size;
       this.restore({
         runRef: run.runRef,
@@ -522,11 +551,29 @@ export class AsyncRunRegistry {
             toolsAllowed: [],
             toolsCalled: [],
             validationFailures: 0,
-            waitingReason: worker.waitingReason,
+            waitingReason: TERMINAL_WORKER_STATUSES.has(
+              worker.status as never,
+            )
+              ? worker.waitingReason
+              : `Interrupted: restored from journal after restart. ${run.reason}`,
             scheduling: worker.scheduling,
             routing: worker.routing,
             fleet: worker.fleet,
-            error: run.settled
+            ...(TERMINAL_WORKER_STATUSES.has(worker.status as never)
+              ? {}
+              : {
+                  result: emptyWorkerResult(
+                    "blocked",
+                    "Worker interrupted before it finished; restored from journal after restart, never completed.",
+                    [
+                      `Interrupted: restored from journal after restart. ${run.reason}`.slice(
+                        0,
+                        400,
+                      ),
+                    ],
+                  ),
+                }),
+            error: TERMINAL_WORKER_STATUSES.has(worker.status as never)
               ? undefined
               : `Interrupted: restored from journal after restart. ${run.reason}`,
           })),

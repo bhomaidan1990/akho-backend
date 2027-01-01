@@ -19,6 +19,7 @@ import {
   WorkerToolExecutor,
 } from "./orchestrator";
 import { resolveModelOrigin } from "../internal/llm/modelOrigin";
+import { parseWorkerRunSnapshot } from "../internal/subagents/workerResult";
 
 type Turn =
   | { text: string }
@@ -915,6 +916,38 @@ describe("SubagentOrchestrator", () => {
     expect(worker.validationFailures).toBe(3);
     expect(worker.result?.findings).toHaveLength(2);
     expect(worker.result?.blockers).toEqual([]);
+  });
+
+  it("synthesis with dependency evidence cannot complete on prose with no evidence tool call", async () => {
+    const { orchestrator } = makeOrchestrator(
+      [
+        {
+          text: "Synthesis is complete and the frontend is blocked for unrelated reasons.",
+        },
+        {
+          text: "Synthesis remains complete with prioritized findings and no cited files at all.",
+        },
+      ],
+      {
+        executeTool: async () => "Tool error: read tool unavailable",
+      },
+    );
+    const snapshot = await orchestrator.startRun([
+      {
+        title: "Synthesize research",
+        prompt:
+          "Synthesize the research findings and cite exact file evidence. Dependency a typed result (completed): verified finding at src/a.ts:1.",
+      },
+    ]);
+    const worker = snapshot.workers[0];
+    expect(worker.status).toBe("blocked");
+    expect(worker.result?.status).toBe("blocked");
+    expect(worker.result?.findings).toEqual([]);
+    expect(worker.result?.filesRead).toEqual([]);
+    expect(worker.validationFailures).toBeGreaterThan(0);
+    expect(
+      parseWorkerRunSnapshot(JSON.stringify(snapshot)),
+    ).toBeDefined();
   });
 
   it("repairs prose into a submit-only self-contained result", async () => {

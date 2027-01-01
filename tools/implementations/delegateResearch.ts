@@ -155,8 +155,17 @@ function fleetModelEligible(llm: ILLM, selected: ILLM): boolean {
     );
   if (
     endpoint &&
-    (!endpoint.connected || !endpoint.healthy || endpoint.identityConflict)
+    (!endpoint.connected ||
+      !endpoint.healthy ||
+      !endpoint.fresh ||
+      endpoint.identityConflict)
   ) {
+    return false;
+  }
+  // SSH models are live discovery only. A configured or selected SSH
+  // model with no fresh connected registry endpoint is a stale tunnel
+  // endpoint from before a disconnect or restart, never dispatchable.
+  if (origin === "ssh" && !endpoint) {
     return false;
   }
   if (llm === selected) return true;
@@ -242,7 +251,7 @@ export function chooseFleetModel(args: {
   workerCount?: number;
   minContextTokens?: number;
   allowLegacyFallback?: boolean;
-}): ILLM {
+}): ILLM | undefined {
   const candidates = fleetPlacementModels(
     args.models,
     args.selected,
@@ -381,7 +390,26 @@ export function chooseFleetModel(args: {
         a.machine.localeCompare(b.machine)
       );
     });
-  return ranked[0]?.llm ?? args.selected;
+  return ranked[0]?.llm;
+}
+
+const PLACEMENT_BLOCKED_REASON =
+  "No connected fleet endpoint can serve this worker: disconnected or stale SSH endpoints were excluded and no local model meets the worker context and capacity requirements. Worker blocked, no dispatch to a stale tunnel endpoint.";
+
+function localFallbackModel(args: {
+  task: { budget: { contextTokens: number } };
+  models: ILLM[];
+  selected: ILLM;
+  assignedByMachine: ReadonlyMap<string, number>;
+  capacityForMachine: (machine: string, llm: ILLM) => number;
+  workerCount?: number;
+  minContextTokens?: number;
+  allowLegacyFallback?: boolean;
+}): ILLM | undefined {
+  return chooseFleetModel({
+    ...args,
+    models: args.models.filter((llm) => modelOrigin(llm) === "local"),
+  });
 }
 
 export const delegateResearchImpl: ToolImpl = async (args, extras) => {
@@ -449,30 +477,36 @@ export const delegateResearchImpl: ToolImpl = async (args, extras) => {
     const assignedByMachine = new Map<string, number>();
     const attemptTasks = tasks
       .map((task, index) => {
+        const placement = {
+          task: {
+            budget: {
+              contextTokens:
+                Math.ceil(task.prompt.length / 4) + WORKER_MAX_OUTPUT_TOKENS,
+            },
+          },
+          models: fleetModels,
+          selected: extras.llm,
+          allowLegacyFallback:
+            extras.config.experimental?.modelRouting
+              ?.allowLegacyProviderFallback,
+          assignedByMachine,
+          workerCount: tasks.length,
+          minContextTokens: workerMinContextTokens(extras.config),
+          capacityForMachine: (_machine: string, candidate: ILLM) =>
+            capacitySnapshotForModel(candidate, extras.config, {
+              explicitMaxWorkers:
+                extras.config.experimental?.subagentsMaxWorkers,
+            }).capacity,
+        };
         const llm = autoFleet
-          ? chooseFleetModel({
-              task: {
-                budget: {
-                  contextTokens:
-                    Math.ceil(task.prompt.length / 4) +
-                    WORKER_MAX_OUTPUT_TOKENS,
-                },
-              },
-              models: fleetModels,
-              selected: extras.llm,
-              allowLegacyFallback:
-                extras.config.experimental?.modelRouting
-                  ?.allowLegacyProviderFallback,
-              assignedByMachine,
-              workerCount: tasks.length,
-              minContextTokens: workerMinContextTokens(extras.config),
-              capacityForMachine: (_machine, candidate) =>
-                capacitySnapshotForModel(candidate, extras.config, {
-                  explicitMaxWorkers:
-                    extras.config.experimental?.subagentsMaxWorkers,
-                }).capacity,
-            })
-          : extras.llm;
+          ? chooseFleetModel(placement)
+          : modelOrigin(extras.llm) === "ssh" &&
+              !fleetModelEligible(extras.llm, extras.llm)
+            ? localFallbackModel(placement)
+            : extras.llm;
+        if (!llm) {
+          throw new Error(PLACEMENT_BLOCKED_REASON);
+        }
         const machine = fleetMachineForModel(llm);
         assignedByMachine.set(
           machine,
@@ -949,13 +983,18 @@ async function delegatePlanImplInner(
   ): Promise<PhaseASubtaskModelAssignment> => {
     const existing = taskAssignments.get(task.id);
     if (existing) {
+      const staleSsh =
+        (modelOrigin(existing.llm) === "ssh" || existing.llm.unavailable) &&
+        !fleetModelEligible(existing.llm, extras.llm);
       if (
-        !autoFleet ||
-        fleetPlacementModels(
-          fleetModels(),
-          extras.llm,
-          extras.config.experimental?.modelRouting?.allowLegacyProviderFallback,
-        ).includes(existing.llm)
+        !staleSsh &&
+        (!autoFleet ||
+          fleetPlacementModels(
+            fleetModels(),
+            extras.llm,
+            extras.config.experimental?.modelRouting
+              ?.allowLegacyProviderFallback,
+          ).includes(existing.llm))
       ) {
         return existing;
       }
@@ -995,6 +1034,7 @@ async function delegatePlanImplInner(
     };
 
     let llm: ILLM | null | undefined;
+    let placementFallback = false;
     let decision: Awaited<
       ReturnType<typeof selectRoutedChatConfigWithApproval>
     >["decision"];
@@ -1021,6 +1061,9 @@ async function delegatePlanImplInner(
             explicitMaxWorkers: explicitWorkerLimit,
           }).capacity,
       });
+      if (!llm) {
+        throw new Error(PLACEMENT_BLOCKED_REASON);
+      }
     } else {
       const selection = await selectRoutedChatConfigWithApproval(
         extras.config,
@@ -1042,6 +1085,40 @@ async function delegatePlanImplInner(
       throw new Error(
         "Task model routing returned no selected model. No worker started.",
       );
+    }
+    if (
+      modelOrigin(llm) === "ssh" &&
+      !fleetModelEligible(llm, extras.llm)
+    ) {
+      const assignedByMachine = new Map<string, number>();
+      for (const assignment of taskAssignments.values()) {
+        const machine = fleetMachineForModel(assignment.llm);
+        assignedByMachine.set(
+          machine,
+          (assignedByMachine.get(machine) ?? 0) + 1,
+        );
+      }
+      const fallback = localFallbackModel({
+        task,
+        models: fleetModels(),
+        selected: extras.llm,
+        allowLegacyFallback:
+          extras.config.experimental?.modelRouting
+            ?.allowLegacyProviderFallback,
+        assignedByMachine,
+        workerCount: validation.plan.subtasks.length,
+        minContextTokens: workerMinContextTokens(extras.config),
+        capacityForMachine: (_machine, candidate) =>
+          capacitySnapshotForModel(candidate, extras.config, {
+            explicitMaxWorkers: explicitWorkerLimit,
+          }).capacity,
+      });
+      if (!fallback) {
+        throw new Error(PLACEMENT_BLOCKED_REASON);
+      }
+      llm = fallback;
+      decision = undefined;
+      placementFallback = true;
     }
 
     const measured = measuredCapacityForModel(
@@ -1082,11 +1159,13 @@ async function delegatePlanImplInner(
         : {}),
       reason: (
         decision?.reason ??
-        (autoFleet
-          ? `Auto fleet placement on ${fleetMachineForModel(llm) || origin} (${origin}) by live availability, capacity, and assigned load.`
-          : extras.modelKey
-            ? "Kept the user's explicitly selected chat model; automatic task routing is disabled."
-            : "Kept the parent chat model; automatic task routing is disabled.")
+        (placementFallback
+          ? "Selected SSH endpoint is disconnected or stale and was excluded; placed on a local model meeting the worker context and capacity requirements."
+          : autoFleet
+            ? `Auto fleet placement on ${fleetMachineForModel(llm) || origin} (${origin}) by live availability, capacity, and assigned load.`
+              : extras.modelKey
+                ? "Kept the user's explicitly selected chat model; automatic task routing is disabled."
+                : "Kept the parent chat model; automatic task routing is disabled.")
       ).slice(0, 240),
       excluded: (decision?.trace.excluded ?? []).slice(0, 2).map((entry) => ({
         modelId: entry.id.slice(0, 128),

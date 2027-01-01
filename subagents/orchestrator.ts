@@ -367,9 +367,8 @@ function resultMeetsTaskTerms(
 }
 
 function requiresFileEvidence(taskPrompt: string): boolean {
-  if (/Dependency [^\n]+ typed result/i.test(taskPrompt)) return false;
   if (/\b(no|without|not require[sd]?)\b[^.\n]{0,40}\bfile evidence\b/i.test(taskPrompt)) return false;
-  return /(exact file evidence|cite exact files|file and line evidence|findings cite exact|exact files and evidence|with file evidence|cite exact evidence|exact evidence cited|file evidence|verified findings)/i.test(
+  return /(dependency [^\n]+ typed result|exact file evidence|cite exact files|file and line evidence|findings cite exact|exact files and evidence|with file evidence|cite exact evidence|exact evidence cited|file evidence|evidence required|verified findings|synthesi[sz]e|synthesis|consolidat\w*|cross[- ]check)/i.test(
     taskPrompt,
   );
 }
