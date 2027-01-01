@@ -3,7 +3,11 @@ import { LLMConfigurationStatuses } from "../../internal/llm/constants";
 import { parseWorkerRunSnapshot } from "../../internal/subagents/workerResult";
 
 import { modelSelectionKey } from "../../internal/llm/modelSelection";
-import { snapshotProviderModels } from "../../internal/subagents/multiMachineInference";
+import {
+  globalInferenceRegistry,
+  providerEndpointId,
+  snapshotProviderModels,
+} from "../../internal/subagents/multiMachineInference";
 
 import { parseDelegateTasks } from "./delegateResearch";
 
@@ -1728,6 +1732,106 @@ describe("fleet provider priority", () => {
         ...args,
         models: [local, staleSsh] as never,
         selected: staleSsh as never,
+      }),
+    ).toBe(local);
+    clearLiveModels();
+  });
+});
+
+describe("fleet placement after idle SSH discovery ages", () => {
+  it("spreads three workers across connected SSH replicas, coordinator overflow only, queue assignment, disconnect fail closed", async () => {
+    const { chooseFleetModel, fleetPlacementModels } =
+      await import("./delegateResearch");
+    const base = {
+      providerName: "llamarack",
+      capabilities: { tools: true },
+      getConfigurationStatus: () => LLMConfigurationStatuses.VALID,
+      trainedContextLength: 32768,
+      knownContextLength: 32768,
+      routing: { parallelSlots: 1, contextPerSlot: 32768 },
+    };
+    const local = {
+      ...base,
+      title: "Example Local 32K",
+      model: "example-local-ctx32768",
+      apiBase: "http://llamarack:8000/v1/",
+      origin: "local",
+      originName: "Local",
+    };
+    const replicas = [1, 2, 3].map((n) => ({
+      ...base,
+      title: `Example CUDA0 32K replica ${n}`,
+      model: `example-ctx32768-p1-cuda0-r${n}`,
+      apiBase: "http://127.0.0.1:18250/v1/",
+      origin: "ssh",
+      originName: "gpu-box",
+    }));
+    const noTools = {
+      ...replicas[0],
+      title: "Example No Tools replica 4",
+      model: "example-ctx32768-p1-cuda0-r4",
+      capabilities: { tools: false },
+    };
+    const smallContext = {
+      ...replicas[0],
+      title: "Example Small replica 5",
+      model: "example-ctx8192-p1-cuda0-r5",
+      trainedContextLength: 8192,
+      knownContextLength: 8192,
+      routing: { parallelSlots: 1, contextPerSlot: 8192 },
+    };
+    const models = [local, ...replicas, noTools, smallContext];
+    snapshotProviderModels(
+      models as never[],
+      undefined,
+      Date.now() - 120_000,
+      (model) => modelSelectionKey(model as never),
+    );
+    expect(
+      fleetPlacementModels(models as never, local as never).map(
+        (model: { model: string }) => model.model,
+      ),
+    ).toEqual([
+      local.model,
+      ...replicas.map((model) => model.model),
+      smallContext.model,
+    ]);
+    const assigned = new Map<string, number>();
+    const picks: string[] = [];
+    for (let i = 0; i < 5; i++) {
+      const picked = chooseFleetModel({
+        task: { budget: { contextTokens: 32768 } },
+        models: models as never,
+        selected: local as never,
+        assignedByMachine: assigned,
+        capacityForMachine: () => 1,
+        workerCount: 5,
+        minContextTokens: 32768,
+      }) as unknown as { model: string; originName?: string };
+      picks.push(picked.model);
+      const machine = picked.originName ?? "Local";
+      assigned.set(machine, (assigned.get(machine) ?? 0) + 1);
+    }
+    expect(picks.slice(0, 3)).toEqual(replicas.map((model) => model.model));
+    expect(picks[3]).toBe(local.model);
+    expect(replicas.map((model) => model.model)).toContain(picks[4]);
+    globalInferenceRegistry.disconnect(
+      providerEndpointId(replicas[0] as never),
+    );
+    expect(
+      fleetPlacementModels(models as never, local as never).map(
+        (model: { model: string }) => model.model,
+      ),
+    ).toEqual([local.model]);
+    expect(
+      chooseFleetModel({
+        task: { budget: { contextTokens: 32768 } },
+        models: models as never,
+        selected: local as never,
+        assignedByMachine: new Map(),
+        capacityForMachine: () => 1,
+        workerCount: 3,
+        minContextTokens: 32768,
       }),
     ).toBe(local);
     clearLiveModels();

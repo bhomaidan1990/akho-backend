@@ -131,6 +131,13 @@ describe("toRoutableModel", () => {
       modelSelectionKey(model as never),
     );
     expect(toRoutableModel(ssh).healthy).toBe(true);
+    snapshotProviderModels(
+      [ssh] as never[],
+      undefined,
+      Date.now() - 120_000,
+      (model) => modelSelectionKey(model as never),
+    );
+    expect(toRoutableModel(ssh).healthy).toBe(true);
     snapshotProviderModels([]);
     expect(toRoutableModel(ssh).healthy).toBe(false);
   });

@@ -155,16 +155,15 @@ function fleetModelEligible(llm: ILLM, selected: ILLM): boolean {
     );
   if (
     endpoint &&
-    (!endpoint.connected ||
-      !endpoint.healthy ||
-      !endpoint.fresh ||
-      endpoint.identityConflict)
+    (!endpoint.connected || !endpoint.healthy || endpoint.identityConflict)
   ) {
     return false;
   }
-  // SSH models are live discovery only. A configured or selected SSH
-  // model with no fresh connected registry endpoint is a stale tunnel
-  // endpoint from before a disconnect or restart, never dispatchable.
+  // SSH models are live discovery only: disconnect purges them from
+  // config and the registry, so no endpoint means never dispatchable.
+  // Snapshot age alone is not disconnect: an idle connected machine
+  // ages out of the freshness window while the coordinator streams,
+  // and excluding it collapses placement onto the coordinator.
   if (origin === "ssh" && !endpoint) {
     return false;
   }
@@ -365,8 +364,23 @@ export function chooseFleetModel(args: {
       const selectedMachine = fleetMachineForModel(args.selected);
       const aZero = a.slots === 0 ? 1 : 0;
       const bZero = b.slots === 0 ? 1 : 0;
+      // Multi-worker placement fills non-coordinator capacity first so
+      // the selected coordinator stays free for synthesis; it takes
+      // overflow only once other machines saturate, and saturated
+      // machines queue by load. A single worker stays selected.
+      const tier = (entry: typeof a): number =>
+        args.workerCount === 1
+          ? entry.machine === selectedMachine
+            ? 0
+            : 1
+          : entry.assigned >= entry.capacity
+            ? 2
+            : entry.machine === selectedMachine
+              ? 1
+              : 0;
       return (
         aZero - bZero ||
+        tier(a) - tier(b) ||
         a.load - b.load ||
         // Measured capacity breaks load ties toward the stronger
         // device, so it naturally takes the majority of workers.
@@ -374,19 +388,6 @@ export function chooseFleetModel(args: {
         a.providerRank - b.providerRank ||
         b.score - a.score ||
         a.assigned - b.assigned ||
-        // Multi-worker ties keep the selected coordinator free for
-        // synthesis; a single worker stays on the selected model.
-        (args.workerCount === 1
-          ? a.machine === selectedMachine
-            ? -1
-            : b.machine === selectedMachine
-              ? 1
-              : 0
-          : a.machine === selectedMachine
-            ? 1
-            : b.machine === selectedMachine
-              ? -1
-              : 0) ||
         a.machine.localeCompare(b.machine)
       );
     });
