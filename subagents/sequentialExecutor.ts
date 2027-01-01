@@ -912,6 +912,8 @@ export class SequentialPlanExecutor {
           ]);
           break;
         }
+        record.status = "verifying";
+        this.emit();
         const check = checkTypedWorkerResult(outcome.result, subtask);
         if (check.ok) {
           finishRepair(

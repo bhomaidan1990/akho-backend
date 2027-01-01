@@ -23,7 +23,9 @@ export type SubtaskExecutionStatus =
   | "cancelled"
   | "blocked"
   | "timed_out"
-  | "budget_exhausted";
+  | "budget_exhausted"
+  | "verifying"
+  | "unknown";
 
 export interface SubtaskUsage {
   contextTokens: number;
