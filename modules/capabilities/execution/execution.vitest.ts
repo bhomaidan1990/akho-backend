@@ -1,4 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+
+import { callTool } from "../../../tools/callTool";
 
 import { authorizeCapabilityTool } from "./ToolAuthorization";
 import { decodeMCPToolUri, encodeMCPToolUri } from "./ToolDispatcher";
@@ -43,5 +45,33 @@ describe("tool execution module", () => {
     );
     expect(value).toBe(7);
     expect(stages).toEqual(["start", "result"]);
+  });
+});
+
+
+describe("production callTool traversal", () => {
+  it("routes through ToolExecutor observability and preserves error result", async () => {
+    const events: string[] = [];
+    const tool = {
+      type: "function" as const,
+      function: { name: "no_such_tool", description: "", parameters: {} },
+      displayTitle: "No such tool",
+    };
+    const result = await callTool(
+      tool as never,
+      {
+        id: "call-x",
+        type: "function",
+        function: { name: "no_such_tool", arguments: "{}" },
+      } as never,
+      {
+        tool,
+        config: { tools: [tool] },
+        onToolExecutionEvent: (event: { stage: string }) =>
+          events.push(event.stage),
+      } as never,
+    );
+    expect(events).toEqual(["start", "result"]);
+    expect(result.errorMessage).toContain("no_such_tool");
   });
 });

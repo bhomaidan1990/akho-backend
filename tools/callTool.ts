@@ -68,6 +68,7 @@ import { ContinueError, ContinueErrorReason } from "../internal/util/errors";
 import { describeError, errorLogLine } from "../internal/util/errorReport";
 import { canParseUrl } from "../util/url";
 import { BuiltInToolNames } from "../internal/tools/builtIn";
+import { executeTool } from "../modules/capabilities/execution/ToolExecutor";
 import {
   createWebActivityTracker,
   type WebActivityMetrics,
@@ -1624,7 +1625,7 @@ export async function callBuiltInTool(
 // Handles calls for core/non-client tools
 // Returns an error context item if the tool call fails
 // Note: Edit tool is handled on client
-export async function callTool(
+async function callToolInner(
   tool: Tool,
   toolCall: ToolCall,
   extras: ToolExtras,
@@ -2256,4 +2257,17 @@ export async function callTool(
       ...(webTracker ? { webActivity: webTracker.finish(e) } : {}),
     };
   }
+}
+
+
+export async function callTool(
+  tool: Tool,
+  toolCall: ToolCall,
+  extras: ToolExtras,
+): ReturnType<typeof callToolInner> {
+  return executeTool(
+    tool.function.name,
+    () => callToolInner(tool, toolCall, extras),
+    extras.onToolExecutionEvent,
+  );
 }

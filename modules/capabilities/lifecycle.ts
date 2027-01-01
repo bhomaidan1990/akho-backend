@@ -36,7 +36,8 @@ export interface CapabilityLifecycleInput<T> {
     | Promise<readonly CapabilityDescriptor[]>;
   kind: CapabilityKind;
   name: string;
-  authorization: ToolAuthorizationInput;
+  authorization?: ToolAuthorizationInput;
+  decision?: PermissionDecision;
   approval?: ToolApproval;
   activate?: (descriptor: CapabilityDescriptor) => Promise<void> | void;
   execute: (descriptor: CapabilityDescriptor) => Promise<T> | T;
@@ -95,9 +96,13 @@ export async function runCapabilityLifecycle<T>(
     return { ok: false, reason, events };
   }
   emit("select", descriptor.id, descriptor.provenance.source);
-  const decision = decideToolAuthorization(input.authorization);
+  const decision =
+    input.decision ??
+    decideToolAuthorization(input.authorization as ToolAuthorizationInput);
   emit("permission", descriptor.id, decision.policy);
-  const gate = authorizeToolExecution(decision, input.approval);
+  const gate = input.decision
+    ? { allowed: true, reason: decision.reason }
+    : authorizeToolExecution(decision, input.approval);
   if (!gate.allowed) {
     emit("observability", descriptor.id, gate.reason);
     return { ok: false, reason: gate.reason, descriptor, decision, events };
