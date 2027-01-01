@@ -565,6 +565,76 @@ describe("SubagentOrchestrator", () => {
     expect(snapshot.workers[0].toolsCalled).toContain("file_glob_search");
   });
 
+  it("blocks evidence-required fabricated citations after a real read", async () => {
+    const { orchestrator } = makeOrchestrator(
+      [
+        { tool: "read_file", args: { filepath: "backend/tools/index.ts" } },
+        {
+          tool: "submit_result",
+          args: {
+            summary: "Fabricated",
+            findings: [
+              {
+                claim: "invented",
+                evidence: [
+                  {
+                    path: "backend/tools/never-read.ts",
+                    line: 1,
+                    observation: "invented",
+                  },
+                ],
+              },
+            ],
+            filesRead: ["backend/tools/never-read.ts"],
+            blockers: [],
+          },
+        },
+      ],
+      { executeTool: async () => "real inspected content" },
+    );
+    const snapshot = await orchestrator.startRun([
+      {
+        title: "Review",
+        prompt: "Review backend. Return exact file evidence.",
+      },
+    ]);
+    expect(snapshot.workers[0].status).toBe("blocked");
+    expect(snapshot.workers[0].result?.status).toBe("blocked");
+    expect(snapshot.workers[0].result?.findings).toEqual([]);
+    expect(snapshot.workers[0].result?.blockers.join(" ")).toContain(
+      "unverified",
+    );
+  });
+
+  it("blocks evidence-required empty findings after a real read", async () => {
+    const { orchestrator } = makeOrchestrator(
+      [
+        { tool: "read_file", args: { filepath: "backend/tools/index.ts" } },
+        {
+          tool: "submit_result",
+          args: {
+            summary: "No evidence",
+            findings: [{ claim: "unsupported", evidence: [] }],
+            filesRead: [],
+            blockers: [],
+          },
+        },
+      ],
+      { executeTool: async () => "real inspected content" },
+    );
+    const snapshot = await orchestrator.startRun([
+      {
+        title: "Review",
+        prompt: "Review backend. Return exact file evidence.",
+      },
+    ]);
+    expect(snapshot.workers[0].status).toBe("blocked");
+    expect(snapshot.workers[0].result?.findings).toEqual([]);
+    expect(snapshot.workers[0].result?.blockers.join(" ")).toContain(
+      "no verified evidence",
+    );
+  });
+
   it("forces read tools, then packet evidence, then submit-only after prose", async () => {
     const offered: string[][] = [];
     const toolChoices: unknown[] = [];

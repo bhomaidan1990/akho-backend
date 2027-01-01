@@ -2506,8 +2506,10 @@ export class SubagentOrchestrator {
       value.replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/$/, "");
     const accessed = [...accessedPaths].map(normalize);
     let unverified = 0;
+    let totalEvidence = 0;
     for (const finding of result.findings) {
       for (const evidence of finding.evidence) {
+        totalEvidence++;
         const cited = normalize(evidence.path);
         const wasAccessed = accessed.some(
           (path) =>
@@ -2540,6 +2542,17 @@ export class SubagentOrchestrator {
       }
     }
     result.filesRead = [...filesRead];
+    if (
+      requiresFileEvidence(state.task.prompt) &&
+      result.status === "completed" &&
+      (totalEvidence === 0 || unverified > 0)
+    ) {
+      return evidenceBlockedResult(
+        totalEvidence === 0
+          ? "Exact file evidence was required, but the submitted result contained no verified evidence. No findings were accepted."
+          : `Exact file evidence was required, but the submitted result contained ${unverified} unverified evidence location(s) not confirmed against files accessed in this run. No findings were accepted.`,
+      );
+    }
     if (unverified > 0) {
       result.blockers = [
         ...result.blockers,
