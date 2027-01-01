@@ -73,7 +73,7 @@ import {
   HOST_WARNING,
   WorkspaceRegistry,
   type WorkspaceEntry,
-} from "./workspaceServices";
+} from "../../modules/workspaces/registry";
 import {
   extractTailscaleApprovalUrl,
   parseSshHosts,
@@ -83,12 +83,12 @@ import {
   validateSshMachine,
   type SshMachine,
 } from "./providerServices";
-import { SecretStoreFile } from "./authServices";
+import { SecretStoreFile } from "../../infrastructure/secrets/SecretStore";
 import { createHttpHandler } from "./httpServices";
 import { normalizePairingCode } from "../transport/http/middleware";
-export * from "./workspaceServices";
+export * from "../../modules/workspaces/registry";
 export * from "./providerServices";
-export * from "./authServices";
+export * from "../../infrastructure/secrets/SecretStore";
 export * from "./capabilityServices";
 
 export function createBackendServer(options: ServerOptions) {

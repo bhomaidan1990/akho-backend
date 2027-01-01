@@ -1,5 +1,5 @@
 import { IPC_SCHEMA_VERSION } from "../../shared/contracts/envelope";
-import { HOST_WARNING } from "./workspaceServices";
+import { HOST_WARNING } from "../../modules/workspaces/registry";
 
 export const BINARY_TYPES: Record<
   string,

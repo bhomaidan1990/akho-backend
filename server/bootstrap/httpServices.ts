@@ -67,7 +67,7 @@ import {
   HOST_WARNING,
   WorkspaceRegistry,
   type WorkspaceEntry,
-} from "./workspaceServices";
+} from "../../modules/workspaces/registry";
 import {
   extractTailscaleApprovalUrl,
   parseSshHosts,
@@ -77,7 +77,7 @@ import {
   validateSshMachine,
   type SshMachine,
 } from "./providerServices";
-import { SecretStoreFile } from "./authServices";
+import { SecretStoreFile } from "../../infrastructure/secrets/SecretStore";
 import { BINARY_TYPES, capabilities } from "./capabilityServices";
 
 import {
