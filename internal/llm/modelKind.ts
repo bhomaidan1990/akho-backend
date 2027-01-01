@@ -222,6 +222,27 @@ function isPrivateHost(host: string): boolean {
   );
 }
 
+const LOCAL_DEFAULT_PORTS: Record<string, number> = {
+  ollama: 11434,
+  llamarack: 8888,
+  "llama.cpp": 8080,
+  lmstudio: 1234,
+};
+
+function endpointPort(apiBase?: string | null): number | undefined {
+  const trimmed = (apiBase ?? "").trim();
+  if (!trimmed) return undefined;
+  const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)
+    ? trimmed
+    : `http://${trimmed}`;
+  try {
+    const port = new URL(withScheme).port;
+    return port ? Number(port) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function deriveLocation(input: ModelKindInput): ModelKindLocation {
   const explicit = input.origin?.trim().toLowerCase();
   if (
@@ -232,9 +253,20 @@ function deriveLocation(input: ModelKindInput): ModelKindLocation {
   ) {
     return explicit;
   }
-  if (input.originName?.trim()) return "ssh";
   const provider = normalizeProvider(input.provider);
   const host = endpointHost(input.apiBase);
+  if (input.originName?.trim()) {
+    const originName = input.originName.trim().toLowerCase();
+    if (originName === "local" || originName === "llamarack") return "local";
+    if (
+      host &&
+      isLoopbackHost(host) &&
+      endpointPort(input.apiBase) === LOCAL_DEFAULT_PORTS[provider]
+    ) {
+      return "local";
+    }
+    return "ssh";
+  }
   if (host) {
     // The endpoint wins over the provider name: the same provider
     // can point at this machine, another machine, or a cloud API.

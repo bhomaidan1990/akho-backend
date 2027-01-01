@@ -1637,3 +1637,33 @@ test("local LlamaRack loopback form saves, lists and generates backend endpoint 
     else process.env.LLAMARACK_INFERENCE_API_KEY = prevKey;
   }
 });
+
+test("app config migrates duplicate local openai loopback to one LlamaRack identity", () => {
+  const { store } = tempStore(true);
+  const prevUrl = process.env.AKHO_LLAMARACK_URL;
+  process.env.AKHO_LLAMARACK_URL = "http://llamarack:8000/v1";
+  try {
+    const models = parseYaml(appConfigYaml([
+      { id: "old", provider: "openai", title: "Local-OpenAI", models: ["example-1-2b-ctx32768-p1-cuda0-r1"], apiBase: "http://127.0.0.1:8888/v1" },
+      { id: "rack", provider: "llama.cpp", title: "LlamaRack/llama.cpp", models: [], apiBase: "http://127.0.0.1:8888/v1" },
+    ], store)).models;
+    const local = models.filter((m) => m.origin === "local");
+    assert.equal(local.length, 1);
+    assert.equal(local[0].provider, "llamarack");
+    assert.equal(local[0].model, "AUTODETECT");
+    assert.equal(local[0].apiBase, "http://llamarack:8000/v1");
+    assert.ok(local[0].legacyModelIds.includes("Local-OpenAI"));
+    const importedOnly = parseYaml(appConfigYaml([], store, undefined, {
+      importedModels: [{ name: "Local-OpenAI", provider: "openai", model: "example-1-2b-ctx32768-p1-cuda0-r1", apiBase: "http://127.0.0.1:8888/v1", contextLength: 32768 }],
+    })).models;
+    assert.equal(importedOnly.length, 1);
+    assert.equal(importedOnly[0].provider, "llamarack");
+    assert.equal(importedOnly[0].origin, "local");
+    assert.equal(importedOnly[0].apiBase, "http://llamarack:8000/v1");
+    assert.notEqual(importedOnly[0].name, "Local-OpenAI");
+    assert.ok(importedOnly[0].legacyModelIds.includes("Local-OpenAI"));
+  } finally {
+    if (prevUrl === undefined) delete process.env.AKHO_LLAMARACK_URL;
+    else process.env.AKHO_LLAMARACK_URL = prevUrl;
+  }
+});

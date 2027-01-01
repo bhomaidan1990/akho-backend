@@ -61,13 +61,17 @@ export function validateSsh(input: SshConnection): SshConnection {
       input.provider === "llama.cpp" ||
       input.provider === "ollama"
         ? input.provider
-        : input.provider === undefined
-          ? undefined
-          : (() => {
-              throw new Error(
-                "SSH inference provider must be llamarack, llama.cpp, or ollama",
-              );
-            })(),
+        : ["openai", "openai-compatible", "local-openai", "local openai"].includes(
+              String(input.provider),
+            )
+          ? "llamarack"
+          : input.provider === undefined
+            ? undefined
+            : (() => {
+                throw new Error(
+                  "SSH inference provider must be llamarack, llama.cpp, or ollama",
+                );
+              })(),
     startOllama:
       input.startOllama === true &&
       (input.provider === undefined || input.provider === "ollama"),

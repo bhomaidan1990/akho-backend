@@ -21,7 +21,7 @@ import {
   ILLMLogger,
   InternalMcpOptions,
 } from "../..";
-import { dedupeSshDuplicates, markTunnelModels } from "../sshModelDedupe";
+import { dedupeLocalDuplicates, dedupeSshDuplicates, markTunnelModels } from "../sshModelDedupe";
 import { MCPManagerSingleton } from "../../context/mcp/MCPManagerSingleton";
 import TransformersJsEmbeddingsProvider from "../../llm/llms/TransformersJsEmbeddingsProvider";
 import { getAllPromptFiles } from "../../promptFiles/getPromptFiles";
@@ -292,7 +292,9 @@ export async function configYamlToContinueConfig(options: {
     continueConfig.modelsByRole,
   ) as (keyof typeof continueConfig.modelsByRole)[]) {
     continueConfig.modelsByRole[role] = markTunnelModels(
-      dedupeSshDuplicates(continueConfig.modelsByRole[role] as never[]),
+      dedupeSshDuplicates(
+        dedupeLocalDuplicates(continueConfig.modelsByRole[role] as never[]),
+      ),
     ) as never;
   }
 

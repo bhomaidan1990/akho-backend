@@ -44,6 +44,26 @@ export function isLoopbackApiBase(apiBase?: string): boolean {
   }
 }
 
+export function isLocalInferenceLoopback(apiBase?: string): boolean {
+  if (!isLoopbackApiBase(apiBase)) return false;
+  try {
+    const url = new URL(
+      /^https?:\/\//i.test(apiBase!.trim())
+        ? apiBase!.trim()
+        : `http://${apiBase!.trim()}`,
+    );
+    return ["8888", "8080"].includes(url.port);
+  } catch {
+    return false;
+  }
+}
+
+export function isGenericLocalProviderName(name?: string): boolean {
+  return /^(local[-_ ]?)?(openai([-_ ]compatible)?|llamarack|llama\.cpp|llamacpp)$/i.test(
+    (name ?? "").trim(),
+  ) || /^llamarack\s*\/\s*llama\.cpp$/i.test((name ?? "").trim());
+}
+
 export function resolveLocalInferenceRoute(
   input: { provider?: string; apiBase?: string; origin?: string },
   env: Record<string, string | undefined> = process.env,
@@ -58,7 +78,15 @@ export function resolveLocalInferenceRoute(
     Boolean(configured) &&
     Boolean(apiBase) &&
     apiBase!.replace(/\/+$/, "") === configured;
-  if (preferred && localOrigin && configured && (hostForm || onConfigured)) {
+  const legacyOpenAi =
+    (provider === "openai" || provider === "openai-compatible") &&
+    (isLocalInferenceLoopback(apiBase) || onConfigured);
+  if (
+    (preferred || legacyOpenAi) &&
+    localOrigin &&
+    configured &&
+    (hostForm || onConfigured)
+  ) {
     return {
       provider: "llamarack",
       apiBase: configured,

@@ -112,6 +112,7 @@ test("backend server health, auth, workspace files, websocket streamChat", async
     join(dataDir, "ssh-machines.json"),
     JSON.stringify([
       { host: "legacy-box", user: "legacy-user", sshPort: 22, remotePort: 11434 },
+      { host: "gpu-box", user: "gpu-user", sshPort: 22, provider: "openai", remotePort: 8888 },
     ]),
   );
   const fakeBin = join(root, "bin");
@@ -130,7 +131,7 @@ test("backend server health, auth, workspace files, websocket streamChat", async
       "  require('node:http').createServer((req, res) => {",
       "    res.setHeader('content-type', 'application/json');",
       "    if (req.headers.authorization !== 'Bearer test-remote-key') { res.statusCode = 401; return res.end(JSON.stringify({ error: { code: 'invalid_api_key' } })); }",
-      "    res.end(JSON.stringify({ data: [{ id: 'example-1-2b-instruct-q4-k-m-ctx32768-p1-cuda0-r1' }] }));",
+      "    res.end(JSON.stringify({ data: [{ id: 'example-1-2b-instruct-q4-k-m-ctx32768-p1-cuda0-r1' }, { id: 'example-1-2b-instruct-q4-k-m-ctx32768-p1-cuda0-r2' }] }));",
       "  }).listen(port, '127.0.0.1');",
       "} else {",
       "  console.error('ssh: connect to host gpu-box port 2222: Connection timed out');",
@@ -388,12 +389,15 @@ test("backend server health, auth, workspace files, websocket streamChat", async
     assert.deepEqual(sshStatus.hosts, [
       {
         host: "gpu-box",
+        user: "gpu-user",
         sshPort: 22,
         remotePort: 8888,
         provider: "llamarack",
-        source: "ssh-config",
+        source: "saved",
         connected: false,
+        state: "disconnected",
         models: [],
+        modelIdentities: [],
       },
       {
         host: "legacy-box",
@@ -403,7 +407,9 @@ test("backend server health, auth, workspace files, websocket streamChat", async
         provider: "llamarack",
         source: "saved",
         connected: false,
+        state: "disconnected",
         models: [],
+        modelIdentities: [],
       },
     ]);
     const badMachine = await fetch(`${base}/api/ssh/connect`, {
@@ -539,13 +545,31 @@ test("backend server health, auth, workspace files, websocket streamChat", async
     const keyConnectedBody = await keyConnected.json();
     assert.equal(keyConnectedBody.ok, true);
     assert.equal(keyConnectedBody.connected, true);
-    assert.deepEqual(keyConnectedBody.models, ["example-1-2b-instruct-q4-k-m-ctx32768-p1-cuda0-r1"]);
+    assert.deepEqual(keyConnectedBody.models, ["example-1-2b-instruct-q4-k-m-ctx32768-p1-cuda0-r1", "example-1-2b-instruct-q4-k-m-ctx32768-p1-cuda0-r2"]);
+    assert.equal(keyConnectedBody.state, "connected");
+    assert.deepEqual(keyConnectedBody.modelIdentities.map((m) => m.displayName), ["Example 1.2B Instruct Q4_K_M CUDA0 32K parallel 1 replica 1", "Example 1.2B Instruct Q4_K_M CUDA0 32K parallel 1 replica 2"]);
+    const keyAgain = await (await fetch(`${base}/api/ssh/connect`, { method: "POST", headers: auth, body: JSON.stringify(keyBox) })).json();
+    assert.equal(keyAgain.connected, true);
+    assert.deepEqual(keyAgain.models, keyConnectedBody.models);
     const keyDisconnected = await fetch(`${base}/api/ssh/connect`, {
       method: "POST",
       headers: auth,
       body: JSON.stringify({ ...keyBox, disconnect: true }),
     });
     assert.equal((await keyDisconnected.json()).connected, false);
+    const openaiAlias = await (await fetch(`${base}/api/ssh/connect`, { method: "POST", headers: auth, body: JSON.stringify({ ...keyBox, provider: "openai", save: true }) })).json();
+    assert.equal(openaiAlias.ok, true);
+    assert.equal(openaiAlias.provider, "llamarack");
+    assert.deepEqual(openaiAlias.models, keyConnectedBody.models);
+    const sshAfterAlias = await (await fetch(`${base}/api/ssh/status`, { headers: auth })).json();
+    const keyHosts = sshAfterAlias.hosts.filter((entry) => entry.host === "key-box");
+    assert.equal(keyHosts.length, 1);
+    assert.equal(keyHosts[0].connected, true);
+    assert.equal(keyHosts[0].state, "connected");
+    assert.deepEqual(keyHosts[0].models, keyConnectedBody.models);
+    assert.equal(keyHosts[0].modelIdentities.length, 2);
+    await fetch(`${base}/api/ssh/connect`, { method: "POST", headers: auth, body: JSON.stringify({ ...keyBox, provider: "openai", disconnect: true }) });
+    assert.equal((await fetch(`${base}/api/ssh/connect`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(keyBox) })).status, 401);
     const sshLogs = await (
       await fetch(`${base}/api/logs`, { headers: auth })
     ).json();
@@ -556,12 +580,16 @@ test("backend server health, auth, workspace files, websocket streamChat", async
     );
     assert.ok(
       sshLogs.logs.includes(
-        "ssh connect succeeded host=key-box provider=llamarack models=example-1-2b-instruct-q4-k-m-ctx32768-p1-cuda0-r1",
+        "ssh connect succeeded host=key-box provider=llamarack models=example-1-2b-instruct-q4-k-m-ctx32768-p1-cuda0-r1,example-1-2b-instruct-q4-k-m-ctx32768-p1-cuda0-r2",
       ),
     );
     assert.ok(
       sshLogs.logs.includes("ssh disconnect requested host=key-box"),
     );
+    assert.ok(sshLogs.logs.includes("ssh connect already-connected host=key-box"));
+    assert.ok(sshLogs.logs.includes("ssh connect rejected state=invalid"));
+    assert.ok(sshLogs.logs.includes("ssh connect rejected state=unauthorized"));
+    assert.ok(!sshLogs.logs.includes("rm -rf"));
     const missingFolder = await fetch(
       `${base}/api/folders?path=${encodeURIComponent(join(root, "no-such-folder"))}`,
       { headers: auth },

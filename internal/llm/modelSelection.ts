@@ -261,18 +261,31 @@ export function modelSelectionKey(model: {
     : (model.title ?? model.model);
 }
 
+export function isGenericLocalSelection(selection: string): boolean {
+  return /^(local[-_ ](openai([-_ ]compatible)?|llamarack|llama\.cpp)|llamarack\s*\/\s*llama\.cpp)$/i.test(
+    selection.trim(),
+  );
+}
+
 export function modelMatchesSelection(
   model: {
     title?: string;
     model: string;
     origin?: string;
     originName?: string;
+    providerName?: string;
     modelIdentity?: DiscoveredModelIdentity;
+    legacyAliases?: string[];
   },
   selection: string,
 ): boolean {
   return (
     modelSelectionKey(model) === selection ||
-    Boolean(model.modelIdentity?.legacyAliases.includes(selection))
+    Boolean(model.modelIdentity?.legacyAliases.includes(selection)) ||
+    Boolean(model.legacyAliases?.includes(selection)) ||
+    (isGenericLocalSelection(selection) &&
+      (model.origin === "local" ||
+        model.modelIdentity?.id.includes(":local:") ||
+        (model.providerName === "llamarack" && model.origin !== "ssh")))
   );
 }

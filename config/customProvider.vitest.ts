@@ -757,3 +757,101 @@ describe("list/update/remove custom providers (Phase 3 slice 3A)", () => {
     });
   });
 });
+
+describe("local openai loopback migration", () => {
+  it("tests old openai loopback form on backend LlamaRack endpoint", async () => {
+    vi.stubEnv("AKHO_LLAMARACK_URL", "http://llamarack:8000/v1");
+    let seenUrl = "";
+    const result = await testCustomProviderConnection(
+      { provider: "openai", origin: "local", apiBase: "http://127.0.0.1:8888/v1" } as any,
+      (async (url: any) => {
+        seenUrl = String(url);
+        return new Response(JSON.stringify({ data: [{ id: "example-1-2b-ctx32768-p1-cuda0-r1" }] }), { status: 200, headers: { "content-type": "application/json" } });
+      }) as typeof fetch,
+    );
+    expect(seenUrl).toBe("http://llamarack:8000/v1/models");
+    expect(result).toMatchObject({ ok: true, provider: "llamarack", apiBase: "http://llamarack:8000/v1" });
+    vi.unstubAllEnvs();
+  });
+
+  it("migrates duplicate local entries to one meaningful identity", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "continue-custom-"));
+    const prev = process.env.CONTINUE_GLOBAL_DIR;
+    const prevUrl = process.env.AKHO_LLAMARACK_URL;
+    process.env.CONTINUE_GLOBAL_DIR = dir;
+    process.env.AKHO_LLAMARACK_URL = "http://llamarack:8000/v1";
+    try {
+      fs.writeFileSync(path.join(dir, "app-config.yaml"), [
+        "name: test",
+        "models:",
+        "  - name: Local-OpenAI",
+        "    provider: openai",
+        "    model: example-1-2b-ctx32768-p1-cuda0-r1",
+        "    apiBase: http://127.0.0.1:8888/v1",
+        "    contextLength: 32768",
+        "    roles: [chat, edit]",
+        "  - name: LlamaRack/llama.cpp",
+        "    provider: llama.cpp",
+        "    model: AUTODETECT",
+        "    apiBase: http://127.0.0.1:8888/v1",
+        "    origin: local",
+        "  - name: Remote OpenAI",
+        "    provider: openai",
+        "    model: example-remote",
+        "    apiBase: https://example.com/v1",
+        "",
+      ].join(String.fromCharCode(10)));
+      vi.resetModules();
+      const mod = await import("./customProvider");
+      expect(mod.migrateLocalProviderModels()).toBe(1);
+      const yaml = fs.readFileSync(path.join(dir, "app-config.yaml"), "utf8");
+      expect(yaml).not.toContain("127.0.0.1:8888");
+      expect(yaml).not.toContain("name: Local-OpenAI");
+      expect(yaml).toContain("provider: llamarack");
+      expect(yaml).toContain("model: AUTODETECT");
+      expect(yaml).toContain("apiBase: http://llamarack:8000/v1");
+      expect(yaml).toContain("Local-OpenAI");
+      expect(yaml).toContain("example-remote");
+      const listed = mod.listCustomProviderModels();
+      expect(listed.filter((m: any) => m.origin === "local")).toHaveLength(1);
+      expect(listed[0].legacyAliases).toContain("Local-OpenAI");
+      expect(mod.migrateLocalProviderModels()).toBe(0);
+    } finally {
+      if (prev === undefined) delete process.env.CONTINUE_GLOBAL_DIR;
+      else process.env.CONTINUE_GLOBAL_DIR = prev;
+      if (prevUrl === undefined) delete process.env.AKHO_LLAMARACK_URL;
+      else process.env.AKHO_LLAMARACK_URL = prevUrl;
+      vi.resetModules();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("adding local AUTODETECT removes old openai explicit entry", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "continue-custom-"));
+    const prev = process.env.CONTINUE_GLOBAL_DIR;
+    const prevUrl = process.env.AKHO_LLAMARACK_URL;
+    process.env.CONTINUE_GLOBAL_DIR = dir;
+    process.env.AKHO_LLAMARACK_URL = "http://llamarack:8000/v1";
+    try {
+      fs.writeFileSync(path.join(dir, "app-config.yaml"), "name: test\nmodels:\n  - name: Local-OpenAI\n    provider: openai\n    model: example-1-2b-ctx32768-p1-cuda0-r1\n    apiBase: http://127.0.0.1:8888/v1\n    contextLength: 32768\n");
+      vi.resetModules();
+      const mod = await import("./customProvider");
+      const result = mod.addCustomProviderModel({ name: "LlamaRack", apiBase: "http://127.0.0.1:8888/v1", model: "", provider: "llama.cpp", origin: "local" } as any);
+      expect(result.added).toBe(true);
+      const listed = mod.listCustomProviderModels();
+      expect(listed).toHaveLength(1);
+      expect(listed[0]).toMatchObject({ provider: "llamarack", model: "AUTODETECT", origin: "local" });
+      expect(listed[0].legacyAliases).toContain("Local-OpenAI");
+      const explicit = mod.addCustomProviderModel({ name: "Local OpenAI", apiBase: "http://127.0.0.1:8888/v1", model: "example-1-2b-ctx32768-p1-cuda0-r1", provider: "openai", origin: "local" } as any);
+      expect(explicit.added).toBe(false);
+      expect(mod.listCustomProviderModels()).toHaveLength(1);
+    } finally {
+      if (prev === undefined) delete process.env.CONTINUE_GLOBAL_DIR;
+      else process.env.CONTINUE_GLOBAL_DIR = prev;
+      if (prevUrl === undefined) delete process.env.AKHO_LLAMARACK_URL;
+      else process.env.AKHO_LLAMARACK_URL = prevUrl;
+      vi.resetModules();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

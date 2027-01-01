@@ -2,6 +2,7 @@ import { mergeConfigYamlRequestOptions, ModelConfig } from "../yaml-schema";
 
 import { ContinueConfig, ILLMLogger, LLMOptions } from "../..";
 import {
+  isGenericLocalProviderName,
   LLAMARACK_SECRET_NAME,
   resolveLocalInferenceRoute,
 } from "../../internal/llm/localInference";
@@ -103,16 +104,23 @@ async function modelConfigToBaseLLM({
     process.env,
   );
   if (route.localDefault) {
+    const legacyOpenAi = ["openai", "openai-compatible"].includes(
+      String(model.provider).toLowerCase(),
+    );
     model = {
       ...model,
       provider: "llamarack",
       apiBase: route.apiBase,
       origin: "local",
-      ...(model.apiKey
-        ? {}
-        : process.env[LLAMARACK_SECRET_NAME]?.trim()
+      ...(legacyOpenAi
+        ? process.env[LLAMARACK_SECRET_NAME]?.trim()
           ? { apiKey: process.env[LLAMARACK_SECRET_NAME]!.trim() }
-          : {}),
+          : {}
+        : model.apiKey
+          ? {}
+          : process.env[LLAMARACK_SECRET_NAME]?.trim()
+            ? { apiKey: process.env[LLAMARACK_SECRET_NAME]!.trim() }
+            : {}),
     } as ModelConfig;
   }
   const cls = getModelClass(model);
@@ -274,7 +282,7 @@ async function autodetectModels({
     const detectedIdentities = (
       llm as { detectedIdentities?: Record<string, DiscoveredModelIdentity> }
     ).detectedIdentities;
-    const identities =
+    const baseIdentities =
       detectedIdentities ??
       Object.fromEntries(
         deriveModelIdentities(
@@ -282,6 +290,19 @@ async function autodetectModels({
           { provider: model.provider, origin: model.origin, originName: model.originName },
         ).map((identity) => [identity.upstreamId, identity]),
       );
+    const identities = Object.fromEntries(
+      Object.entries(baseIdentities).map(([id, identity]) => [
+        id,
+        model.legacyModelIds?.length
+          ? {
+              ...identity,
+              legacyAliases: [
+                ...new Set([...identity.legacyAliases, ...model.legacyModelIds]),
+              ],
+            }
+          : identity,
+      ]),
+    );
     const detectedModels = await Promise.all(
       modelNames.map(async (modelName) => {
         // To ensure there are no infinite loops
@@ -392,12 +413,29 @@ export async function llmsFromModelConfig({
   llmLogger: ILLMLogger;
   config: ContinueConfig;
 }): Promise<BaseLLM[]> {
+  const genericLocalName =
+    model.origin !== "ssh" && isGenericLocalProviderName(model.name);
   const explicitIdentity =
     model.model !== AUTODETECT &&
-    (model.legacyModelIds?.length || isPlaceholderModelAlias(model.model))
+    (model.legacyModelIds?.length ||
+      isPlaceholderModelAlias(model.model) ||
+      genericLocalName)
       ? deriveModelIdentities(
-          [{ id: model.model, name: model.name, legacy_ids: model.legacyModelIds }],
-          { provider: model.provider, origin: model.origin, originName: model.originName },
+          [
+            {
+              id: model.model,
+              ...(genericLocalName ? {} : { name: model.name }),
+              legacy_ids: [
+                ...(model.legacyModelIds ?? []),
+                ...(genericLocalName ? [model.name] : []),
+              ],
+            },
+          ],
+          {
+            provider: genericLocalName ? "llamarack" : model.provider,
+            origin: genericLocalName ? "local" : model.origin,
+            originName: model.originName,
+          },
         )[0]
       : undefined;
   const baseLlm = await modelConfigToBaseLLM({

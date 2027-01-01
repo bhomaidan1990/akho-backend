@@ -114,6 +114,23 @@ describe("deriveModelKindClass (issue 477)", () => {
     ).toBe("cloud/native-tool");
   });
 
+  it("stale originName does not turn a local default loopback into SSH", () => {
+    expect(
+      deriveModelKindClass({
+        provider: "ollama",
+        apiBase: "http://[::1]:11434",
+        originName: "remote-host",
+      }),
+    ).toBe("local/unknown-tools");
+    expect(
+      deriveModelKindClass({
+        provider: "ollama",
+        apiBase: "http://127.0.0.1:21434",
+        originName: "remote-host",
+      }),
+    ).toBe("ssh/unknown-tools");
+  });
+
   it("missing config records unknown without inventing a class", () => {
     expect(deriveModelKindClass()).toBe("unknown");
     expect(deriveModelKindClass(null)).toBe("unknown");
