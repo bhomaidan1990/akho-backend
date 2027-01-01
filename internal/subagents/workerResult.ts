@@ -16,6 +16,10 @@ import { CheckOutcome, CheckRecord, parseCheckRecords } from "./verification";
 
 export const WORKER_RESULT_SCHEMA_VERSION = 1;
 
+export function deriveAttemptId(runId: string, workerId: string, attempt: number): string {
+  return `attempt:${encodeURIComponent(runId)}:${encodeURIComponent(workerId)}:${Math.max(1, Math.floor(attempt) || 1)}`;
+}
+
 export const workerStatusSchema = z.enum([
   "queued",
   "running",
@@ -149,6 +153,7 @@ export const workerResultSchema = z.object({
   provenance: z
     .object({
       source: z.literal("local-swarm-mcp"),
+      attemptId: z.string().min(1).max(512).optional(),
       externalTaskId: z.string().min(1).max(200).optional(),
       kind: z.string().min(1).max(80),
       endpointId: z.string().min(1).max(300).optional(),
@@ -1280,6 +1285,7 @@ export function normalizeFleetBlocker(value: unknown): FleetBlocker | undefined 
 
 export interface WorkerSnapshot {
   workerId: string;
+  attemptId?: string;
   /** Execution attempt, 1-based. Retry creates a new attempt (442). */
   attempt?: number;
   /** Owning run for this worker when a snapshot merges parallel runs. */
@@ -1398,6 +1404,7 @@ export interface WorkerRunSnapshot {
 
 export const workerSnapshotSchema = z.object({
   workerId: z.string(),
+  attemptId: z.string().min(1).max(512).optional(),
   attempt: z.number().int().min(1).optional(),
   runId: z.string().optional(),
   subtaskId: z.string().optional(),

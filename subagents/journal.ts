@@ -19,6 +19,7 @@ import {
 } from "../internal/subagents/verification";
 import { redactSecrets } from "../internal/util/errorReport";
 import {
+  deriveAttemptId,
   normalizeWorkerFleetContext,
   workerFleetProvenance,
   WorkerFleetProvenance,
@@ -83,6 +84,7 @@ export interface WorkerEvent {
   ts: number;
   runId: string;
   workerId?: string;
+  attemptId?: string;
   attempt: number;
   type: WorkerEventType;
   payload: Record<string, unknown>;
@@ -137,6 +139,7 @@ export interface OperationRecord {
   operationId: string;
   runId: string;
   workerId?: string;
+  attemptId?: string;
   attempt: number;
   tool: string;
   classification: OperationClass;
@@ -405,6 +408,7 @@ export class WorkerJournal {
         if (seenEventIds.has(parsed.eventId) || seenSeqs.has(parsed.seq)) {
           continue;
         }
+        if (typeof parsed.attemptId !== "string" || !parsed.attemptId) delete parsed.attemptId;
         seenEventIds.add(parsed.eventId);
         seenSeqs.add(parsed.seq);
         events.push(parsed);
@@ -462,6 +466,7 @@ export class WorkerJournal {
   append(input: {
     runId: string;
     workerId?: string;
+    attemptId?: string;
     attempt?: number;
     type: WorkerEventType;
     payload?: Record<string, unknown>;
@@ -479,6 +484,7 @@ export class WorkerJournal {
         ts: input.ts ?? Date.now(),
         runId: input.runId,
         workerId: input.workerId,
+        attemptId: input.attemptId ?? (input.workerId ? deriveAttemptId(input.runId, input.workerId, input.attempt ?? 1) : undefined),
         attempt: input.attempt ?? 1,
         type: input.type,
         payload: capPayload(
@@ -641,6 +647,7 @@ export class WorkerJournal {
   recordOperation(input: {
     runId: string;
     workerId?: string;
+    attemptId?: string;
     attempt?: number;
     tool: string;
     args: Record<string, unknown>;
@@ -654,6 +661,7 @@ export class WorkerJournal {
       operationId: randomUUID(),
       runId: input.runId,
       workerId: input.workerId,
+      attemptId: input.attemptId ?? (input.workerId ? deriveAttemptId(input.runId, input.workerId, input.attempt ?? 1) : undefined),
       attempt: input.attempt ?? 1,
       tool: input.tool,
       classification,
@@ -667,6 +675,7 @@ export class WorkerJournal {
     this.append({
       runId: input.runId,
       workerId: input.workerId,
+      attemptId: record.attemptId,
       attempt: record.attempt,
       type: "operation_started",
       payload: { ...record },
@@ -678,6 +687,7 @@ export class WorkerJournal {
     this.append({
       runId: record.runId,
       workerId: record.workerId,
+      attemptId: record.attemptId,
       attempt: record.attempt,
       type: "operation_finished",
       payload: { operationId: record.operationId, ok },
@@ -1176,6 +1186,7 @@ export function validateCheckpoint(
 
 export interface ReconciledWorker {
   workerId: string;
+  attemptId?: string;
   runId?: string;
   title: string;
   status: string;
@@ -1449,6 +1460,7 @@ export function reconcileJournal(journal: WorkerJournal): ReconciledRun[] {
               ? (workerIds[index] as string)
               : `w${index + 1}`,
           title: typeof title === "string" ? title : `Worker ${index + 1}`,
+          attemptId: deriveAttemptId(event.runId, Array.isArray(workerIds) && typeof workerIds[index] === "string" && workerIds[index] ? (workerIds[index] as string) : `w${index + 1}`, event.attempt),
           status: "queued",
         }));
       }
@@ -1469,6 +1481,7 @@ export function reconcileJournal(journal: WorkerJournal): ReconciledRun[] {
         } else {
           run.workers.push({
             workerId: entry.workerId,
+            attemptId: typeof entry.attemptId === "string" ? entry.attemptId : deriveAttemptId(event.runId, entry.workerId, event.attempt),
             title: entry.workerId,
             status,
           });
@@ -1506,6 +1519,7 @@ export function reconcileJournal(journal: WorkerJournal): ReconciledRun[] {
             if (!TERMINAL_STATUSES.has(existing.status)) {
               existing.status = status;
             }
+            existing.attemptId = typeof entry.attemptId === "string" && entry.attemptId ? entry.attemptId : existing.attemptId ?? deriveAttemptId(event.runId, entry.workerId, event.attempt);
             if (typeof entry.title === "string" && entry.title) {
               existing.title = entry.title;
             }
@@ -1549,6 +1563,7 @@ export function reconcileJournal(journal: WorkerJournal): ReconciledRun[] {
           } else {
             run.workers.push({
               workerId: entry.workerId,
+              attemptId: typeof entry.attemptId === "string" && entry.attemptId ? entry.attemptId : deriveAttemptId(event.runId, entry.workerId, event.attempt),
               runId:
                 typeof entry.runId === "string" && entry.runId
                   ? entry.runId.slice(0, 128)

@@ -489,3 +489,30 @@ describe("local delegation journal recovery", () => {
     )).toBe(false);
   });
 });
+
+describe("attempt identity (issue #45)", () => {
+  it("claim, external record and provenance carry attemptId, lookup after restart", async () => {
+    const fs = await import("node:fs");
+    const os = await import("node:os");
+    const path = await import("node:path");
+    const { WorkerJournal } = await import("./journal");
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "attempt-id-"));
+    const journal = new WorkerJournal(dir);
+    const callTool = vi.fn(async (tool: string) => tool === "spawn_task" ? { task_id: "ext-a" } : { state: "completed", result: "Short summary" });
+    const runner = createLocalDelegationSubtaskRunner({
+      nativeRunner: vi.fn(async () => { throw new Error("native should not run"); }),
+      callTool, journal, runId: "run-a",
+    });
+    const outcome = await runner({ subtask: subtask(), prompt: "prompt", attempt: 1, signal: new AbortController().signal });
+    const attemptId = outcome.worker?.attemptId;
+    expect(attemptId).toBeTruthy();
+    expect(outcome.result.provenance?.attemptId).toBe(attemptId);
+    const events = journal.readAll();
+    expect(events.find((e) => e.payload.submissionClaim)?.payload.submissionClaim).toBe(attemptId);
+    expect(events.filter((e) => e.payload.externalTaskId === "ext-a").every((e) => e.attemptId === attemptId)).toBe(true);
+    const { lookupDelegationByAttemptId } = await import("./localDelegationRunner");
+    expect(lookupDelegationByAttemptId(new WorkerJournal(dir), attemptId!)?.externalTaskId).toBe("ext-a");
+    const repair = await runner({ subtask: subtask(), prompt: "prompt", attempt: 2, signal: new AbortController().signal });
+    expect(repair.worker?.attemptId).not.toBe(attemptId);
+  });
+});
