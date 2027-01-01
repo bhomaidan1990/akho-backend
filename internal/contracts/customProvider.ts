@@ -13,10 +13,23 @@ export interface CustomProviderError {
   status?: number;
 }
 
+export interface CustomProviderTestInput {
+  apiBase?: string;
+  apiKey?: string;
+  provider?: "openai" | "ollama" | "llamarack" | "llama.cpp";
+  origin?: "local" | "ssh" | "remote" | "cloud";
+  secretName?: string;
+  secretRef?: string;
+}
+
 export interface CustomProviderTestResult {
   ok: boolean;
-  /** Model ids returned by GET <apiBase>/v1/models (may be empty). */
   models: string[];
+  provider?: string;
+  apiBase?: string;
+  hasKey?: boolean;
+  secretName?: string;
+  secretRef?: string;
   error?: CustomProviderError;
 }
 
@@ -53,8 +66,9 @@ export interface AddCustomProviderModelResult {
   hasKey: boolean;
   /** Name of the secret in the SecretStore, if a token was stored. */
   secretName?: string;
-  /** `${{ secrets.NAME }}` reference written to config, if any. */
   secretRef?: string;
+  provider?: string;
+  apiBase?: string;
   error?: string;
 }
 
@@ -97,7 +111,9 @@ export interface UpdateCustomProviderModelInput {
   apiKey?: string;
   secretName?: string;
   secretRef?: string;
-  /** Remove the stored key (config field dropped, secret deleted by main). */
+  provider?: "openai" | "ollama" | "llamarack" | "llama.cpp";
+  origin?: "local" | "ssh" | "remote" | "cloud";
+  originName?: string;
   clearKey?: boolean;
 }
 

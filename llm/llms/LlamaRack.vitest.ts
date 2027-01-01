@@ -7,9 +7,7 @@ afterEach(() => vi.unstubAllEnvs());
 describe("LlamaRack provider", () => {
   it("registers as llamarack with the private-network default apiBase", () => {
     expect(LlamaRack.providerName).toBe("llamarack");
-    expect(LlamaRack.defaultOptions.apiBase).toBe(
-      "http://llamarack:8000/v1/",
-    );
+    expect(LlamaRack.defaultOptions.apiBase).toBe("http://llamarack:8000/v1/");
     expect(new LlamaRack({ model: "slug" }).supportsFim()).toBe(false);
   });
 
@@ -33,6 +31,25 @@ describe("LlamaRack provider", () => {
     expect(other.apiKey).toBeUndefined();
   });
 
+  it("local loopback form resolves to backend endpoint and env secret, SSH tunnel does not", () => {
+    vi.stubEnv("AKHO_LLAMARACK_URL", "http://llamarack:8000/v1");
+    vi.stubEnv("LLAMARACK_INFERENCE_API_KEY", "env-secret");
+    const local = new LlamaRack({
+      model: "slug",
+      apiBase: "http://127.0.0.1:8888/v1",
+      origin: "local",
+    } as any);
+    expect(local.apiBase).toBe("http://llamarack:8000/v1/");
+    expect(local.apiKey).toBe("env-secret");
+    const ssh = new LlamaRack({
+      model: "slug",
+      apiBase: "http://127.0.0.1:18250/v1/",
+      origin: "ssh",
+    } as any);
+    expect(ssh.apiBase).toBe("http://127.0.0.1:18250/v1/");
+    expect(ssh.apiKey).toBeUndefined();
+  });
+
   it("uses routing contextPerSlot as the effective request context", () => {
     const llm = new LlamaRack({
       model: "slug",
@@ -54,10 +71,7 @@ describe("LlamaRack provider", () => {
     vi.spyOn(llm, "fetch").mockResolvedValue(
       new Response(
         JSON.stringify({
-          data: [
-            { id: "slug-a", context_length: 32768 },
-            { id: "slug-b" },
-          ],
+          data: [{ id: "slug-a", context_length: 32768 }, { id: "slug-b" }],
         }),
         { status: 200 },
       ),

@@ -895,10 +895,7 @@ export class Core {
 
     on("config/testCustomProvider", async (msg) => {
       // Never log msg.data: it may contain a plaintext token.
-      return testCustomProviderConnection({
-        apiBase: msg.data.apiBase,
-        apiKey: msg.data.apiKey,
-      });
+      return testCustomProviderConnection(msg.data);
     });
 
     on("config/addCustomProviderModel", async (msg) => {

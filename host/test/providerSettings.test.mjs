@@ -1582,3 +1582,58 @@ test("validateSsh generic provider, startOllama only for legacy", () => {
     /provider must be/,
   );
 });
+
+test("local LlamaRack loopback form saves, lists and generates backend endpoint with env secret ref", async () => {
+  const { store } = tempStore(true);
+  const prevUrl = process.env.AKHO_LLAMARACK_URL;
+  const prevKey = process.env.LLAMARACK_INFERENCE_API_KEY;
+  process.env.AKHO_LLAMARACK_URL = "http://llamarack:8000/v1";
+  process.env.LLAMARACK_INFERENCE_API_KEY = "env-secret-value";
+  try {
+    const saved = await saveProviderSettings(
+      [],
+      {
+        provider: "llama.cpp",
+        title: "This PC",
+        models: [],
+        apiBase: "http://127.0.0.1:8888/v1",
+      },
+      store,
+      () => "local1",
+      () => {},
+    );
+    assert.equal(saved.provider.provider, "llamarack");
+    assert.equal(saved.provider.apiBase, "http://llamarack:8000/v1");
+    assert.equal(
+      saved.provider.secretRef,
+      "${{ secrets.LLAMARACK_INFERENCE_API_KEY }}",
+    );
+    assert.equal(saved.hasKey, true);
+    const legacy = {
+      id: "legacy1",
+      provider: "llamarack",
+      title: "This PC",
+      models: ["slug-a"],
+      apiBase: "http://127.0.0.1:8888/v1",
+    };
+    const ui = toUiProviders([legacy], store);
+    assert.equal(ui[0].apiBase, "http://llamarack:8000/v1");
+    assert.equal(ui[0].hasKey, true);
+    assert.equal(ui[0].secretRef, undefined);
+    const models = parseYaml(appConfigYaml([legacy], store)).models;
+    assert.equal(models.length, 1);
+    assert.equal(models[0].provider, "llamarack");
+    assert.equal(models[0].apiBase, "http://llamarack:8000/v1");
+    assert.equal(models[0].origin, "local");
+    assert.equal(
+      models[0].apiKey,
+      "${{ secrets.LLAMARACK_INFERENCE_API_KEY }}",
+    );
+    assert.ok(!JSON.stringify(models).includes("env-secret-value"));
+  } finally {
+    if (prevUrl === undefined) delete process.env.AKHO_LLAMARACK_URL;
+    else process.env.AKHO_LLAMARACK_URL = prevUrl;
+    if (prevKey === undefined) delete process.env.LLAMARACK_INFERENCE_API_KEY;
+    else process.env.LLAMARACK_INFERENCE_API_KEY = prevKey;
+  }
+});

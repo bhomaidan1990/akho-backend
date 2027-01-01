@@ -1,0 +1,88 @@
+export const LLAMARACK_SECRET_NAME = "LLAMARACK_INFERENCE_API_KEY";
+export const LLAMARACK_SECRET_REF = `\${{ secrets.${LLAMARACK_SECRET_NAME} }}`;
+export const DEFAULT_LLAMARACK_API_BASE = "http://llamarack:8000/v1";
+
+export interface LocalInferenceRoute {
+  provider: string;
+  apiBase?: string;
+  origin?: string;
+  localDefault: boolean;
+  secretName?: string;
+  secretRef?: string;
+}
+
+export function configuredLlamarackApiBase(
+  env: Record<string, string | undefined> = process.env,
+): string | undefined {
+  const raw = (env.AKHO_LLAMARACK_URL ?? "").trim().replace(/\/+$/, "");
+  if (!raw) return undefined;
+  const withScheme = /^https?:\/\//i.test(raw) ? raw : `http://${raw}`;
+  try {
+    const url = new URL(withScheme);
+    if (url.pathname === "/" || url.pathname === "") url.pathname = "/v1";
+    url.username = "";
+    url.password = "";
+    url.search = "";
+    url.hash = "";
+    return url.toString().replace(/\/+$/, "");
+  } catch {
+    return undefined;
+  }
+}
+
+export function isLoopbackApiBase(apiBase?: string): boolean {
+  if (!apiBase?.trim()) return false;
+  try {
+    const host = new URL(
+      /^https?:\/\//i.test(apiBase.trim())
+        ? apiBase.trim()
+        : `http://${apiBase.trim()}`,
+    ).hostname.toLowerCase();
+    return ["localhost", "127.0.0.1", "::1", "[::1]", "0.0.0.0"].includes(host);
+  } catch {
+    return false;
+  }
+}
+
+export function resolveLocalInferenceRoute(
+  input: { provider?: string; apiBase?: string; origin?: string },
+  env: Record<string, string | undefined> = process.env,
+): LocalInferenceRoute {
+  const provider = (input.provider ?? "").trim().toLowerCase();
+  const apiBase = input.apiBase?.trim().replace(/\/+$/, "") || undefined;
+  const configured = configuredLlamarackApiBase(env);
+  const preferred = provider === "llamarack" || provider === "llama.cpp";
+  const localOrigin = !input.origin || input.origin === "local";
+  const hostForm = !apiBase || isLoopbackApiBase(apiBase);
+  const onConfigured =
+    Boolean(configured) &&
+    Boolean(apiBase) &&
+    apiBase!.replace(/\/+$/, "") === configured;
+  if (preferred && localOrigin && configured && (hostForm || onConfigured)) {
+    return {
+      provider: "llamarack",
+      apiBase: configured,
+      origin: "local",
+      localDefault: true,
+      secretName: LLAMARACK_SECRET_NAME,
+      secretRef: LLAMARACK_SECRET_REF,
+    };
+  }
+  return {
+    provider: provider || "openai",
+    apiBase,
+    origin: input.origin,
+    localDefault: false,
+  };
+}
+
+export function localInferenceHasKey(
+  env: Record<string, string | undefined> = process.env,
+  extraNames: Iterable<string> = [],
+): boolean {
+  if (env[LLAMARACK_SECRET_NAME]?.trim()) return true;
+  for (const name of extraNames) {
+    if (name === LLAMARACK_SECRET_NAME) return true;
+  }
+  return false;
+}

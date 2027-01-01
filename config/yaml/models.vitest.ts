@@ -51,8 +51,12 @@ vi.mock("../../llm/llms", () => ({
     class MockLlamaRack {
       static providerName = "llamarack";
       static defaultOptions = {};
-      constructor(options: any) { Object.assign(this, options); }
-      async listModels() { return ["local-model"]; }
+      constructor(options: any) {
+        Object.assign(this, options);
+      }
+      async listModels() {
+        return ["local-model"];
+      }
     },
     class MockOllama {
       static providerName = "ollama";
@@ -577,6 +581,36 @@ describe("llmsFromModelConfig requestOptions merging", () => {
     } finally {
       if (prev === undefined) delete process.env.AKHO_LLAMARACK_URL;
       else process.env.AKHO_LLAMARACK_URL = prev;
+    }
+  });
+
+  it("local llama.cpp loopback AUTODETECT resolves to backend LlamaRack endpoint", async () => {
+    const prev = process.env.AKHO_LLAMARACK_URL;
+    const prevKey = process.env.LLAMARACK_INFERENCE_API_KEY;
+    process.env.AKHO_LLAMARACK_URL = "http://llamarack:8000/v1";
+    process.env.LLAMARACK_INFERENCE_API_KEY = "env-secret";
+    try {
+      const result = await llmsFromModelConfig({
+        model: {
+          name: "This PC",
+          provider: "llama.cpp",
+          model: "AUTODETECT",
+          apiBase: "http://127.0.0.1:8888/v1",
+          origin: "local",
+        } as ModelConfig,
+        uniqueId: "test-id",
+        llmLogger: mockLLMLogger,
+        config: mockConfig,
+      });
+      expect(result).toHaveLength(1);
+      expect((result[0] as any).apiBase).toBe("http://llamarack:8000/v1");
+      expect((result[0] as any).apiKey).toBe("env-secret");
+      expect((result[0] as any).origin).toBe("local");
+    } finally {
+      if (prev === undefined) delete process.env.AKHO_LLAMARACK_URL;
+      else process.env.AKHO_LLAMARACK_URL = prev;
+      if (prevKey === undefined) delete process.env.LLAMARACK_INFERENCE_API_KEY;
+      else process.env.LLAMARACK_INFERENCE_API_KEY = prevKey;
     }
   });
 

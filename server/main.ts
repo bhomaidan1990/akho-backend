@@ -40,6 +40,12 @@ import {
   secretRefForName,
 } from "../config/customProvider";
 import {
+  configuredLlamarackApiBase,
+  DEFAULT_LLAMARACK_API_BASE,
+  LLAMARACK_SECRET_NAME,
+  LLAMARACK_SECRET_REF,
+} from "../internal/llm/localInference";
+import {
   clearFleetBlocker,
   readFleetBlockers,
   recordTailscaleApprovalBlocker,
@@ -729,9 +735,34 @@ const BINARY_TYPES: Record<
   },
 };
 
-export function capabilities() {
+export function capabilities(options?: {
+  llamarackUrl?: string;
+  ollamaUrl?: string;
+  secretNames?: string[];
+}) {
+  const configuredApiBase = configuredLlamarackApiBase({
+    AKHO_LLAMARACK_URL: options?.llamarackUrl,
+  });
+  const apiBase = configuredApiBase ?? DEFAULT_LLAMARACK_API_BASE;
+  const hasKey =
+    Boolean(process.env[LLAMARACK_SECRET_NAME]?.trim()) ||
+    Boolean(options?.secretNames?.includes(LLAMARACK_SECRET_NAME));
   return {
     schemaVersion: IPC_SCHEMA_VERSION,
+    localInference: {
+      provider: "llamarack",
+      apiBase,
+      inferenceUrl: apiBase,
+      configured: Boolean(configuredApiBase),
+      hasKey,
+      secretName: LLAMARACK_SECRET_NAME,
+      secretRef: LLAMARACK_SECRET_REF,
+    },
+    legacyOllama: {
+      provider: "ollama",
+      configured: Boolean(options?.ollamaUrl?.trim()),
+      explicitOnly: true,
+    },
     pairing: true,
     websocketSubprotocol: "akho.v1",
     fileRename: true,
@@ -1044,29 +1075,62 @@ export function createBackendServer(options: ServerOptions) {
       scope,
       ...(ollamaParallelSettings()[scope] ?? {}),
     });
-  const ollamaEndpointForScope = (scope: string): string | undefined => {
-    if (scope === "local") return options.ollamaUrl;
-    if (/^https?:\/\//i.test(scope)) return scope.replace(/\/+$/, "");
+  const ollamaEndpointForScope = (
+    scope: string,
+  ): { endpoint?: string; configured: boolean; error?: string } => {
+    if (scope === "local") {
+      return options.ollamaUrl
+        ? { endpoint: options.ollamaUrl, configured: true }
+        : {
+            configured: false,
+            error:
+              "Ollama is legacy explicit only: set OLLAMA_URL or configure an Ollama provider explicitly. No default Ollama endpoint is probed.",
+          };
+    }
+    if (/^https?:\/\//i.test(scope)) {
+      return { endpoint: scope.replace(/\/+$/, ""), configured: true };
+    }
     const machine = knownSshMachines().find((entry) => entry.host === scope);
-    if (!machine) return undefined;
+    if (!machine) {
+      return { configured: false, error: "device disconnected" };
+    }
+    if (machine.provider !== "ollama") {
+      return {
+        configured: false,
+        error: `Ollama is legacy explicit only: ${scope} uses ${machine.provider}, so no Ollama endpoint is probed.`,
+      };
+    }
     const tunnel = sshTunnels.get(sshMachineKey(machine));
-    return tunnel ? `http://127.0.0.1:${tunnel.localPort}` : undefined;
+    return tunnel
+      ? { endpoint: `http://127.0.0.1:${tunnel.localPort}`, configured: true }
+      : { configured: true, error: "device disconnected" };
   };
   const ollamaParallelHealth = async (scope: string) => {
-    const endpoint = ollamaEndpointForScope(scope);
+    const resolved = ollamaEndpointForScope(scope);
+    const endpoint = resolved.endpoint;
     if (!endpoint) {
-      return { ok: false, endpoint: null, models: [], loaded: [], error: "device disconnected" };
+      return {
+        ok: false,
+        configured: resolved.configured,
+        legacy: true,
+        endpoint: null,
+        models: [],
+        loaded: [],
+        error: resolved.error ?? "device disconnected",
+      };
     }
     try {
       const [tags, ps] = await Promise.all([
         fetch(new URL("api/tags", `${endpoint}/`), { signal: AbortSignal.timeout(5000) }),
         fetch(new URL("api/ps", `${endpoint}/`), { signal: AbortSignal.timeout(5000) }).catch(() => null),
       ]);
-      if (!tags.ok) return { ok: false, endpoint, models: [], loaded: [], status: tags.status };
+      if (!tags.ok) return { ok: false, configured: true, legacy: true, endpoint, models: [], loaded: [], status: tags.status };
       const tagPayload = (await tags.json()) as { models?: { name?: string }[] };
       const psPayload = ps?.ok ? ((await ps.json()) as { models?: any[] }) : { models: [] };
       return {
         ok: true,
+        configured: true,
+        legacy: true,
         endpoint,
         models: (tagPayload.models ?? []).map((model) => model.name).filter(Boolean),
         loaded: (psPayload.models ?? []).map((model) => ({
@@ -1076,7 +1140,7 @@ export function createBackendServer(options: ServerOptions) {
         })),
       };
     } catch (error) {
-      return { ok: false, endpoint, models: [], loaded: [], error: String((error as Error)?.message ?? error) };
+      return { ok: false, configured: true, legacy: true, endpoint, models: [], loaded: [], error: String((error as Error)?.message ?? error) };
     }
   };
   const ollamaParallelWarning = (settings: any) =>
@@ -1243,6 +1307,19 @@ export function createBackendServer(options: ServerOptions) {
         return sendJson(res, 403, { error: "missing request origin" });
       }
       if (url.pathname === "/api/ollama/health" && req.method === "GET") {
+        if (!options.ollamaUrl) {
+          return sendJson(res, 200, {
+            ok: false,
+            configured: false,
+            legacy: true,
+            provider: "ollama",
+            url: null,
+            models: [],
+            modelCount: 0,
+            error:
+              "Ollama is legacy explicit only: set OLLAMA_URL or configure an Ollama provider explicitly. No default Ollama endpoint is probed.",
+          });
+        }
         try {
           const response = await fetch(
             new URL("api/tags", `${options.ollamaUrl}/`),
@@ -1251,6 +1328,9 @@ export function createBackendServer(options: ServerOptions) {
           if (!response.ok) {
             return sendJson(res, 503, {
               ok: false,
+              configured: true,
+              legacy: true,
+              provider: "ollama",
               url: options.ollamaUrl,
               models: [],
               status: response.status,
@@ -1264,6 +1344,9 @@ export function createBackendServer(options: ServerOptions) {
             .filter((name): name is string => Boolean(name));
           return sendJson(res, 200, {
             ok: true,
+            configured: true,
+            legacy: true,
+            provider: "ollama",
             url: options.ollamaUrl,
             models,
             modelCount: models.length,
@@ -1271,6 +1354,9 @@ export function createBackendServer(options: ServerOptions) {
         } catch (error) {
           return sendJson(res, 503, {
             ok: false,
+            configured: true,
+            legacy: true,
+            provider: "ollama",
             url: options.ollamaUrl,
             models: [],
             error: String((error as Error)?.message ?? error),
@@ -1315,7 +1401,15 @@ export function createBackendServer(options: ServerOptions) {
         }
       }
       if (url.pathname === "/api/capabilities" && req.method === "GET") {
-        return sendJson(res, 200, capabilities());
+        return sendJson(
+          res,
+          200,
+          capabilities({
+            llamarackUrl: options.llamarackUrl,
+            ollamaUrl: options.ollamaUrl,
+            secretNames: secrets.names(),
+          }),
+        );
       }
       if (url.pathname === "/api/ssh/status" && req.method === "GET") {
         const blockers = readFleetBlockers();

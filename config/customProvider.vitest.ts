@@ -124,7 +124,12 @@ describe("testCustomProviderConnection", () => {
     );
     expect(seenUrl).toBe("http://localhost:11434/v1/models");
     expect(seenAuth).toBe("Bearer dummy-token");
-    expect(result).toEqual({ ok: true, models: ["llama"] });
+    expect(result).toMatchObject({
+      ok: true,
+      models: ["llama"],
+      provider: "openai",
+      hasKey: true,
+    });
   });
 
   it("surfaces 401 as auth and never echoes the token", async () => {
@@ -154,6 +159,60 @@ describe("testCustomProviderConnection", () => {
       }) as typeof fetch,
     );
     expect(network.error?.kind).toBe("network");
+  });
+
+  it("local LlamaRack loopback form tests backend endpoint with env secret by name", async () => {
+    vi.stubEnv("AKHO_LLAMARACK_URL", "http://llamarack:8000/v1");
+    vi.stubEnv("LLAMARACK_INFERENCE_API_KEY", "env-secret");
+    let seenUrl = "";
+    let seenAuth = "";
+    const result = await testCustomProviderConnection(
+      {
+        provider: "llamarack",
+        origin: "local",
+        apiBase: "http://127.0.0.1:8888/v1",
+      } as any,
+      (async (url: any, init: any) => {
+        seenUrl = String(url);
+        seenAuth = init.headers.Authorization;
+        return jsonResponse(200, { data: [{ id: "slug-a" }] });
+      }) as typeof fetch,
+    );
+    expect(seenUrl).toBe("http://llamarack:8000/v1/models");
+    expect(seenAuth).toBe("Bearer env-secret");
+    expect(result).toMatchObject({
+      ok: true,
+      models: ["slug-a"],
+      provider: "llamarack",
+      apiBase: "http://llamarack:8000/v1",
+      hasKey: true,
+      secretName: "LLAMARACK_INFERENCE_API_KEY",
+    });
+    expect(JSON.stringify(result)).not.toContain("env-secret");
+    vi.unstubAllEnvs();
+  });
+
+  it("SSH loopback form is not rewritten and gets no local env secret", async () => {
+    vi.stubEnv("AKHO_LLAMARACK_URL", "http://llamarack:8000/v1");
+    vi.stubEnv("LLAMARACK_INFERENCE_API_KEY", "env-secret");
+    let seenUrl = "";
+    let seenAuth: string | undefined;
+    const result = await testCustomProviderConnection(
+      {
+        provider: "llamarack",
+        origin: "ssh",
+        apiBase: "http://127.0.0.1:18250/v1",
+      } as any,
+      (async (url: any, init: any) => {
+        seenUrl = String(url);
+        seenAuth = init.headers.Authorization;
+        return jsonResponse(200, { data: [] });
+      }) as typeof fetch,
+    );
+    expect(seenUrl).toBe("http://127.0.0.1:18250/v1/models");
+    expect(seenAuth).toBeUndefined();
+    expect(result.hasKey).toBe(false);
+    vi.unstubAllEnvs();
   });
 });
 
@@ -247,7 +306,10 @@ describe("addCustomProviderModel (app-config.yaml write)", () => {
     const prev = process.env.CONTINUE_GLOBAL_DIR;
     process.env.CONTINUE_GLOBAL_DIR = dir;
     try {
-      fs.writeFileSync(path.join(dir, "app-config.yaml"), "name: test\nmodels: []\n");
+      fs.writeFileSync(
+        path.join(dir, "app-config.yaml"),
+        "name: test\nmodels: []\n",
+      );
       vi.resetModules();
       const mod = await import("./customProvider");
       const result = mod.addCustomProviderModel({
@@ -292,6 +354,73 @@ describe("addCustomProviderModel (app-config.yaml write)", () => {
     } finally {
       if (prev === undefined) delete process.env.CONTINUE_GLOBAL_DIR;
       else process.env.CONTINUE_GLOBAL_DIR = prev;
+      vi.resetModules();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("empty model local LlamaRack becomes AUTODETECT on backend endpoint with secret ref, list/update/remove keep kind", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "continue-custom-"));
+    const prev = process.env.CONTINUE_GLOBAL_DIR;
+    const prevUrl = process.env.AKHO_LLAMARACK_URL;
+    const prevKey = process.env.LLAMARACK_INFERENCE_API_KEY;
+    process.env.CONTINUE_GLOBAL_DIR = dir;
+    process.env.AKHO_LLAMARACK_URL = "http://llamarack:8000/v1";
+    process.env.LLAMARACK_INFERENCE_API_KEY = "env-secret";
+    try {
+      fs.writeFileSync(
+        path.join(dir, "app-config.yaml"),
+        "name: test\nmodels: []\n",
+      );
+      vi.resetModules();
+      const mod = await import("./customProvider");
+      const result = mod.addCustomProviderModel({
+        name: "This PC",
+        apiBase: "http://127.0.0.1:8888/v1",
+        model: "",
+        provider: "llama.cpp",
+        origin: "local",
+      } as any);
+      expect(result.added).toBe(true);
+      expect(result.hasKey).toBe(true);
+      const yaml = fs.readFileSync(path.join(dir, "app-config.yaml"), "utf8");
+      expect(yaml).toContain("provider: llamarack");
+      expect(yaml).toContain("model: AUTODETECT");
+      expect(yaml).toContain("apiBase: http://llamarack:8000/v1");
+      expect(yaml).toContain("secrets.LLAMARACK_INFERENCE_API_KEY");
+      expect(yaml).toContain("origin: local");
+      expect(yaml).not.toContain("env-secret");
+      const listed = mod.listCustomProviderModels();
+      expect(listed).toHaveLength(1);
+      expect(listed[0]).toMatchObject({
+        provider: "llamarack",
+        model: "AUTODETECT",
+        apiBase: "http://llamarack:8000/v1",
+        origin: "local",
+        hasKey: true,
+      });
+      const updated = mod.updateCustomProviderModel({
+        original: listed[0],
+        name: "This PC",
+        apiBase: "http://127.0.0.1:8888/v1",
+        model: "",
+        provider: "llamarack",
+        origin: "local",
+      } as any);
+      expect(updated.updated).toBe(true);
+      expect(mod.listCustomProviderModels()[0].provider).toBe("llamarack");
+      const removed = mod.removeCustomProviderModel(
+        mod.listCustomProviderModels()[0],
+      );
+      expect(removed.removed).toBe(true);
+      expect(mod.listCustomProviderModels()).toEqual([]);
+    } finally {
+      if (prev === undefined) delete process.env.CONTINUE_GLOBAL_DIR;
+      else process.env.CONTINUE_GLOBAL_DIR = prev;
+      if (prevUrl === undefined) delete process.env.AKHO_LLAMARACK_URL;
+      else process.env.AKHO_LLAMARACK_URL = prevUrl;
+      if (prevKey === undefined) delete process.env.LLAMARACK_INFERENCE_API_KEY;
+      else process.env.LLAMARACK_INFERENCE_API_KEY = prevKey;
       vi.resetModules();
       fs.rmSync(dir, { recursive: true, force: true });
     }

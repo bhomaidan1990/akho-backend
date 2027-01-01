@@ -159,6 +159,8 @@ test("backend server health, auth, workspace files, websocket streamChat", async
       AKHO_SSH_CONFIG: join(root, "ssh-config"),
       AKHO_DATA_DIR: dataDir,
       OLLAMA_URL: `http://127.0.0.1:${ollama.port}`,
+      AKHO_LLAMARACK_URL: "http://llamarack:8000/v1",
+      LLAMARACK_INFERENCE_API_KEY: "test-local-secret",
       PATH: `${fakeBin}:${process.env.PATH}`,
       AKHO_GH_CONFIG_DIR: join(root, "gh"),
       GITHUB_MCP_TOKEN: "",
@@ -237,6 +239,20 @@ test("backend server health, auth, workspace files, websocket streamChat", async
     assert.equal(ollamaBody.ok, true);
     assert.deepEqual(ollamaBody.models, ["mock-model"]);
     assert.ok(ollamaBody.url.startsWith("http://127.0.0.1:"));
+    assert.equal(ollamaBody.configured, true);
+    const capabilitiesBody = await (
+      await fetch(`${base}/api/capabilities`, { headers: auth })
+    ).json();
+    assert.deepEqual(capabilitiesBody.localInference, {
+      provider: "llamarack",
+      apiBase: "http://llamarack:8000/v1",
+      inferenceUrl: "http://llamarack:8000/v1",
+      configured: true,
+      hasKey: true,
+      secretName: "LLAMARACK_INFERENCE_API_KEY",
+      secretRef: "${{ secrets.LLAMARACK_INFERENCE_API_KEY }}",
+    });
+    assert.ok(!JSON.stringify(capabilitiesBody).includes("test-local-secret"));
     let toolsStatus;
     for (let i = 0; i < 50; i++) {
       toolsStatus = await (
@@ -887,5 +903,68 @@ test("backend server health, auth, workspace files, websocket streamChat", async
   } finally {
     child.kill("SIGTERM");
     ollama.server.close();
+  }
+});
+
+test("unconfigured Ollama is legacy explicit only with no default probe", async () => {
+  const root = mkdtempSync(join(tmpdir(), "akho-backend-legacy-"));
+  const workspace = join(root, "ws");
+  const dataDir = join(root, "data");
+  mkdirSync(workspace, { recursive: true });
+  writeFileSync(join(root, "ssh-config"), "Host gpu-box\n");
+  const port = 18083;
+  const child = spawn(process.execPath, [join(repoDir, "out", "server.cjs")], {
+    env: {
+      ...process.env,
+      AKHO_TOKEN: "test-token",
+      AKHO_PORT: String(port),
+      AKHO_PAIRING_CODE: "test-pairing-code",
+      AKHO_WORKSPACES: workspace,
+      AKHO_WORKSPACE_ROOT: root,
+      AKHO_HOST_ROOT: root,
+      AKHO_HOST_PATH: root,
+      AKHO_SSH_CONFIG: join(root, "ssh-config"),
+      AKHO_DATA_DIR: dataDir,
+      OLLAMA_URL: "",
+      OLLAMA_HOST: "",
+      AKHO_LLAMARACK_URL: "http://llamarack:8000/v1",
+      LLAMARACK_INFERENCE_API_KEY: "test-local-secret",
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let log = "";
+  child.stderr.on("data", (chunk) => (log += chunk));
+  child.stdout.on("data", (chunk) => (log += chunk));
+  try {
+    const base = `http://127.0.0.1:${port}`;
+    for (let i = 0; i < 50; i++) {
+      try {
+        const health = await fetch(`${base}/healthz`);
+        if (health.ok) break;
+      } catch {}
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    const auth = { authorization: "Bearer test-token" };
+    const health = await fetch(`${base}/api/ollama/health`, { headers: auth });
+    assert.equal(health.status, 200);
+    const healthBody = await health.json();
+    assert.equal(healthBody.ok, false);
+    assert.equal(healthBody.configured, false);
+    assert.equal(healthBody.legacy, true);
+    assert.deepEqual(healthBody.models, []);
+    const parallel = await (
+      await fetch(`${base}/api/ollama/parallel?scope=local`, { headers: auth })
+    ).json();
+    assert.equal(parallel.health.ok, false);
+    assert.equal(parallel.health.configured, false);
+    assert.match(parallel.health.error, /legacy explicit only/);
+    const sshParallel = await (
+      await fetch(`${base}/api/ollama/parallel?scope=gpu-box`, { headers: auth })
+    ).json();
+    assert.equal(sshParallel.health.configured, false);
+    assert.match(sshParallel.health.error, /legacy explicit only/);
+    assert.ok(!log.includes("test-local-secret"));
+  } finally {
+    child.kill();
   }
 });

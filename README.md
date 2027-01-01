@@ -45,7 +45,8 @@ Without `AKHO_TOKEN`, a token is generated at `$AKHO_DATA_DIR/token`.
 - `GET /api/workspaces` list registered workspaces, auth required
 - `GET /api/folders?path=/absolute/host/path` browse all host files and folders under the mounted host root, auth and allowed origin required
 - `POST /api/workspaces` register `{"path": "/absolute/host/path"}`; the registry maps the host path to its container mount path and stores `hostPath`
-- `GET /api/ollama/health` live local Ollama URL and model names, no hardcoded models
+- `GET /api/capabilities` includes `localInference` `{provider, apiBase, inferenceUrl, configured, hasKey, secretName, secretRef}` for the backend-reachable LlamaRack default from `AKHO_LLAMARACK_URL`; the secret value is never returned. Local LlamaRack/llama.cpp settings forms may send a host loopback endpoint or empty models: the backend resolves them to that endpoint, `AUTODETECT` discovery, and the `LLAMARACK_INFERENCE_API_KEY` secret reference when provisioned. SSH tunnel loopback endpoints are not rewritten.
+- `GET /api/ollama/health` legacy explicit Ollama only: with no `OLLAMA_URL` it returns `configured: false` and probes nothing; with an explicit URL it reports live model names, no hardcoded models
 - `GET /api/ssh/status` named hosts from the mounted SSH config, disconnected hosts publish no models; `POST /api/ssh/connect` with `{"host": "name"}` tunnels the remote inference loopback only on explicit request. Provider defaults to `llamarack` (remote port 8888, discovery `/v1/models`); pass `provider` (`llamarack`, `llama.cpp`, or legacy `ollama`) and `remotePort` explicitly for other endpoints, or set `AKHO_SSH_INFERENCE_PROVIDER` / `AKHO_SSH_INFERENCE_PORT`. Saved legacy Ollama devices keep their explicit provider and port.
 - `GET|POST|DELETE /api/secrets` provider secret names only on read; values are AES-256-GCM encrypted at rest in the data volume and injected into engine processes, never returned
 - `GET /api/workspaces/:id/files?path=.` list workspace files
@@ -68,9 +69,13 @@ Without `AKHO_TOKEN`, a token is generated at `$AKHO_DATA_DIR/token`.
   `POST /api/workspaces/:id/shell/cancel` cancels by `runId`.
   Destructive argv is denied and `POST .../shell/raw` returns `501`:
   raw shell needs per-run native confirmation.
-- `GET /api/ollama/health` authenticated connectivity diagnostic. It
-  requests `/api/tags` from the configured `OLLAMA_URL` and reports
-  reachability and model count (503 when unreachable).
+- `GET /api/ollama/health` authenticated legacy diagnostic. It
+  requests `/api/tags` only from an explicitly configured `OLLAMA_URL`
+  and reports reachability and model count (503 when that explicit
+  endpoint is unreachable, 200 with `configured: false` when unset).
+  `GET|POST /api/ollama/parallel` likewise probes only explicit Ollama
+  scopes; local unset and non-Ollama SSH scopes report
+  `configured: false` without probing.
 - `GET /api/capabilities` capability contract for panels, including
   deferred git, shell, and SSH items with reasons.
   `GET /api/ssh/status` reports SSH as unavailable and

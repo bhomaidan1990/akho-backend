@@ -1,6 +1,10 @@
 import { mergeConfigYamlRequestOptions, ModelConfig } from "../yaml-schema";
 
 import { ContinueConfig, ILLMLogger, LLMOptions } from "../..";
+import {
+  LLAMARACK_SECRET_NAME,
+  resolveLocalInferenceRoute,
+} from "../../internal/llm/localInference";
 import { BaseLLM } from "../../llm";
 import { LLMClasses } from "../../llm/llms";
 
@@ -87,6 +91,23 @@ async function modelConfigToBaseLLM({
   isFromAutoDetect?: boolean;
   detectedContextLength?: number;
 }): Promise<BaseLLM | undefined> {
+  const route = resolveLocalInferenceRoute(
+    { provider: model.provider, apiBase: model.apiBase, origin: model.origin },
+    process.env,
+  );
+  if (route.localDefault) {
+    model = {
+      ...model,
+      provider: "llamarack",
+      apiBase: route.apiBase,
+      origin: "local",
+      ...(model.apiKey
+        ? {}
+        : process.env[LLAMARACK_SECRET_NAME]?.trim()
+          ? { apiKey: process.env[LLAMARACK_SECRET_NAME]!.trim() }
+          : {}),
+    } as ModelConfig;
+  }
   const cls = getModelClass(model);
 
   if (!cls) {
