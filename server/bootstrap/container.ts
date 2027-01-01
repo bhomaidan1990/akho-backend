@@ -41,7 +41,7 @@ import { workspaceIdForPath } from "../../host/ipc/workspaceId";
 import {
   EngineManager,
   type EngineMessage,
-} from "../../host/main/engineManager";
+} from "../../runtime/engine/EngineManager";
 import { installBundledSkills } from "../../host/main/bundledSkills";
 import { handleGitRequest, type GitRequest } from "../../host/main/gitService";
 import {

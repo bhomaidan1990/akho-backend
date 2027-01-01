@@ -3,7 +3,7 @@ import type { SshStatus } from "../../internal/editor.ts";
 import type { Message } from "../../internal/protocol/messenger/index.ts";
 import { createHash } from "node:crypto";
 
-import { isContextGrowthSource } from "../engine/IpcMessenger.ts";
+import { isContextGrowthSource } from "../../runtime/engine/IpcMessenger.ts";
 import { DEFAULT_REQUEST_TIMEOUT_MS } from "../ipc/envelope.ts";
 import { sshEndpoint, validateSsh } from "./ollamaSsh.ts";
 import type { ProviderSettingsEntry } from "./providerSettings.ts";

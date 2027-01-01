@@ -13,7 +13,7 @@ import {
   stampEnvelope,
   validateEnvelope,
 } from "../ipc/envelope.ts";
-import { IPCMessengerBase } from "../engine/IpcMessenger.ts";
+import { IPCMessengerBase } from "../../runtime/engine/IpcMessenger.ts";
 
 const good = { messageType: "chat", messageId: "m1", data: { x: 1 } };
 

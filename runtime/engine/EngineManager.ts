@@ -45,9 +45,9 @@ import {
   stampEnvelope,
   validateEnvelope,
   MAX_MESSAGE_BYTES,
-} from "../ipc/envelope.ts";
-import { killProcessTree } from "../security/processExecution.ts";
-import { canonicalWorkspacePath } from "../ipc/workspaceId.ts";
+} from "../../host/ipc/envelope.ts";
+import { killProcessTree } from "../../host/security/processExecution.ts";
+import { canonicalWorkspacePath } from "../../host/ipc/workspaceId.ts";
 
 export { canonicalWorkspacePath };
 

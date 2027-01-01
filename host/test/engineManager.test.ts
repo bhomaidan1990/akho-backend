@@ -16,7 +16,7 @@ import {
   EngineManagerRegistry,
   EngineStoppedError,
   type EngineMessage,
-} from "../main/engineManager.ts";
+} from "../../runtime/engine/EngineManager.ts";
 
 class FakeChild extends EventEmitter {
   pid = 424242;
