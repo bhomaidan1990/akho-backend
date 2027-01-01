@@ -34,7 +34,11 @@ import { EngineManager, type EngineMessage } from "../host/main/engineManager";
 import { installBundledSkills } from "../host/main/bundledSkills";
 import { handleGitRequest, type GitRequest } from "../host/main/gitService";
 import { ShellRunManager, ShellServiceError } from "../host/main/shellService";
-import { purgeSshProviderModels } from "../config/customProvider";
+import {
+  addCustomProviderModel,
+  purgeSshProviderModels,
+  secretRefForName,
+} from "../config/customProvider";
 import {
   clearFleetBlocker,
   readFleetBlockers,
@@ -1461,6 +1465,7 @@ export function createBackendServer(options: ServerOptions) {
           stderr = (stderr + String(chunk)).slice(-2000);
         });
         let models: string[] | undefined;
+        const modelContextLengths = new Map<string, number>();
         let approvalUrl: string | undefined;
         let probeStatus: number | undefined;
         const secretName = sshInferenceSecretName(machine);
@@ -1489,14 +1494,32 @@ export function createBackendServer(options: ServerOptions) {
                 models?: { name?: string }[];
                 data?: { id?: string }[];
               };
-              models =
+              const entries =
                 machine.provider === "ollama"
-                  ? (payload.models ?? [])
-                      .map((model) => model.name)
-                      .filter((name): name is string => Boolean(name))
-                  : (payload.data ?? [])
-                      .map((model) => model.id)
-                      .filter((name): name is string => Boolean(name));
+                  ? (payload.models ?? []).map((model: any) => ({
+                      id: model.name,
+                      contextLength:
+                        model.context_length ?? model.contextLength,
+                    }))
+                  : (payload.data ?? []).map((model: any) => ({
+                      id: model.id,
+                      contextLength:
+                        model.context_length ??
+                        model.contextLength ??
+                        model.max_model_len,
+                    }));
+              models = entries
+                .map((entry) => entry.id)
+                .filter((name): name is string => Boolean(name));
+              for (const entry of entries) {
+                if (
+                  entry.id &&
+                  typeof entry.contextLength === "number" &&
+                  entry.contextLength > 0
+                ) {
+                  modelContextLengths.set(entry.id, entry.contextLength);
+                }
+              }
             }
           } catch {}
           if (probeStatus === 401 || probeStatus === 403) break;
@@ -1559,6 +1582,32 @@ export function createBackendServer(options: ServerOptions) {
         sshLastResult.delete(key);
         clearFleetBlocker(machine);
         sshTunnels.set(key, { child, localPort, models, machine });
+        for (const model of models) {
+          try {
+            addCustomProviderModel({
+              name: `${model} (${machine.host})`,
+              apiBase: sshInferenceUrl(machine, localPort),
+              model,
+              provider: machine.provider as
+                | "openai"
+                | "ollama"
+                | "llamarack"
+                | "llama.cpp",
+              origin: "ssh",
+              originName: machine.host,
+              contextLength: modelContextLengths.get(model),
+              ...(secretName && inferenceKey
+                ? {
+                    secretName,
+                    secretRef: secretRefForName(secretName),
+                  }
+                : {}),
+            });
+          } catch {}
+        }
+        for (const manager of managers.values()) {
+          void manager.restart().catch(() => undefined);
+        }
         child.on("exit", () => {
           if (sshTunnels.get(key)?.child !== child) return;
           sshTunnels.delete(key);
