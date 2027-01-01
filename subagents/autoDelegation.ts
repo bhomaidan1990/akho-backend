@@ -69,8 +69,8 @@ export function evaluateAutoDelegationGate(input: AutoDelegationGateInput): {
   if (!input.sessionId?.trim()) {
     return { allowed: false, reason: "missing-session" };
   }
-  if (input.mode !== "agent") {
-    return { allowed: false, reason: "mode-not-agent" };
+  if (input.mode !== "agent" && input.mode !== "plan") {
+    return { allowed: false, reason: "mode-not-agent-or-plan" };
   }
   if (!input.toolAuthorization) {
     return { allowed: false, reason: "missing-authorization" };
@@ -103,6 +103,70 @@ export function evaluateAutoDelegationGate(input: AutoDelegationGateInput): {
     return { allowed: false, reason: "delegate-research-unavailable" };
   }
   return { allowed: true, reason: "ok" };
+}
+
+export function deriveActiveToolNames(input: {
+  advertisedToolNames: readonly string[];
+  configuredToolNames: readonly string[];
+  effectiveToolNames?: readonly string[];
+}): string[] {
+  const candidates = [
+    ...input.configuredToolNames,
+    ...input.advertisedToolNames,
+  ];
+  const effective = input.effectiveToolNames
+    ? new Set(input.effectiveToolNames)
+    : undefined;
+  return [...new Set(candidates)].filter(
+    (name) => !effective || effective.has(name),
+  );
+}
+
+const AUTO_DELEGATION_RUN_TTL_MS = 30 * 60 * 1000;
+const AUTO_DELEGATION_RUN_MAX = 32;
+const autoDelegationRuns = new Map<
+  string,
+  { promise: Promise<AutoDelegationResult>; expiresAt: number }
+>();
+
+export async function runAutoDelegationOnce(
+  key: string,
+  run: () => Promise<AutoDelegationResult>,
+): Promise<{ result: AutoDelegationResult; duplicate: boolean }> {
+  const now = Date.now();
+  for (const [storedKey, stored] of autoDelegationRuns) {
+    if (stored.expiresAt <= now) autoDelegationRuns.delete(storedKey);
+  }
+  const existing = autoDelegationRuns.get(key);
+  if (existing) {
+    return { result: await existing.promise, duplicate: true };
+  }
+  const promise = run();
+  autoDelegationRuns.set(key, {
+    promise,
+    expiresAt: Number.POSITIVE_INFINITY,
+  });
+  while (autoDelegationRuns.size > AUTO_DELEGATION_RUN_MAX) {
+    const oldest = [...autoDelegationRuns.entries()].find(
+      ([storedKey, stored]) =>
+        storedKey !== key && Number.isFinite(stored.expiresAt),
+    )?.[0];
+    if (oldest === undefined) break;
+    autoDelegationRuns.delete(oldest);
+  }
+  try {
+    const result = await promise;
+    const stored = autoDelegationRuns.get(key);
+    if (stored?.promise === promise) {
+      stored.expiresAt = Date.now() + AUTO_DELEGATION_RUN_TTL_MS;
+    }
+    return { result, duplicate: false };
+  } catch (error) {
+    if (autoDelegationRuns.get(key)?.promise === promise) {
+      autoDelegationRuns.delete(key);
+    }
+    throw error;
+  }
 }
 
 export interface AutoDelegationAuthorizationInput {

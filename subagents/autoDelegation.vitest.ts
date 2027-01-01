@@ -11,9 +11,11 @@ import {
   buildAutoDelegationContextMessages,
   decideAutoDelegationAuthorization,
   buildPlannerPrompt,
+  deriveActiveToolNames,
   evaluateAutoDelegationGate,
   hasAutoDelegationInCurrentTurn,
   maybeAutoDelegate,
+  runAutoDelegationOnce,
   allocateWorkerBudgets,
   fallbackDecompositionPlan,
 } from "./autoDelegation";
@@ -502,10 +504,9 @@ describe("evaluateAutoDelegationGate", () => {
 
   it.each([
     ["missing session", { sessionId: undefined }, "missing-session"],
-    ["chat mode", { mode: "chat" }, "mode-not-agent"],
-    ["plan mode", { mode: "plan" }, "mode-not-agent"],
-    ["background mode", { mode: "background" }, "mode-not-agent"],
-    ["missing mode", { mode: undefined }, "mode-not-agent"],
+    ["chat mode", { mode: "chat" }, "mode-not-agent-or-plan"],
+    ["background mode", { mode: "background" }, "mode-not-agent-or-plan"],
+    ["missing mode", { mode: undefined }, "mode-not-agent-or-plan"],
     [
       "missing authorization",
       { toolAuthorization: undefined },
@@ -544,6 +545,108 @@ describe("evaluateAutoDelegationGate", () => {
     const gate = evaluateAutoDelegationGate(baseGate);
     expect(gate.allowed).toBe(true);
     expect(gate.reason).toBe("ok");
+  });
+
+  it("allows Plan mode complex read-only auto fleet, Chat stays denied", () => {
+    expect(evaluateAutoDelegationGate({ ...baseGate, mode: "plan" })).toEqual({
+      allowed: true,
+      reason: "ok",
+    });
+    expect(evaluateAutoDelegationGate({ ...baseGate, mode: "chat" }).allowed).toBe(false);
+    const denied = evaluateAutoDelegationGate({
+      ...baseGate,
+      mode: "plan",
+      toolAuthorization: {
+        ...baseGate.toolAuthorization,
+        effectiveTools: [],
+      },
+      effectiveToolNames: [],
+    });
+    expect(denied).toEqual({
+      allowed: false,
+      reason: "delegate-research-unavailable",
+    });
+    const modeDenied = evaluateAutoDelegationGate({
+      ...baseGate,
+      mode: "plan",
+      toolAuthorization: {
+        ...baseGate.toolAuthorization,
+        toolModeAccess: { plan: ["artifact"] },
+      },
+    });
+    expect(modeDenied.reason).toBe("tool-mode-deny");
+  });
+
+  it("derives active tools from effective plus configured when advertised is empty", () => {
+    const configured = ["ls", "grep_search", "read_file", "create_plan", "delegate_research", "edit_existing_file"];
+    expect(
+      deriveActiveToolNames({
+        advertisedToolNames: [],
+        configuredToolNames: configured,
+        effectiveToolNames: ["ls", "read_file", "create_plan", "delegate_research"],
+      }),
+    ).toEqual(["ls", "read_file", "create_plan", "delegate_research"]);
+    expect(
+      deriveActiveToolNames({
+        advertisedToolNames: [],
+        configuredToolNames: configured,
+        effectiveToolNames: [],
+      }),
+    ).toEqual([]);
+    expect(
+      deriveActiveToolNames({
+        advertisedToolNames: [],
+        configuredToolNames: configured,
+        effectiveToolNames: undefined,
+      }),
+    ).toEqual(configured);
+    expect(
+      deriveActiveToolNames({
+        advertisedToolNames: ["mcp_read"],
+        configuredToolNames: configured,
+        effectiveToolNames: ["mcp_read", "delegate_research"],
+      }),
+    ).toEqual(["delegate_research", "mcp_read"]);
+  });
+
+  it("runs auto delegation once per turn key, concurrent and sequential", async () => {
+    let calls = 0;
+    const run = async () => {
+      calls += 1;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      return {
+        mode: "decomposed" as const,
+        outcome: "completed" as const,
+        notice: "done",
+        workersStarted: 3,
+        failures: [],
+        contextText: "evidence",
+        dispatchedPlan: validPlan,
+      };
+    };
+    const key = `session-plan-once-${Date.now()}:auto-delegation-test`;
+    const [first, concurrent] = await Promise.all([
+      runAutoDelegationOnce(key, run),
+      runAutoDelegationOnce(key, run),
+    ]);
+    const sequential = await runAutoDelegationOnce(key, run);
+    expect(calls).toBe(1);
+    expect(first.duplicate).toBe(false);
+    expect(concurrent.duplicate).toBe(true);
+    expect(sequential.duplicate).toBe(true);
+    expect(sequential.result.contextText).toBe("evidence");
+    let attempts = 0;
+    const flakyKey = `${key}-flaky`;
+    await expect(
+      runAutoDelegationOnce(flakyKey, async () => {
+        attempts += 1;
+        throw new Error("aborted");
+      }),
+    ).rejects.toThrow("aborted");
+    const retried = await runAutoDelegationOnce(flakyKey, run);
+    expect(attempts).toBe(1);
+    expect(retried.duplicate).toBe(false);
+    expect(calls).toBe(2);
   });
 
   it("toolModeAccess override can deny delegate_research in agent", () => {
@@ -728,6 +831,22 @@ describe("decideAutoDelegationAuthorization", () => {
       expect(result.allowed).toBe(false);
       expect(result.policy).toBe("disabled");
     }
+  });
+
+  it("autonomous Plan delegate_research needs no per-call approval", () => {
+    const result = decideAutoDelegationAuthorization({
+      permissionMode: "autonomous",
+      autonomousOptedIn: true,
+      sessionMode: "plan",
+      basePolicy: "allowedWithPermission",
+      defaultToolPolicy: "allowedWithoutPermission",
+      readonly: true,
+    });
+    expect(result).toEqual({
+      allowed: true,
+      policy: "allowedWithoutPermission",
+      reason: "autonomous-auto",
+    });
   });
 
   it("basePolicy flip changes the decision", () => {

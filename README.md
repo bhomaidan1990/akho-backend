@@ -105,6 +105,10 @@ Each workspace runs one engine child process supervised by the server.
 Frontend, code editor, and Chrome extension live in their own repos and
 connect over this API.
 
+## Plan and fleet contract
+
+Plan and Agent modes both run automatic read-only fleet delegation for complex independent subtasks, with no Resume click. Chat and background modes do not start automatic delegation. Active tools derive from central tool settings: configured tools plus advertised tools, filtered by `toolAuthorization.effectiveTools` when present. An explicit empty `effectiveTools` list deactivates every tool and fails closed, so clients must send the real active list, not an empty placeholder. When Plan advertises no native `create_plan` tool but central settings keep it active, the backend injects the native tool at any context size and forces a tool call until a valid plan exists. Automatic delegation runs once per session turn, including concurrent or sequential retries without persisted evidence. Blocked or failed worker evidence stays blocked or failed, never completed.
+
 ## Plugins
 
 MCP integrations use Agent Plugins 1.1.0: root `plugin.json`, root `mcp.json`, and `skills/<name>/SKILL.md` where applicable. Backend settings belong under `com.akho.backend`; credentials stay in the secret store. Docker consumes akho-plugins 0.1.1 pinned by commit SHA (`455e63d`) and installs its 17 skills at startup. Hooks in the package are not executed by default.

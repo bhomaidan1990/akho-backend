@@ -19,12 +19,21 @@ import {
   buildAutoDelegationContextMessages,
   buildPlannerPrompt,
   decideAutoDelegationAuthorization,
+  deriveActiveToolNames,
   evaluateAutoDelegationGate,
   hasAutoDelegationInCurrentTurn,
   maybeAutoDelegate,
+  runAutoDelegationOnce,
 } from "../subagents/autoDelegation";
 import { callTool } from "../tools/callTool";
-import { bindSessionToolAuthorization } from "../internal/tools/permissions/permissionModes";
+import {
+  bindSessionToolAuthorization,
+  getSessionToolAuthorization,
+} from "../internal/tools/permissions/permissionModes";
+import {
+  isToolAvailableInMode,
+  type ToolModeAccessOverrides,
+} from "../internal/tools/toolSettings";
 import type { ContextItem, Tool, ToolCallDelta } from "../internal/index";
 import { loadToolsTool, normalizeLoadToolNames } from "../internal/tools/definitions/loadTools";
 import { createPlanTool } from "../internal/tools/definitions/createPlan";
@@ -186,22 +195,63 @@ export function toolsForSmallContext(
   ];
 }
 
-export function toolChoiceForSmallContext(
+export function ensureCreatePlanTool(
   tools: Tool[] | undefined,
   mode: string | undefined,
   effectiveContextLength: number | undefined,
+  activeToolNames?: readonly string[],
+  configuredTools?: Tool[],
+  toolModeAccess?: ToolModeAccessOverrides,
+): { tools: Tool[] | undefined; injected: boolean } {
+  if (
+    mode !== "plan" ||
+    (activeToolNames && !activeToolNames.includes("create_plan")) ||
+    !isToolAvailableInMode(createPlanTool, mode, toolModeAccess)
+  ) {
+    return { tools, injected: false };
+  }
+  if (tools?.some((tool) => tool.function.name === "create_plan")) {
+    let seenPlan = false;
+    return {
+      tools: tools.filter((tool) => {
+        if (tool.function.name !== "create_plan") return true;
+        if (seenPlan) return false;
+        seenPlan = true;
+        return true;
+      }),
+      injected: false,
+    };
+  }
+  const configured =
+    configuredTools?.find((tool) => tool.function.name === "create_plan") ??
+    createPlanTool;
+  const planTool =
+    !effectiveContextLength || effectiveContextLength <= 8192
+      ? (toolsForSmallContext(
+          [configured],
+          "plan",
+          effectiveContextLength ?? 4096,
+          [],
+        )?.[0] ?? configured)
+      : configured;
+  return { tools: [...(tools ?? []), planTool], injected: true };
+}
+
+export function toolChoiceForPlanTurn(
+  tools: Tool[] | undefined,
+  mode: string | undefined,
   messages: ChatMessage[],
+  force: boolean,
 ) {
   if (
     mode !== "plan" ||
-    !effectiveContextLength ||
-    effectiveContextLength > 8192 ||
-    !tools?.some((tool) => tool.function.name === "create_plan")
+    !force ||
+    !tools?.some((tool) => tool.function.name === "create_plan") ||
+    hasPriorCreatePlan(messages)
   ) {
     return undefined;
   }
-  const alreadyPlanned = hasPriorCreatePlan(messages);
-  return alreadyPlanned ? undefined : ("required" as const);
+  return "required" as const;
 }
 
 export function validCreatePlanArgs(raw: string): boolean {
@@ -375,7 +425,11 @@ async function maybeRunAutoDelegation(args: {
     toolCallId: string;
     contextItems: ContextItem[];
   }) => void;
-}): Promise<ChatMessage[]> {
+}): Promise<{
+  messages: ChatMessage[];
+  activeToolNames: string[];
+  autoDelegated: boolean;
+}> {
   const {
     data,
     completionOptions,
@@ -391,22 +445,28 @@ async function maybeRunAutoDelegation(args: {
   const configuredDelegateTool = routedConfig.tools?.find(
     (t) => t.function.name === "delegate_research",
   );
-  const gate = evaluateAutoDelegationGate({
-    sessionId: data.sessionId,
-    mode: data.mode,
-    toolAuthorization: data.toolAuthorization,
-    effectiveToolNames: (completionOptions.tools ?? []).map(
-      (t) => t.function.name,
-    ),
-    configuredTool: configuredDelegateTool,
-  });
   const advertisedTools = (completionOptions.tools ?? []).map(
     (t) => t.function.name,
   );
-  const effectiveTools = data.toolAuthorization?.effectiveTools;
-  const activeToolNames = effectiveTools
-    ? advertisedTools.filter((name) => effectiveTools.includes(name))
-    : advertisedTools;
+  const effectiveTools =
+    data.toolAuthorization?.effectiveTools ??
+    getSessionToolAuthorization(data.sessionId)?.effectiveTools;
+  const activeToolNames = deriveActiveToolNames({
+    advertisedToolNames: advertisedTools,
+    configuredToolNames: (routedConfig.tools ?? []).map(
+      (t) => t.function.name,
+    ),
+    effectiveToolNames: effectiveTools,
+  });
+  const gate = evaluateAutoDelegationGate({
+    sessionId: data.sessionId,
+    mode: data.mode,
+    toolAuthorization: data.toolAuthorization
+      ? { ...data.toolAuthorization, effectiveTools }
+      : undefined,
+    effectiveToolNames: activeToolNames,
+    configuredTool: configuredDelegateTool,
+  });
   appendSessionLog(
     "decomposition.auto.gate",
     {
@@ -414,11 +474,13 @@ async function maybeRunAutoDelegation(args: {
       reason: gate.reason,
       mode: data.mode,
       activeTools: activeToolNames,
+      advertisedTools,
       contextLimit: model.effectiveContextLength ?? model.knownContextLength,
     },
     data.sessionId,
   );
   const alreadyDelegated = hasAutoDelegationInCurrentTurn(describedMessages);
+  let autoDelegated = alreadyDelegated;
   const toolCallId = autoDelegationIdForCurrentTurn(
     data.sessionId,
     describedMessages,
@@ -433,7 +495,10 @@ async function maybeRunAutoDelegation(args: {
   ) {
     const toolAuthorization = data.toolAuthorization;
     try {
-      const auto = await maybeAutoDelegate({
+      const { result: auto, duplicate } = await runAutoDelegationOnce(
+        `${data.sessionId}:${toolCallId}`,
+        () =>
+          maybeAutoDelegate({
         flags: routedConfig.experimental ?? {},
         requestText,
         signal: abortController.signal,
@@ -533,10 +598,15 @@ async function maybeRunAutoDelegation(args: {
             modelContent: item.modelContent,
           }));
         },
-        onNotice: (notice) => {
-          void ide.showToast("info", notice).catch(() => undefined);
-        },
-      });
+            onNotice: (notice) => {
+              void ide.showToast("info", notice).catch(() => undefined);
+            },
+          }),
+      );
+      autoDelegated =
+        autoDelegated ||
+        auto.mode === "decomposed" ||
+        auto.dispatchedPlan !== undefined;
       appendSessionLog(
         "decomposition.auto.outcome",
         {
@@ -545,6 +615,7 @@ async function maybeRunAutoDelegation(args: {
           workersStarted: auto.workersStarted,
           failures: auto.failures,
           notice: auto.notice,
+          duplicate,
         },
         data.sessionId,
       );
@@ -565,7 +636,7 @@ async function maybeRunAutoDelegation(args: {
       if (abortController.signal.aborted) throw error;
     }
   }
-  return finalMessages;
+  return { messages: finalMessages, activeToolNames, autoDelegated };
 }
 
 export async function* llmStreamChat(
@@ -655,7 +726,11 @@ export async function* llmStreamChat(
               .map((part) => (part.type === "text" ? part.text : ""))
               .join("\n")
         : "";
-    const finalMessages = await maybeRunAutoDelegation({
+    const {
+      messages: finalMessages,
+      activeToolNames,
+      autoDelegated,
+    } = await maybeRunAutoDelegation({
       data: msg.data,
       completionOptions,
       routedConfig,
@@ -695,37 +770,29 @@ export async function* llmStreamChat(
       model.effectiveContextLength ?? model.knownContextLength,
       messages,
     );
-    const planToolAllowed =
-      !msg.data.toolAuthorization?.effectiveTools ||
-      msg.data.toolAuthorization.effectiveTools.includes("create_plan");
-    if (
-      msg.data.mode === "plan" &&
-      planToolAllowed &&
-      (model.effectiveContextLength ?? model.knownContextLength ?? 0) > 0 &&
-      (model.effectiveContextLength ?? model.knownContextLength ?? 0) <= 8192 &&
-      !completionOptions.tools?.some(
-        (tool) => tool.function.name === "create_plan",
-      )
-    ) {
-      // The GUI sends Plan tools as system text, not native tools, so
-      // a small model has no native create_plan to call and writes
-      // prose instead. Offer the compact native tool directly.
-      completionOptions.tools = toolsForSmallContext(
-        [createPlanTool],
-        "plan",
-        model.effectiveContextLength ?? model.knownContextLength,
-        messages,
-      );
-    }
-    completionOptions.toolChoice =
-      toolChoiceForSmallContext(
-        completionOptions.tools,
-        msg.data.mode,
-        model.effectiveContextLength ?? model.knownContextLength,
-        messages,
-      ) ?? completionOptions.toolChoice;
     const effectiveContextLength =
       model.effectiveContextLength ?? model.knownContextLength;
+    const ensuredPlanTool = ensureCreatePlanTool(
+      completionOptions.tools,
+      msg.data.mode,
+      effectiveContextLength,
+      activeToolNames,
+      routedConfig.tools,
+      msg.data.toolAuthorization?.toolModeAccess,
+    );
+    completionOptions.tools = ensuredPlanTool.tools;
+    const planToolAllowed = activeToolNames.includes("create_plan");
+    const forcePlanTool =
+      ensuredPlanTool.injected ||
+      autoDelegated ||
+      (!!effectiveContextLength && effectiveContextLength <= 8192);
+    completionOptions.toolChoice =
+      toolChoiceForPlanTurn(
+        completionOptions.tools,
+        msg.data.mode,
+        messages,
+        forcePlanTool,
+      ) ?? completionOptions.toolChoice;
     const sentMessages = compactSmallContextPlanMessages(
       messages,
       msg.data.mode,
@@ -734,12 +801,10 @@ export async function* llmStreamChat(
     const smallPlanRequired =
       planToolAllowed &&
       msg.data.mode === "plan" &&
-      !!effectiveContextLength &&
-      effectiveContextLength <= 8192 &&
-      (!completionOptions.tools?.length ||
-        completionOptions.tools.some(
-          (tool) => tool.function.name === "create_plan",
-        )) &&
+      forcePlanTool &&
+      completionOptions.tools?.some(
+        (tool) => tool.function.name === "create_plan",
+      ) &&
       !hasPriorCreatePlan(messages);
     const gen = model.streamChat(
       sentMessages,
