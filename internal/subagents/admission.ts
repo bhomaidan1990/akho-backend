@@ -28,6 +28,8 @@ export interface Reservation {
   id: string;
   holderId: string;
   pools: string[];
+  leaseExpiresAt?: number;
+  renew: () => boolean;
   /** Idempotent. Returns true only for the first release. */
   release: () => boolean;
 }
@@ -69,6 +71,37 @@ export class ReservationManager {
   private readonly reservations = new Map<string, Reservation>();
   private readonly releaseListeners = new Set<() => void>();
   private sequence = 0;
+  private readonly leaseMs?: number;
+  private readonly now: () => number;
+  private readonly onExpire?: (holderId: string) => void;
+
+  constructor(options?: {
+    leaseMs?: number;
+    now?: () => number;
+    onExpire?: (holderId: string) => void;
+  }) {
+    this.leaseMs =
+      options?.leaseMs && options.leaseMs > 0 ? options.leaseMs : undefined;
+    this.now = options?.now ?? Date.now;
+    this.onExpire = options?.onExpire;
+  }
+
+  expireLeases(): string[] {
+    if (!this.leaseMs) return [];
+    const now = this.now();
+    const expired = [...this.reservations.values()].filter(
+      (r) => r.leaseExpiresAt !== undefined && r.leaseExpiresAt <= now,
+    );
+    for (const reservation of expired) {
+      reservation.release();
+      try {
+        this.onExpire?.(reservation.holderId);
+      } catch {
+        // Expiry notification must not block capacity release.
+      }
+    }
+    return expired.map((r) => r.holderId);
+  }
 
   /**
    * Atomically acquire every required pool or none of them.
@@ -76,6 +109,7 @@ export class ReservationManager {
    * conservative reading of inconsistent limits.
    */
   tryAcquire(holderId: string, requirements: PoolRequirement[]): AcquireResult {
+    this.expireLeases();
     const wanted = new Map<string, number>();
     for (const requirement of requirements.slice(0, MAX_POOLS_PER_ACQUIRE)) {
       const poolKey = requirement.poolKey.slice(0, 256);
@@ -126,6 +160,12 @@ export class ReservationManager {
       id,
       holderId,
       pools: [...wanted.keys()],
+      leaseExpiresAt: this.leaseMs ? this.now() + this.leaseMs : undefined,
+      renew: () => {
+        if (released || !this.leaseMs) return false;
+        reservation.leaseExpiresAt = this.now() + this.leaseMs;
+        return true;
+      },
       release: () => {
         if (released) {
           return false;

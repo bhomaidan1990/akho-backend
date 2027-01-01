@@ -90,6 +90,7 @@ export interface AdmissionOptions {
   perRunLimit?: number;
   globalLimit?: number;
   globalManager?: ReservationManager;
+  leaseMs?: number;
   requirementsFor?: (subtask: DecompositionSubtask) => PoolRequirement[];
   prepareRequirementsFor?: (
     subtask: DecompositionSubtask,
@@ -169,7 +170,8 @@ export class SequentialPlanExecutor {
   private readonly records = new Map<string, SubtaskExecutionRecord>();
   private readonly controllers = new Map<string, AbortController>();
   private readonly admission?: AdmissionOptions;
-  private readonly runReservations = new ReservationManager();
+  private readonly runReservations: ReservationManager;
+  private readonly leaseRenewals = new Map<string, () => void>();
   private readonly capacityWaiting = new Map<string, string>();
   private readonly preparedAdmission = new Map<string, PoolRequirement[]>();
   private readonly inFlightBudget = {
@@ -201,6 +203,16 @@ export class SequentialPlanExecutor {
     this.modelId = args.modelId;
     this.onRepairHistory = args.onRepairHistory;
     this.admission = args.admission;
+    this.runReservations = new ReservationManager({
+      leaseMs: args.admission?.leaseMs,
+      onExpire: (holderId) => {
+        const record = this.records.get(holderId.split(":attempt-")[0]);
+        if (record && !isTerminalSubtaskStatus(record.status)) {
+          record.status = "unknown";
+          record.decisionReason = "Worker lease expired without heartbeat; outcome unknown, never completed.";
+        }
+      },
+    });
     for (const task of args.plan.subtasks) {
       const history = (args.initialRepairHistory ?? []).filter(
         (entry) => entry.subtaskId === task.id,
@@ -230,6 +242,7 @@ export class SequentialPlanExecutor {
   }
 
   private emit(): void {
+    for (const renew of this.leaseRenewals.values()) renew();
     this.refreshWaiting();
     this.onState?.(this.snapshotRecords());
   }
@@ -240,7 +253,7 @@ export class SequentialPlanExecutor {
       if (!record || isTerminalSubtaskStatus(record.status)) {
         continue;
       }
-      if (record.status === "running") {
+      if (record.status === "running" || record.status === "verifying" || record.status === "unknown") {
         record.waitingReason = undefined;
         continue;
       }
@@ -531,7 +544,7 @@ export class SequentialPlanExecutor {
   private tryAdmit(
     id: string,
     requirements: PoolRequirement[] = this.requirementsFor(id),
-  ): { ok: true; release: () => void } | { ok: false; waitReason: string } {
+  ): { ok: true; release: () => void; renew: () => void } | { ok: false; waitReason: string } {
     const holder = `${id}:attempt-${(this.records.get(id)?.attempt ?? 0) + 1}`;
     const perRunRequirements = [
       ...requirements,
@@ -550,7 +563,7 @@ export class SequentialPlanExecutor {
     }
     const globalManager = this.admission?.globalManager;
     if (!globalManager) {
-      return { ok: true, release: () => perRun.reservation.release() };
+      return { ok: true, release: () => perRun.reservation.release(), renew: () => perRun.reservation.renew() };
     }
     const globalRequirements = [
       ...requirements,
@@ -573,6 +586,10 @@ export class SequentialPlanExecutor {
       release: () => {
         global.reservation.release();
         perRun.reservation.release();
+      },
+      renew: () => {
+        global.reservation.renew();
+        perRun.reservation.renew();
       },
     };
   }
@@ -602,9 +619,11 @@ export class SequentialPlanExecutor {
       const admitted = this.tryAdmit(id, requirements);
       if (admitted.ok) {
         this.capacityWaiting.delete(id);
+        this.leaseRenewals.set(id, admitted.renew);
         try {
           await this.executeOne(id, isRetry);
         } finally {
+          this.leaseRenewals.delete(id);
           admitted.release();
         }
         return;
