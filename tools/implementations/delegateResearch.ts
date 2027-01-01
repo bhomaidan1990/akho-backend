@@ -2279,6 +2279,7 @@ async function delegatePlanImplInner(
       globalLimit:
         extras.config.experimental?.workerCapacity?.globalConcurrencyLimit,
       globalManager: globalAdmissionManager,
+      leaseMs: extras.config.experimental?.workerCapacity?.leaseMs,
       prepareRequirementsFor: async (task, records) => {
         if (
           resolveLocalSwarmCallTool() &&

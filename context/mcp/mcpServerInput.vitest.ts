@@ -59,6 +59,7 @@ describe("normalizeMcpServerInput", () => {
       deviceId: "machine-b:gpu0",
       instanceId: "inst-b",
       modelId: "m-b",
+      backend: "model-b",
       capacity: 2,
       parallelSlots: 2,
       devices: [{ id: "machine-b:gpu0", resourceId: "machine-b:gpu0", capacity: 2, parallelSlots: 2, vramFreeMiB: 12000, vramTotalMiB: 20000 }],
@@ -69,6 +70,7 @@ describe("normalizeMcpServerInput", () => {
     expect(parseMcpServerJsonPaste(JSON.stringify({ mcpServers: { "swarm-b": { type: "http", url: "http://machine-b:18091/mcp", inference } } }))[0].inference).toEqual(inference);
     expect(() => normalizeMcpServerInput({ name: "bad", command: "node", inference })).toThrow(/only applies to URL/);
     expect(() => normalizeMcpServerInput({ name: "bad", url: "http://machine-b/mcp", inference: { kind: "other" } as any })).toThrow(/Invalid inference/);
+    expect(() => normalizeMcpServerInput({ name: "bad", url: "http://machine-b/mcp", inference: { ...inference, backend: "../evil" } })).toThrow(/Invalid inference/);
   });
 
   it("rejects missing command/url, both, bad urls and path names", () => {

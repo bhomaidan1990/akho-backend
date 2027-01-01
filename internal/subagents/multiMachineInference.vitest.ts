@@ -5,6 +5,7 @@ import {
   MultiMachineInferenceRegistry,
   providerEndpointId,
   routeKeyParts,
+  parseQualificationArtifact,
   snapshotProviderModels,
 } from "./multiMachineInference";
 import { ReservationManager } from "./admission";
@@ -30,6 +31,34 @@ describe("MultiMachineInferenceRegistry", () => {
     expect(route?.endpoint.id).toBe("qualified");
     expect(route?.reason).toContain("qualification qualified");
     expect(r.route({ priority: "interactive", idempotent: true, endpointId: "unqualified" }, now)?.endpoint.id).toBe("unqualified");
+    const unknown = new MultiMachineInferenceRegistry();
+    unknown.upsert({ ...ep("unknown", 0, 1), models: [{ id: "m", contextTokens: 32768, qualification: "unknown" }] } as never);
+    expect(unknown.route({ priority: "background", idempotent: true }, now)).toBeUndefined();
+    expect(unknown.route({ priority: "background", idempotent: true, allowUnknownQualification: true }, now)?.endpoint.id).toBe("unknown");
+    expect(unknown.route({ priority: "background", idempotent: true, endpointId: "unknown" }, now)?.endpoint.id).toBe("unknown");
+    const snap = unknown.snapshot(now);
+    expect(snap.endpoints[0].models[0].qualification).toBe("unknown");
+    unknown.touch("unknown", now + 1000);
+    expect(unknown.snapshot(now + 1000).endpoints[0].lastHeartbeat).toBe(now + 1000);
+    const nan = new MultiMachineInferenceRegistry();
+    nan.upsert({ ...ep("nan", 0, 1), lastHeartbeat: Number.NaN, models: [{ id: "m", contextTokens: 32768, qualification: "qualified" }] } as never);
+    expect(nan.route({ priority: "background", idempotent: true }, now)).toBeUndefined();
+  });
+
+  it("qualification artifact producer format, stale fail-closed gap-E", () => {
+    const fresh = parseQualificationArtifact({ generatedAt: now, results: [
+      { model: "good", status: "PASS", score: 0.9, repeats: 3 },
+      { artifactId: "weak", status: "PASS", score: 0.5, repeats: 3 },
+      { instanceId: "few", status: "qualified", score: 0.95, repeats: 1 },
+    ] }, now);
+    expect(fresh.get("good")).toEqual({ qualification: "qualified", supervisedOnly: false });
+    expect(fresh.get("weak")?.qualification).toBe("unqualified");
+    expect(fresh.get("few")?.supervisedOnly).toBe(true);
+    const stale = parseQualificationArtifact({ expiresAt: now - 1, results: [{ model: "good", status: "qualified" }] }, now);
+    expect(stale.get("good")).toEqual({ qualification: "unknown", supervisedOnly: true });
+    const r = new MultiMachineInferenceRegistry();
+    snapshotProviderModels([{ model: "good", providerName: "llamarack", knownContextLength: 32768 } as never], r, now, undefined, { generatedAt: now, results: [{ model: "good", status: "qualified", score: 0.9, repeats: 3 }] });
+    expect(r.route({ priority: "background", idempotent: true }, now)?.reason).toContain("qualification qualified");
   });
 
   it("routes interactive to lowest latency available endpoint", () => {
