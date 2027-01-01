@@ -71,16 +71,6 @@ export const submitResultTool: Tool = {
       type: "object",
       required: ["summary", "findings", "filesRead", "blockers"],
       properties: {
-        taskId: {
-          type: "string",
-          description:
-            "Required when the task prompt gives an envelope taskId: echo it exactly.",
-        },
-        attemptId: {
-          type: "string",
-          description:
-            "Required when the task prompt gives an envelope attemptId: echo it exactly.",
-        },
         status: {
           type: "string",
           enum: ["completed", "blocked", "failed"],
@@ -125,8 +115,6 @@ export interface WorkerTask {
   capacitySnapshot?: CapacitySnapshot;
   /** Stable worker identity; retry attempts preserve original ids. */
   workerId?: string;
-  /** Envelope identity the raw result must echo exactly, when present. */
-  resultIdentity?: { taskId: string; attemptId: string };
   /** Task context budget; allocation may exceed it up to live support. */
   budgetTokens?: number;
   /** Exclusive claimed paths for a fleet write worker. */
@@ -2153,7 +2141,7 @@ export class SubagentOrchestrator {
             : undefined;
         if (submit) {
           worker.toolsCalled.push(SUBMIT_RESULT_TOOL_NAME);
-          const parsed = parseWorkerResult(parseToolArgs(submit.arguments), "completed", state.task.resultIdentity);
+          const parsed = parseWorkerResult(parseToolArgs(submit.arguments));
           if (
             evidenceRequired &&
             evidenceToolCalls === 0 &&
@@ -2222,12 +2210,10 @@ export class SubagentOrchestrator {
           }
           worker.validationFailures++;
           if (repairTurns >= 2) {
-            const normalized = state.task.resultIdentity
-              ? undefined
-              : normalizeProseWorkerResult(
-                  `${turn.text}\n${submit.arguments}`,
-                  [...filesRead],
-                );
+            const normalized = normalizeProseWorkerResult(
+              `${turn.text}\n${submit.arguments}`,
+              [...filesRead],
+            );
             if (
               normalized &&
               !resultMeetsTaskTerms(state.task.prompt, normalized) &&
@@ -2303,7 +2289,7 @@ export class SubagentOrchestrator {
 
         if (turn.toolCalls.length === 0) {
           const candidate = extractJsonObject(turn.text);
-          const parsed = parseWorkerResult(candidate, "completed", state.task.resultIdentity);
+          const parsed = parseWorkerResult(candidate);
           if (
             evidenceRequired &&
             evidenceToolCalls === 0 &&
@@ -2356,9 +2342,9 @@ export class SubagentOrchestrator {
           }
           worker.validationFailures++;
           if (repairTurns >= 2) {
-            const normalized = state.task.resultIdentity
-              ? undefined
-              : normalizeProseWorkerResult(turn.text, [...filesRead]);
+            const normalized = normalizeProseWorkerResult(turn.text, [
+              ...filesRead,
+            ]);
             if (
               normalized &&
               !resultMeetsTaskTerms(state.task.prompt, normalized) &&

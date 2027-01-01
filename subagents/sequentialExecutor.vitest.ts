@@ -69,23 +69,6 @@ function goodResult(pathName = "backend/a.ts"): WorkerResult {
   };
 }
 
-
-// Test producer: stamps raw envelope identity like a real runner.
-// Present wrong identity is preserved, so validation still sees it.
-function identified(runner: SubtaskRunner): SubtaskRunner {
-  return async (args) => {
-    const outcome = await runner(args);
-    return {
-      ...outcome,
-      result: {
-        ...outcome.result,
-        taskId: outcome.result.taskId ?? args.envelope?.taskId,
-        attemptId: outcome.result.attemptId ?? args.envelope?.attemptId,
-      },
-    };
-  };
-}
-
 const usage = { contextTokens: 500, toolCalls: 2, tokens: 300, wallMs: 40 };
 
 const dirs: string[] = [];
@@ -138,14 +121,14 @@ describe("executeSequentialPlan", () => {
     const off = await executeSequentialPlan({
       enabled: false,
       planInput: planInput(),
-      runSubtask: identified(runner),
+      runSubtask: runner,
     });
     expect(off.mode).toBe("single-agent");
     expect(off.workersStarted).toBe(0);
     const invalid = await executeSequentialPlan({
       enabled: true,
       planInput: { schemaVersion: 1, objective: "x", subtasks: [] },
-      runSubtask: identified(runner),
+      runSubtask: runner,
     });
     expect(invalid.mode).toBe("single-agent");
     expect(invalid.workersStarted).toBe(0);
@@ -173,7 +156,7 @@ describe("executeSequentialPlan", () => {
     const result = await executeSequentialPlan({
       enabled: true,
       planInput: planInput(),
-      runSubtask: identified(runner),
+      runSubtask: runner,
     });
     expect(result.mode).toBe("decomposed");
     expect(order).toEqual(["a", "b", "c"]);
@@ -204,7 +187,7 @@ describe("executeSequentialPlan", () => {
     const result = await executeSequentialPlan({
       enabled: true,
       planInput: planInput(),
-      runSubtask: identified(runner),
+      runSubtask: runner,
     });
     expect(seen).toEqual(["a", "c"]);
     const b = result.records.find((r) => r.id === "b");
@@ -229,7 +212,7 @@ describe("executeSequentialPlan", () => {
     const result = await executeSequentialPlan({
       enabled: true,
       planInput: planInput(),
-      runSubtask: identified(runner),
+      runSubtask: runner,
     });
     const a = result.records.find((r) => r.id === "a");
     expect(a?.status).toBe("blocked");
@@ -273,7 +256,7 @@ describe("executeSequentialPlan", () => {
     const result = await executeSequentialPlan({
       enabled: true,
       planInput: planInput(),
-      runSubtask: identified(runner),
+      runSubtask: runner,
     });
     expect(result.synthesis?.status).toBe("completed");
     expect(result.synthesis?.totals.repairTurns).toBe(1);
@@ -286,7 +269,7 @@ describe("executeSequentialPlan", () => {
     const executor = new SequentialPlanExecutor({
       plan: validation.plan,
       order: validation.order,
-      runSubtask: identified(async ({ subtask }) => {
+      runSubtask: async ({ subtask }) => {
         calls++;
         if (subtask.id === "a") {
           return {
@@ -295,7 +278,7 @@ describe("executeSequentialPlan", () => {
           };
         }
         return { result: goodResult(), usage };
-      }),
+      },
     });
     await executor.run();
     const callsAfterRun = calls;
@@ -315,7 +298,7 @@ describe("executeSequentialPlan", () => {
     const result = await executeSequentialPlan({
       enabled: true,
       planInput: planInput(),
-      runSubtask: identified(runner),
+      runSubtask: runner,
     });
     expect(result.records[0].status).toBe("budget_exhausted");
     expect(result.records[0].result?.blockers.join(" ")).toContain(
@@ -331,7 +314,7 @@ describe("executeSequentialPlan", () => {
     const result = await executeSequentialPlan({
       enabled: true,
       planInput: planInput(),
-      runSubtask: identified(runner),
+      runSubtask: runner,
     });
     expect(result.records[0].status).toBe("completed");
     expect(result.records[0].result?.findings.length).toBeGreaterThan(0);
@@ -367,7 +350,7 @@ describe("executeSequentialPlan", () => {
     const result = await executeSequentialPlan({
       enabled: true,
       planInput: plan,
-      runSubtask: identified(runner),
+      runSubtask: runner,
       limits: {
         maxContextTokens: 200000,
         maxToolCalls: 54,
@@ -390,7 +373,7 @@ describe("executeSequentialPlan", () => {
     const executor = new SequentialPlanExecutor({
       plan: validation.plan,
       order: validation.order,
-      runSubtask: identified(async ({ subtask }) => {
+      runSubtask: async ({ subtask }) => {
         if (subtask.id === "a" && ++aAttempts === 1) {
           return {
             result: {
@@ -405,7 +388,7 @@ describe("executeSequentialPlan", () => {
           };
         }
         return { result: goodResult(), usage };
-      }),
+      },
     });
     expect(executor.cancelSubtask("c")).toBe(true);
     const first = await executor.run();
@@ -552,7 +535,7 @@ describe("admission scheduling", () => {
     const result = await executeSequentialPlan({
       enabled: true,
       planInput: independentPlan(6),
-      runSubtask: identified(runner),
+      runSubtask: runner,
       admission: { pools: [cloudPool(3)] },
     });
     expect(result.synthesis?.status).toBe("completed");
@@ -573,7 +556,7 @@ describe("admission scheduling", () => {
     const result = await executeSequentialPlan({
       enabled: true,
       planInput: independentPlan(3),
-      runSubtask: identified(runner),
+      runSubtask: runner,
       admission: { pools: [resolveCapacity(undefined)] },
       onState: (records) => {
         for (const record of records) {
@@ -602,7 +585,7 @@ describe("admission scheduling", () => {
     const result = await executeSequentialPlan({
       enabled: true,
       planInput: independentPlan(4),
-      runSubtask: identified(runner),
+      runSubtask: runner,
       admission: {
         pools: [cloudPool(4)],
         requirementsFor: () => [
@@ -623,11 +606,41 @@ describe("admission scheduling", () => {
     const result = await executeSequentialPlan({
       enabled: true,
       planInput: independentPlan(2),
-      runSubtask: identified(runner),
+      runSubtask: runner,
       admission: { pools: [cloudPool(1)], perRunLimit: 1, globalLimit: 1, globalManager, leaseMs: 45 },
     });
     expect(result.records[0].status).toBe("completed");
     expect(globalManager.activeCount()).toBe(0);
+  });
+
+  it("global lease expiry fences concurrent completion as unknown gap-D", async () => {
+    let fakeNow = 1000;
+    const globalManager = new ReservationManager({ now: () => fakeNow });
+    let started!: () => void;
+    const startedPromise = new Promise<void>((resolve) => { started = resolve; });
+    const runner: SubtaskRunner = async ({ signal }) => {
+      started();
+      await new Promise((resolve) => {
+        signal.addEventListener("abort", resolve, { once: true });
+        setTimeout(resolve, 400);
+      });
+      return { result: goodResult(), usage };
+    };
+    const running = executeSequentialPlan({
+      enabled: true,
+      planInput: independentPlan(2),
+      runSubtask: runner,
+      admission: { pools: [cloudPool(1)], perRunLimit: 1, globalLimit: 1, globalManager, leaseMs: 90 },
+    });
+    await startedPromise;
+    fakeNow += 10000;
+    const result = await running;
+    expect(result.records[0].status).toBe("unknown");
+    expect(result.records[0].result?.status).not.toBe("completed");
+    expect(result.records[1].status).toBe("completed");
+    const replacement = globalManager.tryAcquire("replacement", [{ poolKey: "global:workers", capacity: 1 }]);
+    expect(replacement.ok).toBe(true);
+    if (replacement.ok) replacement.reservation.release();
   });
 
   it("per-run and global limits hold across concurrent plan runs", async () => {
@@ -651,13 +664,13 @@ describe("admission scheduling", () => {
       executeSequentialPlan({
         enabled: true,
         planInput: independentPlan(4),
-        runSubtask: identified(runner),
+        runSubtask: runner,
         admission,
       }),
       executeSequentialPlan({
         enabled: true,
         planInput: independentPlan(4),
-        runSubtask: identified(runner),
+        runSubtask: runner,
         admission,
       }),
     ]);
@@ -689,7 +702,7 @@ describe("admission scheduling", () => {
     const result = await executeSequentialPlan({
       enabled: true,
       planInput: planInput(),
-      runSubtask: identified(runner),
+      runSubtask: runner,
       admission: { pools: [cloudPool(3)] },
     });
     expect(started).not.toContain("b");
@@ -731,7 +744,7 @@ describe("admission scheduling", () => {
     const running = executeSequentialPlan({
       enabled: true,
       planInput: independentPlan(4),
-      runSubtask: identified(runner),
+      runSubtask: runner,
       admission: {
         pools: [cloudPool(4)],
         globalManager,
@@ -762,7 +775,7 @@ describe("admission scheduling", () => {
     const running = executeSequentialPlan({
       enabled: true,
       planInput: independentPlan(3),
-      runSubtask: identified(runner),
+      runSubtask: runner,
       admission: { pools: [cloudPool(1)] },
       onExecutor: (created) => {
         executor = created;
@@ -801,7 +814,7 @@ describe("admission scheduling", () => {
     const result = await executeSequentialPlan({
       enabled: true,
       planInput: independentPlan(2),
-      runSubtask: identified(runner),
+      runSubtask: runner,
       admission: { pools: [cloudPool(1)], globalManager },
       onExecutor: (created) => {
         executor = created;
@@ -830,7 +843,7 @@ describe("admission scheduling", () => {
     const result = await executeSequentialPlan({
       enabled: true,
       planInput: independentPlan(6),
-      runSubtask: identified(runner),
+      runSubtask: runner,
       admission: {
         pools: [cloudPool(2)],
         perRunLimit: 2,
@@ -863,7 +876,7 @@ describe("per-task model resource admission", () => {
     const result = await executeSequentialPlan({
       enabled: true,
       planInput: independentPlan(4),
-      runSubtask: identified(async ({ subtask }) => {
+      runSubtask: async ({ subtask }) => {
         const host = hostByTask[subtask.id];
         const active = (activeByHost.get(host) ?? 0) + 1;
         activeByHost.set(host, active);
@@ -874,7 +887,7 @@ describe("per-task model resource admission", () => {
         totalActive--;
         activeByHost.set(host, (activeByHost.get(host) ?? 1) - 1);
         return { result: goodResult(), usage };
-      }),
+      },
       admission: {
         pools: [],
         perRunLimit: 4,
@@ -899,10 +912,10 @@ describe("per-task model resource admission", () => {
     const result = await executeSequentialPlan({
       enabled: true,
       planInput: independentPlan(2),
-      runSubtask: identified(async () => {
+      runSubtask: async () => {
         workerCalls++;
         return { result: goodResult(), usage };
-      }),
+      },
       admission: {
         pools: [],
         perRunLimit: 2,
@@ -936,7 +949,7 @@ describe("per-task model resource admission", () => {
     const running = executeSequentialPlan({
       enabled: true,
       planInput: independentPlan(2),
-      runSubtask: identified(async () => {
+      runSubtask: async () => {
         executionCalls++;
         if (executionCalls === 1) {
           return {
@@ -952,7 +965,7 @@ describe("per-task model resource admission", () => {
           };
         }
         return { result: goodResult(), usage };
-      }),
+      },
       admission: {
         pools: [],
         perRunLimit: 1,
@@ -976,32 +989,3 @@ describe("per-task model resource admission", () => {
     expect(preparationCalls).toBe(2);
   });
 });
-
-describe("envelope result identity gap-G", () => {
-  it("missing task, missing attempt, both missing, wrong, and valid raw identity", async () => {
-    const cases: Array<[string, (envelope: any) => any, string]> = [
-      ["missing task", (e) => ({ attemptId: e.attemptId }), "blocked"],
-      ["missing attempt", (e) => ({ taskId: e.taskId }), "blocked"],
-      ["both missing", () => ({}), "blocked"],
-      ["wrong task", (e) => ({ taskId: "other", attemptId: e.attemptId }), "blocked"],
-      ["wrong attempt", (e) => ({ taskId: e.taskId, attemptId: "attempt:stale" }), "blocked"],
-      ["valid", (e) => ({ taskId: e.taskId, attemptId: e.attemptId }), "completed"],
-    ];
-    for (const [name, identity, expected] of cases) {
-      const result = await executeSequentialPlan({
-        enabled: true,
-        planInput: independentPlan(2),
-        runSubtask: async ({ envelope }) => ({
-          result: { ...goodResult(), ...identity(envelope) },
-          usage,
-        }),
-      });
-      expect(result.records[0].status, name).toBe(expected);
-      if (expected === "completed") {
-        expect(result.records[0].result?.taskId).toBe("t0");
-        expect(result.records[0].result?.attemptId).toContain(":t0:");
-      }
-    }
-  });
-});
-

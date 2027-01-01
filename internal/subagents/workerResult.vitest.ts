@@ -138,30 +138,6 @@ describe("parseWorkerResult", () => {
     if (parsed.ok) expect(parsed.result.status).toBe("blocked");
   });
 
-  it("envelope identity is required raw, never backfilled gap-G", () => {
-    const identity = { taskId: "a", attemptId: "attempt:run-1:a:1" };
-    const raw = {
-      summary: "Found it",
-      findings: [{ claim: "c", evidence: [{ path: "a.ts", observation: "seen" }] }],
-      filesRead: ["a.ts"],
-      blockers: [],
-    };
-    const valid = parseWorkerResult({ ...raw, ...identity }, "completed", identity);
-    expect(valid.ok).toBe(true);
-    if (valid.ok) {
-      expect(valid.result.taskId).toBe("a");
-      expect(valid.result.attemptId).toBe(identity.attemptId);
-    }
-    expect(parseWorkerResult({ ...raw, attemptId: identity.attemptId }, "completed", identity).ok).toBe(false);
-    expect(parseWorkerResult({ ...raw, taskId: "a" }, "completed", identity).ok).toBe(false);
-    expect(parseWorkerResult(raw, "completed", identity).ok).toBe(false);
-    expect(parseWorkerResult({ ...raw, taskId: "other", attemptId: identity.attemptId }, "completed", identity).ok).toBe(false);
-    expect(parseWorkerResult({ ...raw, taskId: "a", attemptId: "attempt:stale" }, "completed", identity).ok).toBe(false);
-    const noEnvelope = parseWorkerResult({ ...raw, ...identity });
-    expect(noEnvelope.ok).toBe(true);
-    if (noEnvelope.ok) expect(noEnvelope.result.taskId).toBe("a");
-  });
-
   it("rejects non-objects", () => {
     expect(parseWorkerResult("prose").ok).toBe(false);
     expect(parseWorkerResult(undefined).ok).toBe(false);

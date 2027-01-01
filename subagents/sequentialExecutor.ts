@@ -216,14 +216,6 @@ export class SequentialPlanExecutor {
     this.planVersion = args.planVersion ?? 1;
     this.runReservations = new ReservationManager({
       leaseMs: args.admission?.leaseMs ?? DEFAULT_WORKER_LEASE_MS,
-      onExpire: (holderId) => {
-        const record = this.records.get(holderId.split(":attempt-")[0]);
-        if (record && !isTerminalSubtaskStatus(record.status)) {
-          this.controllers.get(holderId.split(":attempt-")[0])?.abort();
-          record.status = "unknown";
-          record.decisionReason = "Worker lease expired without heartbeat; outcome unknown, never completed.";
-        }
-      },
     });
     for (const task of args.plan.subtasks) {
       const history = (args.initialRepairHistory ?? []).filter(
@@ -338,7 +330,8 @@ export class SequentialPlanExecutor {
     if (
       !record ||
       !isTerminalSubtaskStatus(record.status) ||
-      record.status === "completed"
+      record.status === "completed" ||
+      record.status === "unknown"
     ) {
       return this.synthesis();
     }
@@ -534,6 +527,17 @@ export class SequentialPlanExecutor {
     this.emit();
   }
 
+  private leaseExpired(holderId: string): void {
+    const id = holderId.split(":attempt-")[0];
+    const record = this.records.get(id);
+    if (record && !isTerminalSubtaskStatus(record.status)) {
+      this.controllers.get(id)?.abort();
+      record.status = "unknown";
+      record.decisionReason = "Worker lease expired without heartbeat; outcome unknown, never completed.";
+      record.result = emptyWorkerResult("blocked", record.decisionReason, [record.decisionReason]);
+    }
+  }
+
   private requirementsFor(id: string): PoolRequirement[] {
     const subtask = this.plan.subtasks.find((task) => task.id === id);
     const pools = (this.admission?.pools ?? [])
@@ -556,7 +560,7 @@ export class SequentialPlanExecutor {
   private tryAdmit(
     id: string,
     requirements: PoolRequirement[] = this.requirementsFor(id),
-  ): { ok: true; release: () => void; renew: () => void } | { ok: false; waitReason: string } {
+  ): { ok: true; release: () => void; renew: () => void; isCurrent: () => boolean } | { ok: false; waitReason: string } {
     const holder = `${id}:attempt-${(this.records.get(id)?.attempt ?? 0) + 1}`;
     const perRunRequirements = [
       ...requirements,
@@ -570,13 +574,21 @@ export class SequentialPlanExecutor {
         : []),
     ];
     const leaseMs = this.admission?.leaseMs ?? DEFAULT_WORKER_LEASE_MS;
-    const perRun = this.runReservations.tryAcquire(holder, perRunRequirements, { leaseMs, priority: "background" });
+    const onExpire = () => this.leaseExpired(holder);
+    const perRun = this.runReservations.tryAcquire(holder, perRunRequirements, { leaseMs, priority: "background", onExpire });
     if (!perRun.ok) {
       return { ok: false, waitReason: perRun.waitReason };
     }
     const globalManager = this.admission?.globalManager;
     if (!globalManager) {
-      return { ok: true, release: () => perRun.reservation.release(), renew: () => perRun.reservation.renew() };
+      return {
+        ok: true,
+        release: () => perRun.reservation.release(),
+        renew: () => {
+          if (!perRun.reservation.renew()) perRun.reservation.release();
+        },
+        isCurrent: () => perRun.reservation.isCurrent(),
+      };
     }
     const globalRequirements = [
       ...requirements,
@@ -589,7 +601,7 @@ export class SequentialPlanExecutor {
           ]
         : []),
     ];
-    const global = globalManager.tryAcquire(holder, globalRequirements, { leaseMs, priority: "background" });
+    const global = globalManager.tryAcquire(holder, globalRequirements, { leaseMs, priority: "background", onExpire });
     if (!global.ok) {
       perRun.reservation.release();
       return { ok: false, waitReason: global.waitReason };
@@ -601,9 +613,15 @@ export class SequentialPlanExecutor {
         perRun.reservation.release();
       },
       renew: () => {
-        global.reservation.renew();
-        perRun.reservation.renew();
+        const globalCurrent = global.reservation.renew();
+        const perRunCurrent = perRun.reservation.renew();
+        if (!globalCurrent || !perRunCurrent) {
+          global.reservation.release();
+          perRun.reservation.release();
+        }
       },
+      isCurrent: () =>
+        global.reservation.isCurrent() && perRun.reservation.isCurrent(),
     };
   }
 
@@ -925,18 +943,13 @@ export class SequentialPlanExecutor {
           const message =
             error instanceof Error ? error.message : String(error);
           outcome = {
-            // Akho-constructed failure, not a submitted raw result.
-            result: {
-              ...emptyWorkerResult(
-                controller.signal.aborted ? "cancelled" : "failed",
-                controller.signal.aborted
-                  ? "Cancelled by the user."
-                  : "Worker failed.",
-                [message.slice(0, 400)],
-              ),
-              taskId: envelope.taskId,
-              attemptId: envelope.attemptId,
-            },
+            result: emptyWorkerResult(
+              controller.signal.aborted ? "cancelled" : "failed",
+              controller.signal.aborted
+                ? "Cancelled by the user."
+                : "Worker failed.",
+              [message.slice(0, 400)],
+            ),
             usage: { ...ZERO_USAGE },
           };
         }
@@ -958,6 +971,11 @@ export class SequentialPlanExecutor {
         if (controller.signal.aborted) {
           finishRepair("blocked", outcome);
           if ((record.status as string) === "unknown") {
+            record.result = emptyWorkerResult(
+              "blocked",
+              record.decisionReason ?? "Worker lease expired; outcome unknown, never completed.",
+              [record.decisionReason ?? "Worker lease expired; outcome unknown."],
+            );
             break;
           }
           record.status = "cancelled";
@@ -984,7 +1002,7 @@ export class SequentialPlanExecutor {
         this.emit();
         const check = checkTypedWorkerResult(outcome.result, subtask, envelope);
         if (check.ok) {
-          outcome.result = { ...outcome.result, artifacts: outcome.result.artifacts ?? [], tests: outcome.result.tests ?? [] };
+          outcome.result = { ...outcome.result, taskId: envelope.taskId, attemptId: envelope.attemptId, artifacts: outcome.result.artifacts ?? [], tests: outcome.result.tests ?? [] };
           record.result = outcome.result;
           finishRepair(
             outcome.result.status === "completed" ? "repaired" : "blocked",
@@ -1126,7 +1144,7 @@ export function createPhaseASubtaskRunner(deps: {
   minContextTokens?: number;
   onWorkerSnapshot?: (worker: WorkerSnapshot) => void;
 }): SubtaskRunner {
-  return async ({ subtask, prompt, attempt, signal, envelope, onWorkerSnapshot }) => {
+  return async ({ subtask, prompt, attempt, signal, onWorkerSnapshot }) => {
     const assignment = deps.modelForSubtask?.(subtask);
     const workerLlm = assignment?.llm ?? deps.llm;
     const tools: Tool[] = workerToolDefinitions(
@@ -1173,13 +1191,8 @@ export function createPhaseASubtaskRunner(deps: {
         [
           {
             workerId: subtask.id,
-            resultIdentity: envelope
-              ? { taskId: envelope.taskId, attemptId: envelope.attemptId }
-              : undefined,
             title: subtask.objective.slice(0, 80),
-            prompt: envelope
-              ? `${prompt}\nEnvelope identity: submit_result must include taskId exactly "${envelope.taskId}" and attemptId exactly "${envelope.attemptId}". Missing or different identity is rejected.`
-              : prompt,
+            prompt,
             budgetTokens: subtask.budget.contextTokens,
           },
         ],
@@ -1189,12 +1202,7 @@ export function createPhaseASubtaskRunner(deps: {
       return {
         result:
           worker.result ??
-          {
-            ...emptyWorkerResult("failed", "Worker returned no result."),
-            ...(envelope
-              ? { taskId: envelope.taskId, attemptId: envelope.attemptId }
-              : {}),
-          },
+          emptyWorkerResult("failed", "Worker returned no result."),
         usage: {
           contextTokens: worker.contextTokens,
           toolCalls: worker.toolsCalled.filter(
