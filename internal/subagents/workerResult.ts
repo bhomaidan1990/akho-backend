@@ -1332,12 +1332,20 @@ export interface WorkerRunSynthesis {
   };
   subtasks: Array<{
     id: string;
+    title?: string;
     status: WorkerStatus | "pending" | "waiting";
     attempt: number;
     waitingReason?: string;
     repairTurns: number;
     decisionReason?: string;
     blockers?: string[];
+  }>;
+  completedDependencies?: Array<{ id: string; title: string }>;
+  blockedDependencies?: Array<{
+    id: string;
+    title: string;
+    status: string;
+    blocker: string;
   }>;
 }
 
@@ -1582,6 +1590,7 @@ const workerRunSynthesisSchema = z
       .array(
         z.object({
           id: z.string().min(1).max(128),
+          title: z.string().max(300).optional(),
           status: z.enum([
             "pending",
             "waiting",
@@ -1604,6 +1613,26 @@ const workerRunSynthesisSchema = z
         }),
       )
       .max(8),
+    completedDependencies: z
+      .array(
+        z.object({
+          id: z.string().min(1).max(128),
+          title: z.string().min(1).max(300),
+        }),
+      )
+      .max(8)
+      .optional(),
+    blockedDependencies: z
+      .array(
+        z.object({
+          id: z.string().min(1).max(128),
+          title: z.string().min(1).max(300),
+          status: z.string().min(1).max(64),
+          blocker: z.string().min(1).max(512),
+        }),
+      )
+      .max(8)
+      .optional(),
   });
 
 export const workerRunSnapshotSchema = z.object({

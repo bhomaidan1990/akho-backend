@@ -1102,6 +1102,25 @@ describe("delegate_research exact Plan Act shape", () => {
     expect(
       parsed.synthesisState.subtasks.map((task: any) => task.status).sort(),
     ).toEqual(["blocked", "completed", "failed"]);
+    expect(parsed.synthesisState.status).toBe("partial");
+    expect(JSON.stringify(parsed.synthesisState)).not.toContain(
+      "in_progress",
+    );
+    expect(parsed.synthesisState.completedDependencies).toEqual([
+      expect.objectContaining({
+        id: "review-frontend",
+        title: expect.stringContaining("frontend"),
+      }),
+    ]);
+    expect(
+      parsed.synthesisState.blockedDependencies
+        .map((dep: any) => dep.id)
+        .sort(),
+    ).toEqual(["review-backend", "review-docs"]);
+    for (const dep of parsed.synthesisState.blockedDependencies) {
+      expect(dep.title).toBeTruthy();
+      expect(dep.blocker).toBeTruthy();
+    }
     expect(
       parsed.workers.map((worker: any) => worker.fleet?.machine).sort(),
     ).toEqual(["Local", "ai-pc", "ai-pc"]);
@@ -1146,6 +1165,17 @@ describe("delegate_research exact Plan Act shape", () => {
       status: "partial",
       workersStarted: 3,
     });
+    expect(journalEvents[0].payload.synthesisState.status).toBe("partial");
+    expect(
+      journalEvents[0].payload.synthesisState.blockedDependencies
+        .map((dep: any) => dep.id)
+        .sort(),
+    ).toEqual(["review-backend", "review-docs"]);
+    expect(
+      journalEvents[0].payload.synthesisState.completedDependencies.map(
+        (dep: any) => dep.id,
+      ),
+    ).toEqual(["review-frontend"]);
     const callCount = calls.length;
     const partialCount = partials.length;
     const duplicate = await delegateResearchImpl({ plan: exactPlan }, state);
@@ -1191,6 +1221,54 @@ describe("delegate_research exact Plan Act shape", () => {
     expect(
       resumedParsed.workers.find(
         (worker: any) => worker.workerId === "review-frontend",
+      ).result,
+    ).toEqual(
+      parsed.workers.find(
+        (worker: any) => worker.workerId === "review-frontend",
+      ).result,
+    );
+    const callsBeforeRegenerated = calls.length;
+    const regeneratedPlan = {
+      ...exactPlan,
+      subtasks: exactPlan.subtasks.map((task) => ({
+        ...task,
+        id: `${task.id}-regenerated-8ae0`,
+        objective: task.objective
+          .replace("separately with exact file evidence. Do not edit.", "area separately, exact file evidence, no edits."),
+      })),
+    };
+    const regenerated = await delegateResearchImpl(
+      { plan: regeneratedPlan },
+      {
+        ...(state as object),
+        toolCallId: "exact-plan-tool-regenerated",
+      } as never,
+    );
+    const regeneratedParsed = JSON.parse(regenerated[0].content);
+    expect(calls).toHaveLength(callsBeforeRegenerated);
+    expect(regeneratedParsed.runId).toBe(parsed.runId);
+    expect(regeneratedParsed.toolCallId).toBe("exact-plan-tool-regenerated");
+    expect(regeneratedParsed.status).toBe("partial");
+    expect(
+      regeneratedParsed.workers.map((worker: any) => worker.workerId).sort(),
+    ).toEqual([
+      "review-backend-regenerated-8ae0",
+      "review-docs-regenerated-8ae0",
+      "review-frontend-regenerated-8ae0",
+    ]);
+    expect(
+      regeneratedParsed.synthesisState.subtasks
+        .map((task: any) => task.id)
+        .sort(),
+    ).toEqual([
+      "review-backend-regenerated-8ae0",
+      "review-docs-regenerated-8ae0",
+      "review-frontend-regenerated-8ae0",
+    ]);
+    expect(
+      regeneratedParsed.workers.find(
+        (worker: any) =>
+          worker.workerId === "review-frontend-regenerated-8ae0",
       ).result,
     ).toEqual(
       parsed.workers.find(

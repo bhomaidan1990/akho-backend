@@ -175,6 +175,124 @@ export async function runAutoDelegationOnce(
   }
 }
 
+const OBJECTIVE_STOPWORDS = new Set([
+  "the", "and", "for", "with", "this", "that", "from", "into", "only",
+  "please", "task", "tasks", "plan", "user", "request", "original",
+]);
+
+export function normalizeObjectiveText(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/front[-\s]?end/g, "frontend")
+    .replace(/back[-\s]?end/g, "backend")
+    .replace(/[^a-z0-9]+/g, " ")
+    .split(/\s+/)
+    .filter((word) => word.length > 2 && !OBJECTIVE_STOPWORDS.has(word))
+    .join(" ")
+    .trim();
+}
+
+function objectiveTokens(text: string): Set<string> {
+  return new Set(normalizeObjectiveText(text).split(/\s+/).filter(Boolean));
+}
+
+function objectiveMatches(stored: string, candidate: string): boolean {
+  const storedTokens = objectiveTokens(stored);
+  const candidateTokens = objectiveTokens(candidate);
+  if (storedTokens.size === 0 || candidateTokens.size === 0) return false;
+  const shared = [...storedTokens].filter((token) =>
+    candidateTokens.has(token),
+  ).length;
+  // A plan packet embeds the objective inside a much larger text, so
+  // containment of the stored objective is the match, not equality.
+  return shared / storedTokens.size >= 0.8;
+}
+
+interface ObjectiveRegistryEntry {
+  objective: string;
+  completedOutcome?: string;
+  createPlan?: boolean;
+  expiresAt: number;
+}
+const OBJECTIVE_REGISTRY_TTL_MS = 30 * 60 * 1000;
+const objectiveRegistry = new Map<string, ObjectiveRegistryEntry[]>();
+
+function objectiveEntry(
+  sessionId: string | undefined,
+  objective: string,
+  create: boolean,
+): ObjectiveRegistryEntry | undefined {
+  if (!sessionId || !objective.trim()) return undefined;
+  const now = Date.now();
+  const entries = (objectiveRegistry.get(sessionId) ?? []).filter(
+    (entry) => entry.expiresAt > now,
+  );
+  let entry = entries.find((candidate) =>
+    objectiveMatches(candidate.objective, objective),
+  );
+  if (!entry && create) {
+    entry = { objective, expiresAt: now + OBJECTIVE_REGISTRY_TTL_MS };
+    entries.push(entry);
+  }
+  if (entry) entry.expiresAt = now + OBJECTIVE_REGISTRY_TTL_MS;
+  objectiveRegistry.set(sessionId, entries.slice(-32));
+  return entry;
+}
+
+export function recordCompletedAutoDelegation(
+  sessionId: string | undefined,
+  objective: string,
+  outcome: string,
+): void {
+  const entry = objectiveEntry(sessionId, objective, true);
+  if (entry) entry.completedOutcome = outcome;
+}
+
+export function recordCreatePlanForObjective(
+  sessionId: string | undefined,
+  objective: string,
+): void {
+  const entry = objectiveEntry(sessionId, objective, true);
+  if (entry) entry.createPlan = true;
+}
+
+export function resetObjectiveSuppressionRegistry(): void {
+  objectiveRegistry.clear();
+}
+
+export function isSynthesisPlanPacket(requestText: string): boolean {
+  return (
+    /Fresh context for (?:plan task|final plan validation)/.test(
+      requestText,
+    ) ||
+    /synthesis coordinator/i.test(requestText) ||
+    /Do not call create_plan/i.test(requestText)
+  );
+}
+
+export function shouldSuppressCreatePlanSalvage(args: {
+  sessionId?: string;
+  requestText: string;
+}): boolean {
+  if (isSynthesisPlanPacket(args.requestText)) return true;
+  if (!args.sessionId) return false;
+  const now = Date.now();
+  const matching = (objectiveRegistry.get(args.sessionId) ?? []).filter(
+    (entry) =>
+      entry.expiresAt > now &&
+      (objectiveMatches(entry.objective, args.requestText) ||
+        objectiveMatches(args.requestText, entry.objective)),
+  );
+  // A completed delegation alone still allows the first create_plan
+  // for an objective. Once a plan exists for that same objective, a
+  // later coordinator stream must synthesize from the snapshot, not
+  // salvage its prose into a duplicate plan and redispatch workers.
+  return (
+    matching.some((entry) => entry.completedOutcome) &&
+    matching.some((entry) => entry.createPlan)
+  );
+}
+
 export interface AutoDelegationAuthorizationInput {
   permissionMode: unknown;
   autonomousOptedIn: unknown;
@@ -440,12 +558,20 @@ function synthesizedSnapshotText(args: {
       },
       subtasks: subtasks.map((task) => ({
         id: task.id,
+        title: task.objective.slice(0, 300) || task.id,
         status,
         attempt: 0,
         waitingReason: notice.slice(0, 512),
         repairTurns: 0,
         decisionReason: notice.slice(0, 512),
         blockers: failures.map((failure) => failure.slice(0, 400)),
+      })),
+      completedDependencies: [],
+      blockedDependencies: subtasks.map((task) => ({
+        id: task.id,
+        title: task.objective.slice(0, 300) || task.id,
+        status,
+        blocker: (failures[0] ?? notice).slice(0, 512),
       })),
     },
     notice,
@@ -1318,6 +1444,12 @@ export async function maybeAutoDelegate(args: {
       sessionId: args.sessionId,
       toolCallId: args.toolCallId,
     });
+  }
+  if (
+    (outcome === "completed" || outcome === "partial") &&
+    parsed.workersStarted > 0
+  ) {
+    recordCompletedAutoDelegation(args.sessionId, plan.objective, outcome);
   }
   args.onNotice?.(notice);
   return {

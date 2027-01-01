@@ -22,8 +22,11 @@ import {
   deriveActiveToolNames,
   evaluateAutoDelegationGate,
   hasAutoDelegationInCurrentTurn,
+  isSynthesisPlanPacket,
   maybeAutoDelegate,
+  recordCreatePlanForObjective,
   runAutoDelegationOnce,
+  shouldSuppressCreatePlanSalvage,
 } from "../subagents/autoDelegation";
 import { callTool } from "../tools/callTool";
 import {
@@ -784,10 +787,31 @@ export async function* llmStreamChat(
     );
     completionOptions.tools = ensuredPlanTool.tools;
     const planToolAllowed = activeToolNames.includes("create_plan");
+    const suppressCreatePlan =
+      shouldSuppressCreatePlanSalvage({
+        sessionId: msg.data.sessionId,
+        requestText,
+      }) ||
+      (autoDelegated && hasPriorCreatePlan(messages));
+    if (suppressCreatePlan) {
+      completionOptions.tools = completionOptions.tools?.filter(
+        (tool) => tool.function.name !== "create_plan",
+      );
+      appendSessionLog(
+        "decomposition.plan.salvage.suppressed",
+        {
+          autoDelegated,
+          synthesisPacket: isSynthesisPlanPacket(requestText),
+          requestChars: requestText.length,
+        },
+        msg.data.sessionId,
+      );
+    }
     const forcePlanTool =
-      ensuredPlanTool.injected ||
-      autoDelegated ||
-      (!!effectiveContextLength && effectiveContextLength <= 8192);
+      !suppressCreatePlan &&
+      (ensuredPlanTool.injected ||
+        autoDelegated ||
+        (!!effectiveContextLength && effectiveContextLength <= 8192));
     completionOptions.toolChoice =
       toolChoiceForPlanTurn(
         completionOptions.tools,
@@ -795,12 +819,15 @@ export async function* llmStreamChat(
         messages,
         forcePlanTool,
       ) ?? completionOptions.toolChoice;
-    const sentMessages = compactSmallContextPlanMessages(
-      messages,
-      msg.data.mode,
-      effectiveContextLength,
-    );
+    const sentMessages = suppressCreatePlan
+      ? messages
+      : compactSmallContextPlanMessages(
+          messages,
+          msg.data.mode,
+          effectiveContextLength,
+        );
     const smallPlanRequired =
+      !suppressCreatePlan &&
       planToolAllowed &&
       msg.data.mode === "plan" &&
       forcePlanTool &&
@@ -855,6 +882,18 @@ export async function* llmStreamChat(
           }
           pending = gen.next();
         }
+        if (isSynthesisPlanPacket(requestText)) {
+          appendSessionLog(
+            "decomposition.synthesis.settled",
+            {
+              status: "blocked",
+              reason: "aborted",
+              completionChars: partialCompletion.length,
+              suppressedCreatePlan: suppressCreatePlan,
+            },
+            msg.data.sessionId,
+          );
+        }
         promptLog = await drainAbortedStream(gen, pending, {
           ...errorPromptLog,
           completion: partialCompletion,
@@ -865,6 +904,35 @@ export async function* llmStreamChat(
       }
       if (next.done) {
         promptLog = next.value;
+        if (isSynthesisPlanPacket(requestText)) {
+          const blockedDependencyDisclosed =
+            /Blocked dependency results/i.test(requestText);
+          appendSessionLog(
+            "decomposition.synthesis.settled",
+            {
+              status: !partialCompletion.trim()
+                ? "blocked"
+                : blockedDependencyDisclosed
+                  ? "partial"
+                  : "completed",
+              synthesisState: {
+                status: !partialCompletion.trim()
+                  ? "blocked"
+                  : blockedDependencyDisclosed
+                    ? "partial"
+                    : "completed",
+                blockedDependencyDisclosed,
+                completedDependencyResults: /Dependency results \(reuse/i.test(
+                  requestText,
+                ),
+              },
+              completionChars: partialCompletion.length,
+              suppressedCreatePlan: suppressCreatePlan,
+              bufferedCreatePlan: Boolean(bufferedPlanCall),
+            },
+            msg.data.sessionId,
+          );
+        }
         if (smallPlanRequired) {
           const salvaged =
             bufferedPlanCall &&
@@ -877,6 +945,10 @@ export async function* llmStreamChat(
             `akho small-plan salvage buffered=${!!bufferedPlanCall} salvaged=${!!salvaged} partialChars=${partialCompletion.length} tools=${completionOptions.tools?.length ?? 0}`,
           );
           if (bufferedPlanCall || salvaged) {
+            recordCreatePlanForObjective(
+              msg.data.sessionId,
+              requestText,
+            );
             yield {
               role: "assistant",
               content: "",
@@ -909,7 +981,7 @@ export async function* llmStreamChat(
         }
       }
       if (
-        smallPlanRequired &&
+        (smallPlanRequired || suppressCreatePlan) &&
         next.value.role === "assistant" &&
         next.value.toolCalls?.some(
           (call) => call.function?.name === "create_plan",
@@ -936,6 +1008,16 @@ export async function* llmStreamChat(
           yield { ...next.value, toolCalls: rest } as ChatMessage;
         }
       } else {
+        if (
+          next.value.role === "assistant" &&
+          next.value.toolCalls?.some(
+            (call) =>
+              call.function?.name === "create_plan" &&
+              validCreatePlanArgs(call.function.arguments ?? ""),
+          )
+        ) {
+          recordCreatePlanForObjective(msg.data.sessionId, requestText);
+        }
         yield next.value;
       }
       pending = gen.next();

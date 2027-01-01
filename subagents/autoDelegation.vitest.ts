@@ -19,6 +19,10 @@ import {
   runAutoDelegationOnce,
   allocateWorkerBudgets,
   fallbackDecompositionPlan,
+  recordCompletedAutoDelegation,
+  recordCreatePlanForObjective,
+  resetObjectiveSuppressionRegistry,
+  shouldSuppressCreatePlanSalvage,
 } from "./autoDelegation";
 
 const complexRequest = [
@@ -1603,5 +1607,49 @@ describe("auto delegation turn identity", () => {
       secondId,
     );
     expect(pair[1].role === "tool" && pair[1].toolCallId).toBe(secondId);
+  });
+});
+
+
+describe("create_plan salvage suppression after completed delegation", () => {
+  it("suppresses salvage for synthesis and same objective with a prior plan, not for a new objective", () => {
+    resetObjectiveSuppressionRegistry();
+    const objective =
+      "Review frontend backend docs separately, cross-check verified evidence, do not edit.";
+    recordCompletedAutoDelegation("session-loop", objective, "completed");
+    expect(
+      shouldSuppressCreatePlanSalvage({
+        sessionId: "session-loop",
+        requestText: objective,
+      }),
+    ).toBe(false);
+    recordCreatePlanForObjective("session-loop", objective);
+    expect(
+      shouldSuppressCreatePlanSalvage({
+        sessionId: "session-loop",
+        requestText: objective,
+      }),
+    ).toBe(true);
+    expect(
+      shouldSuppressCreatePlanSalvage({
+        sessionId: "session-loop",
+        requestText:
+          "Fresh context for plan task 4 of 4 only. Task: Synthesis (task_id: synthesis-2). You are the synthesis coordinator in Act mode. Do not call create_plan. " +
+          objective,
+      }),
+    ).toBe(true);
+    expect(
+      shouldSuppressCreatePlanSalvage({
+        sessionId: "session-loop",
+        requestText: "Review the billing API separately and cross-check it.",
+      }),
+    ).toBe(false);
+    expect(
+      shouldSuppressCreatePlanSalvage({
+        sessionId: "other-session",
+        requestText: objective,
+      }),
+    ).toBe(false);
+    resetObjectiveSuppressionRegistry();
   });
 });

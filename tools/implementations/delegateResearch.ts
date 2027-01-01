@@ -70,7 +70,10 @@ import {
   findLocalSwarmToolCaller,
   isLocalDelegationEligible,
 } from "../../subagents/localDelegationRunner";
-import { allocateWorkerBudgets } from "../../subagents/autoDelegation";
+import {
+  allocateWorkerBudgets,
+  normalizeObjectiveText,
+} from "../../subagents/autoDelegation";
 import {
   globalAdmissionManager,
   requirementFromSnapshot,
@@ -713,36 +716,222 @@ interface PlanRunEntry {
   expiresAt: number;
   resumeCount: number;
   resumeInFlight?: Promise<ContextItem[]>;
+  sessionId?: string;
+  objective?: string;
+  signatures?: string[];
 }
 const planRuns = new Map<string, PlanRunEntry>();
 const seenPlanRunIds = new Map<string, number>();
 
 function planTaskIdentity(planInput: unknown): string | undefined {
   if (!planInput || typeof planInput !== "object") return undefined;
-  const subtasks = (planInput as { subtasks?: unknown }).subtasks;
+  const planRecord = planInput as Record<string, unknown>;
+  const subtasks = planRecord.subtasks;
   if (!Array.isArray(subtasks) || subtasks.length === 0) return undefined;
-  const identity = subtasks.map((task) => {
+  const signatureById = new Map<string, string>();
+  for (const task of subtasks) {
     if (!task || typeof task !== "object") return undefined;
-    const id = (task as { id?: unknown }).id;
-    const objective = (task as { objective?: unknown }).objective;
-    const taskRecord = task as Record<string, unknown>;
-    return typeof id === "string" && typeof objective === "string"
-      ? [
-          id,
-          objective,
-          Array.isArray(taskRecord.dependencies)
-            ? taskRecord.dependencies
-            : [],
-          Array.isArray(taskRecord.requiredReadCapabilities)
-            ? taskRecord.requiredReadCapabilities
-            : [],
-          typeof taskRecord.risk === "string" ? taskRecord.risk : "",
-        ]
-      : undefined;
+    const record = task as Record<string, unknown>;
+    const title =
+      typeof record.title === "string" ? record.title : "";
+    const objective =
+      typeof record.objective === "string" ? record.objective : "";
+    if (!title && !objective) return undefined;
+    if (typeof record.id === "string") {
+      signatureById.set(
+        record.id,
+        normalizeObjectiveText(`${title} ${objective}`),
+      );
+    }
+  }
+  const signatures = subtasks.map((task) => {
+    const record = task as Record<string, unknown>;
+    const title = typeof record.title === "string" ? record.title : "";
+    const objective =
+      typeof record.objective === "string" ? record.objective : "";
+    const dependencies = (
+      Array.isArray(record.dependencies) ? record.dependencies : []
+    )
+      .map((dep) =>
+        typeof dep === "string"
+          ? (signatureById.get(dep) ?? normalizeObjectiveText(dep))
+          : "",
+      )
+      .sort();
+    return JSON.stringify([
+      normalizeObjectiveText(`${title} ${objective}`),
+      dependencies,
+      Array.isArray(record.requiredReadCapabilities)
+        ? [...record.requiredReadCapabilities].sort()
+        : [],
+      typeof record.risk === "string" ? record.risk : "",
+    ]);
   });
-  return identity.every((entry) => entry !== undefined)
-    ? JSON.stringify(identity)
-    : undefined;
+  const objective =
+    typeof planRecord.objective === "string" ? planRecord.objective : "";
+  // Regenerated task ids must not defeat idempotency: identity is
+  // the session objective plus task titles and objectives, with
+  // dependencies resolved to task signatures instead of raw ids.
+  return JSON.stringify([
+    normalizeObjectiveText(objective),
+    signatures.sort(),
+  ]);
+}
+
+function remapSnapshotIds(
+  items: ContextItem[],
+  planInput: unknown,
+  toolCallId: string | undefined,
+): ContextItem[] {
+  const parsed = parseSnapshotItems(items);
+  if (!parsed || !planInput || typeof planInput !== "object") {
+    return withToolCallId(items, toolCallId);
+  }
+  const subtasks = (planInput as { subtasks?: unknown }).subtasks;
+  const workers = Array.isArray(parsed.workers) ? parsed.workers : [];
+  if (!Array.isArray(subtasks) || subtasks.length !== workers.length) {
+    return withToolCallId(items, toolCallId);
+  }
+  const used = new Set<number>();
+  const idMap = new Map<string, string>();
+  const remappedWorkers = workers.map(
+    (worker: Record<string, unknown>, index: number) => {
+      const fleet = (worker.fleet ?? {}) as Record<string, unknown>;
+      const workerSignature = normalizeObjectiveText(
+        `${typeof fleet.task === "string" ? fleet.task : ""} ${typeof worker.title === "string" ? worker.title : ""}`,
+      );
+      let match = subtasks.findIndex((task, taskIndex) => {
+        if (used.has(taskIndex) || !task || typeof task !== "object") {
+          return false;
+        }
+        const record = task as Record<string, unknown>;
+        const signature = normalizeObjectiveText(
+          `${typeof record.title === "string" ? record.title : ""} ${typeof record.objective === "string" ? record.objective : ""}`,
+        );
+        return (
+          signature.length > 0 &&
+          (workerSignature.includes(signature) ||
+            signature.includes(workerSignature))
+        );
+      });
+      if (match < 0) match = used.has(index) ? -1 : index;
+      if (match < 0) return worker;
+      used.add(match);
+      const newId = (subtasks[match] as Record<string, unknown>).id;
+      if (typeof newId !== "string") return worker;
+      if (typeof worker.workerId === "string") {
+        idMap.set(worker.workerId, newId);
+      }
+      return {
+        ...worker,
+        workerId: newId,
+        subtaskId: newId,
+        ...(worker.fleet
+          ? { fleet: { ...fleet, agentId: newId } }
+          : {}),
+      };
+    },
+  );
+  const synthesisState = parsed.synthesisState as
+    | Record<string, unknown>
+    | undefined;
+  const remapped = {
+    ...parsed,
+    ...(toolCallId ? { toolCallId } : {}),
+    workers: remappedWorkers,
+    ...(synthesisState
+      ? {
+          synthesisState: {
+            ...synthesisState,
+            subtasks: (
+              Array.isArray(synthesisState.subtasks)
+                ? synthesisState.subtasks
+                : []
+            ).map((task: Record<string, unknown>) => ({
+              ...task,
+              id:
+                typeof task.id === "string"
+                  ? (idMap.get(task.id) ?? task.id)
+                  : task.id,
+            })),
+            ...synthesisDependencies(
+              remappedWorkers as Array<Record<string, unknown>>,
+            ),
+          },
+        }
+      : {}),
+  };
+  return [{ ...items[0], content: JSON.stringify(remapped) }, ...items.slice(1)];
+}
+
+function planIdentityParts(
+  planInput: unknown,
+): { objective: string; signatures: string[] } | undefined {
+  if (!planInput || typeof planInput !== "object") return undefined;
+  const record = planInput as Record<string, unknown>;
+  const subtasks = record.subtasks;
+  if (!Array.isArray(subtasks) || subtasks.length === 0) return undefined;
+  const signatures = subtasks.map((task) => {
+    if (!task || typeof task !== "object") return "";
+    const taskRecord = task as Record<string, unknown>;
+    return normalizeObjectiveText(
+      `${typeof taskRecord.title === "string" ? taskRecord.title : ""} ${typeof taskRecord.objective === "string" ? taskRecord.objective : ""}`,
+    );
+  });
+  if (signatures.some((signature) => !signature)) return undefined;
+  return {
+    objective: normalizeObjectiveText(
+      typeof record.objective === "string" ? record.objective : "",
+    ),
+    signatures,
+  };
+}
+
+function tokenOverlap(a: string, b: string): number {
+  const left = new Set(a.split(/\s+/).filter(Boolean));
+  const right = new Set(b.split(/\s+/).filter(Boolean));
+  if (left.size === 0 || right.size === 0) return 0;
+  const shared = [...left].filter((token) => right.has(token)).length;
+  return shared / Math.min(left.size, right.size);
+}
+
+function fuzzyPlanEntry(
+  sessionId: string,
+  planInput: unknown,
+): PlanRunEntry | undefined {
+  const parts = planIdentityParts(planInput);
+  if (!parts) return undefined;
+  const now = Date.now();
+  for (const entry of new Set(planRuns.values())) {
+    if (
+      entry.sessionId !== sessionId ||
+      entry.expiresAt <= now ||
+      !entry.signatures ||
+      entry.signatures.length !== parts.signatures.length
+    ) {
+      continue;
+    }
+    if (
+      parts.objective &&
+      entry.objective &&
+      tokenOverlap(parts.objective, entry.objective) < 0.5
+    ) {
+      continue;
+    }
+    const used = new Set<number>();
+    const matches = parts.signatures.every((signature) => {
+      const index = entry.signatures!.findIndex(
+        (candidate, candidateIndex) =>
+          !used.has(candidateIndex) &&
+          tokenOverlap(signature, candidate) >= 0.5,
+      );
+      if (index < 0) return false;
+      used.add(index);
+      return true;
+    });
+    if (matches) return entry;
+  }
+  return undefined;
 }
 
 function parseSnapshotItems(
@@ -820,11 +1009,19 @@ function uncertainPlanItems(
           },
           subtasks: subtasks.map((task) => ({
             id: task.id,
+            title: task.objective.slice(0, 300) || task.id,
             status: "blocked",
             attempt: 1,
             repairTurns: 0,
             decisionReason: notice.slice(0, 512),
             blockers: [notice.slice(0, 400)],
+          })),
+          completedDependencies: [],
+          blockedDependencies: subtasks.map((task) => ({
+            id: task.id,
+            title: task.objective.slice(0, 300) || task.id,
+            status: "blocked",
+            blocker: notice.slice(0, 512),
           })),
         },
         workers: subtasks.map((task) => ({
@@ -855,6 +1052,63 @@ function uncertainPlanItems(
       }),
     },
   ];
+}
+
+
+function synthesisDependencies(
+  workers: Array<Record<string, unknown>>,
+): {
+  completedDependencies: Array<{ id: string; title: string }>;
+  blockedDependencies: Array<{
+    id: string;
+    title: string;
+    status: string;
+    blocker: string;
+  }>;
+} {
+  const completedDependencies: Array<{ id: string; title: string }> = [];
+  const blockedDependencies: Array<{
+    id: string;
+    title: string;
+    status: string;
+    blocker: string;
+  }> = [];
+  for (const worker of workers) {
+    const id =
+      typeof worker.workerId === "string"
+        ? worker.workerId
+        : typeof worker.id === "string"
+          ? worker.id
+          : "";
+    if (!id) continue;
+    const title =
+      (typeof worker.title === "string" && worker.title.trim()
+        ? worker.title
+        : id
+      ).slice(0, 300);
+    const status = typeof worker.status === "string" ? worker.status : "blocked";
+    if (status === "completed") {
+      completedDependencies.push({ id, title });
+    } else {
+      const result = (worker.result ?? {}) as Record<string, unknown>;
+      const fleet = (worker.fleet ?? {}) as Record<string, unknown>;
+      const blockers = Array.isArray(result.blockers)
+        ? result.blockers
+        : Array.isArray(worker.blockers)
+          ? worker.blockers
+          : [];
+      const blocker = (
+        (typeof blockers[0] === "string" && blockers[0]) ||
+        (typeof worker.decisionReason === "string" &&
+          worker.decisionReason) ||
+        (typeof worker.waitingReason === "string" && worker.waitingReason) ||
+        (typeof fleet.blocker === "string" && fleet.blocker) ||
+        `Worker ended with status ${status}.`
+      ).slice(0, 512);
+      blockedDependencies.push({ id, title, status, blocker });
+    }
+  }
+  return { completedDependencies, blockedDependencies };
 }
 
 function mergeResumeItems(
@@ -944,6 +1198,9 @@ function mergeResumeItems(
         repairTurns: sum("repairTurns"),
       },
       subtasks,
+      ...synthesisDependencies(
+        workers as Array<Record<string, unknown>>,
+      ),
     },
     workers,
     notice: notice.slice(0, 2000),
@@ -974,16 +1231,26 @@ async function delegatePlanImpl(
   for (const [storedKey, stored] of planRuns) {
     if (stored.expiresAt <= now) planRuns.delete(storedKey);
   }
-  const existing = planRuns.get(key);
+  const existing =
+    planRuns.get(key) ?? fuzzyPlanEntry(extras.sessionId, planInput);
+  if (existing && !planRuns.has(key)) planRuns.set(key, existing);
   if (existing) {
     if (!options.resume) {
-      return withToolCallId(await existing.promise, extras.toolCallId);
+      return remapSnapshotIds(
+        await existing.promise,
+        planInput,
+        extras.toolCallId,
+      );
     }
     while (existing.resumeInFlight) {
       await existing.resumeInFlight.catch(() => undefined);
     }
     const resumePromise = (async () => {
-      const original = await existing.promise;
+      const original = remapSnapshotIds(
+        await existing.promise,
+        planInput,
+        extras.toolCallId,
+      );
       const parsed = parseSnapshotItems(original);
       const workers = Array.isArray(parsed?.workers) ? parsed.workers : [];
       const retryIds = workers
@@ -1046,6 +1313,9 @@ async function delegatePlanImpl(
     ),
     expiresAt: Number.POSITIVE_INFINITY,
     resumeCount: 0,
+    sessionId: extras.sessionId,
+    objective: planIdentityParts(planInput)?.objective,
+    signatures: planIdentityParts(planInput)?.signatures,
   };
   planRuns.set(key, entry);
   while (planRuns.size > PLAN_RUN_MAX) {
@@ -1248,12 +1518,20 @@ async function delegatePlanImplInner(
             },
             subtasks: fallbackWorkers.map((task) => ({
               id: task.id,
+              title: task.objective.slice(0, 300) || task.id,
               status: "blocked",
               attempt: 0,
               waitingReason: boundedNotice.slice(0, 512),
               repairTurns: 0,
               decisionReason: boundedNotice.slice(0, 512),
               blockers: [boundedNotice.slice(0, 400)],
+            })),
+            completedDependencies: [],
+            blockedDependencies: fallbackWorkers.map((task) => ({
+              id: task.id,
+              title: task.objective.slice(0, 300) || task.id,
+              status: "blocked",
+              blocker: boundedNotice.slice(0, 512),
             })),
           },
           mode: "single-agent",
@@ -2294,6 +2572,11 @@ async function delegatePlanImplInner(
               },
               subtasks: result.synthesis.subtasks.map((subtask) => ({
                 id: subtask.id,
+                title: (
+                  validation.plan.subtasks.find(
+                    (task) => task.id === subtask.id,
+                  )?.objective ?? subtask.id
+                ).slice(0, 300),
                 status: subtask.status,
                 attempt: subtask.attempt,
                 waitingReason: subtask.waitingReason?.slice(0, 512),
@@ -2303,6 +2586,11 @@ async function delegatePlanImplInner(
                   ?.slice(0, 8)
                   .map((blocker) => blocker.slice(0, 400)),
               })),
+              ...synthesisDependencies(
+                snapshot.workers as unknown as Array<
+                  Record<string, unknown>
+                >,
+              ),
             }
           : undefined,
         verification: verification
@@ -2327,11 +2615,17 @@ async function delegatePlanImplInner(
         type: "run_completed",
         payload: {
           status: terminalSnapshot.synthesisState?.status ?? "blocked",
+          synthesisState: terminalSnapshot.synthesisState,
           workersStarted: result.workersStarted,
           notice: notice.slice(0, 512),
           workers: terminalSnapshot.workers.map((worker) => ({
             workerId: worker.workerId,
+            title: worker.title,
             status: worker.status,
+            blocker:
+              worker.result?.blockers[0] ??
+              worker.decisionReason ??
+              worker.waitingReason,
           })),
         },
       });
@@ -2349,6 +2643,7 @@ async function delegatePlanImplInner(
     {
       runId,
       status: terminalSnapshot.synthesisState?.status ?? "blocked",
+      synthesisState: terminalSnapshot.synthesisState,
       workersStarted: result.workersStarted,
       workers: terminalSnapshot.workers.map((worker) => ({
         id: worker.workerId,
