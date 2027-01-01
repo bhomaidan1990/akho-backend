@@ -121,7 +121,13 @@ export function workerMinContextTokens(config: {
 export function measuredCapacityForModel(
   llm: ILLM,
   minContextTokens?: number,
-): { slots?: number; score: number; allocatedTokens: number } {
+): {
+  slots?: number;
+  score: number;
+  allocatedTokens: number;
+  resident: boolean;
+  queueReason?: string;
+} {
   const context = fleetContextForModel({
     llm,
     workerId: "placement",
@@ -131,6 +137,8 @@ export function measuredCapacityForModel(
     slots: context.evidence?.measuredSlots,
     score: context.evidence?.capacityScore ?? 0,
     allocatedTokens: context.allocatedTokens,
+    resident: (context.evidence?.loadedContextTokens ?? 0) > 0,
+    queueReason: context.queueReason,
   };
 }
 
@@ -292,6 +300,8 @@ export function chooseFleetModel(args: {
       const sorted = [...models].sort((a, b) => {
         const measuredA = measuredCapacityForModel(a, args.minContextTokens);
         const measuredB = measuredCapacityForModel(b, args.minContextTokens);
+        const residentRank = (llm: ILLM, measured: typeof measuredA) =>
+          llm === args.selected || measured.resident ? 0 : 1;
         return (
           providerPriorityRank(
             a.providerName,
@@ -305,6 +315,9 @@ export function chooseFleetModel(args: {
               b.origin,
               b.originName,
             ) ||
+          residentRank(a, measuredA) - residentRank(b, measuredB) ||
+          (measuredA.slots === 0 ? 1 : 0) -
+            (measuredB.slots === 0 ? 1 : 0) ||
           measuredB.score - measuredA.score ||
           measuredB.allocatedTokens - measuredA.allocatedTokens ||
           (fleetModelContext(b) ?? 0) - (fleetModelContext(a) ?? 0) ||
@@ -318,7 +331,7 @@ export function chooseFleetModel(args: {
         sorted[0].origin,
         sorted[0].originName,
       );
-      const instances = sorted.filter(
+      const bestRankModels = sorted.filter(
         (llm) =>
           providerPriorityRank(
             llm.providerName,
@@ -327,6 +340,23 @@ export function chooseFleetModel(args: {
             llm.originName,
           ) === bestRank,
       );
+      // Distinct unloaded models on one machine are not replicas:
+      // while a resident instance can serve, round-robin stays on
+      // resident instances instead of loading another model beside
+      // them and failing on VRAM. Zero-slot models likewise never
+      // add phantom capacity while a usable instance exists.
+      const residentModels = bestRankModels.filter(
+        (llm) =>
+          measuredCapacityForModel(llm, args.minContextTokens).resident,
+      );
+      const usableModels = (
+        residentModels.length > 0 ? residentModels : bestRankModels
+      ).filter(
+        (llm) =>
+          measuredCapacityForModel(llm, args.minContextTokens).slots !== 0,
+      );
+      const instances =
+        usableModels.length > 0 ? usableModels : bestRankModels;
       const chosen = instances[assigned % instances.length];
       const measured = measuredCapacityForModel(
         chosen,
@@ -340,7 +370,10 @@ export function chooseFleetModel(args: {
             args.minContextTokens,
           ).slots;
           return (
-            sum + Math.max(1, slots ?? args.capacityForMachine(machine, llm))
+            sum +
+            (slots === 0
+              ? 0
+              : Math.max(1, slots ?? args.capacityForMachine(machine, llm)))
           );
         }, 0),
       );
@@ -429,7 +462,10 @@ export const delegateResearchImpl: ToolImpl = async (args, extras) => {
   if (planArg !== undefined) {
     const planInput =
       typeof planArg === "string" ? safeParseJson(planArg) : planArg;
-    return delegatePlanImpl(planInput, extras);
+    const resume =
+      (args as Record<string, unknown>).resume === true ||
+      extras.internalOptions?.retryFailedWorkers === true;
+    return delegatePlanImpl(planInput, extras, { resume });
   }
   const tasks = parseDelegateTasks(args);
   if (tasks.length === 0) {
@@ -667,33 +703,351 @@ interface DelegatePlanOptions {
   journal?: WorkerJournal;
   journalError?: string;
   skipJournalSetup?: boolean;
+  resume?: boolean;
 }
 
 const PLAN_RUN_TTL_MS = 30 * 60 * 1000;
 const PLAN_RUN_MAX = 32;
-const planRuns = new Map<
-  string,
-  { promise: Promise<ContextItem[]>; expiresAt: number }
->();
+interface PlanRunEntry {
+  promise: Promise<ContextItem[]>;
+  expiresAt: number;
+  resumeCount: number;
+  resumeInFlight?: Promise<ContextItem[]>;
+}
+const planRuns = new Map<string, PlanRunEntry>();
 const seenPlanRunIds = new Map<string, number>();
+
+function planTaskIdentity(planInput: unknown): string | undefined {
+  if (!planInput || typeof planInput !== "object") return undefined;
+  const subtasks = (planInput as { subtasks?: unknown }).subtasks;
+  if (!Array.isArray(subtasks) || subtasks.length === 0) return undefined;
+  const identity = subtasks.map((task) => {
+    if (!task || typeof task !== "object") return undefined;
+    const id = (task as { id?: unknown }).id;
+    const objective = (task as { objective?: unknown }).objective;
+    const taskRecord = task as Record<string, unknown>;
+    return typeof id === "string" && typeof objective === "string"
+      ? [
+          id,
+          objective,
+          Array.isArray(taskRecord.dependencies)
+            ? taskRecord.dependencies
+            : [],
+          Array.isArray(taskRecord.requiredReadCapabilities)
+            ? taskRecord.requiredReadCapabilities
+            : [],
+          typeof taskRecord.risk === "string" ? taskRecord.risk : "",
+        ]
+      : undefined;
+  });
+  return identity.every((entry) => entry !== undefined)
+    ? JSON.stringify(identity)
+    : undefined;
+}
+
+function parseSnapshotItems(
+  items: ContextItem[],
+): Record<string, unknown> | undefined {
+  try {
+    const parsed = JSON.parse(items[0]?.content ?? "") as unknown;
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function withToolCallId(
+  items: ContextItem[],
+  toolCallId: string | undefined,
+): ContextItem[] {
+  const parsed = parseSnapshotItems(items);
+  if (!parsed || !toolCallId || parsed.toolCallId === toolCallId) {
+    return items;
+  }
+  return [
+    {
+      ...items[0],
+      content: JSON.stringify({ ...parsed, toolCallId }),
+    },
+    ...items.slice(1),
+  ];
+}
+
+function uncertainPlanItems(
+  planInput: unknown,
+  extras: Parameters<ToolImpl>[1],
+  error: unknown,
+): ContextItem[] {
+  const notice =
+    `Plan dispatch outcome is uncertain (${error instanceof Error ? error.message : String(error)}). ` +
+    "Workers may already have started, so the same plan was not redispatched. Use Resume to retry only non-completed subtasks.";
+  const subtasks =
+    planInput &&
+    typeof planInput === "object" &&
+    Array.isArray((planInput as { subtasks?: unknown }).subtasks)
+      ? ((planInput as { subtasks: unknown[] }).subtasks.filter(
+          (task): task is { id: string; objective: string } =>
+            task !== null &&
+            typeof task === "object" &&
+            typeof (task as { id?: unknown }).id === "string" &&
+            typeof (task as { objective?: unknown }).objective === "string",
+        ) as { id: string; objective: string }[])
+      : [];
+  const runId = `plan-${extras.toolCallId ?? "uncertain"}`;
+  return [
+    {
+      name: "Delegate Research",
+      description:
+        "Plan dispatch blocked. Report the uncertainty, never present the plan as completed.",
+      content: JSON.stringify({
+        runId,
+        sessionId: extras.sessionId,
+        toolCallId: extras.toolCallId,
+        createdAt: Date.now(),
+        status: "blocked",
+        synthesis: notice,
+        synthesisState: {
+          status: "blocked",
+          objective: "Decomposition plan",
+          totals: {
+            contextTokens: 0,
+            toolCalls: 0,
+            tokens: 0,
+            wallMs: 0,
+            repairTurns: 0,
+          },
+          subtasks: subtasks.map((task) => ({
+            id: task.id,
+            status: "blocked",
+            attempt: 1,
+            repairTurns: 0,
+            decisionReason: notice.slice(0, 512),
+            blockers: [notice.slice(0, 400)],
+          })),
+        },
+        workers: subtasks.map((task) => ({
+          workerId: task.id,
+          subtaskId: task.id,
+          attempt: 1,
+          runId,
+          title: task.objective.slice(0, 80) || task.id,
+          status: "blocked",
+          modelTitle: "Not assigned",
+          modelLocation: "Not assigned",
+          elapsedMs: 0,
+          tokensUsed: 0,
+          contextTokens: 0,
+          toolsAllowed: [],
+          toolsCalled: [],
+          validationFailures: 0,
+          waitingReason: notice.slice(0, 512),
+          repairAttempts: 0,
+          decisionReason: notice.slice(0, 512),
+          result: emptyWorkerResult("blocked", notice, [
+            notice.slice(0, 400),
+          ]),
+          mode: "read",
+        })),
+        notice: notice.slice(0, 2000),
+        workersStarted: 0,
+      }),
+    },
+  ];
+}
+
+function mergeResumeItems(
+  original: ContextItem[],
+  retry: ContextItem[],
+  toolCallId: string | undefined,
+): ContextItem[] {
+  const orig = parseSnapshotItems(original);
+  const next = parseSnapshotItems(retry);
+  if (!orig || !next) return withToolCallId(retry, toolCallId);
+  const retryWorkers = new Map(
+    (Array.isArray(next.workers) ? next.workers : []).map(
+      (worker: Record<string, unknown>) => [worker.workerId, worker],
+    ),
+  );
+  const workers = (
+    Array.isArray(orig.workers) ? orig.workers : []
+  ).map((worker: Record<string, unknown>) => {
+    const retried = retryWorkers.get(worker.workerId);
+    if (!retried) return worker;
+    return {
+      ...retried,
+      runId: orig.runId,
+      attempt:
+        (typeof worker.attempt === "number" ? worker.attempt : 1) +
+        (typeof retried.attempt === "number" ? retried.attempt : 1),
+    };
+  });
+  const completed = workers.filter(
+    (worker: Record<string, unknown>) => worker.status === "completed",
+  ).length;
+  const status =
+    workers.length > 0 && completed === workers.length
+      ? "completed"
+      : completed > 0
+        ? "partial"
+        : workers.some(
+              (worker: Record<string, unknown>) =>
+                worker.status === "blocked",
+            )
+          ? "blocked"
+          : "failed";
+  const origState = (orig.synthesisState ?? {}) as Record<string, unknown>;
+  const nextState = (next.synthesisState ?? {}) as Record<string, unknown>;
+  const retrySubtasks = new Map(
+    (Array.isArray(nextState.subtasks) ? nextState.subtasks : []).map(
+      (task: Record<string, unknown>) => [task.id, task],
+    ),
+  );
+  const subtasks = (
+    Array.isArray(origState.subtasks) ? origState.subtasks : []
+  ).map((task: Record<string, unknown>) => {
+    const retried = retrySubtasks.get(task.id);
+    if (!retried) return task;
+    return {
+      ...retried,
+      attempt:
+        (typeof task.attempt === "number" ? task.attempt : 0) +
+        (typeof retried.attempt === "number" ? retried.attempt : 0),
+    };
+  });
+  const totalsOf = (state: Record<string, unknown>) =>
+    (state.totals ?? {}) as Record<string, number>;
+  const origTotals = totalsOf(origState);
+  const nextTotals = totalsOf(nextState);
+  const sum = (key: string) => (origTotals[key] ?? 0) + (nextTotals[key] ?? 0);
+  const retriedIds = [...retryWorkers.keys()].join(", ");
+  const notice =
+    `Resume retried only non-completed subtasks (${retriedIds}); completed evidence preserved. ` +
+    `Status ${status}. ${typeof next.notice === "string" ? next.notice : ""}`;
+  const merged = {
+    ...orig,
+    toolCallId: toolCallId ?? orig.toolCallId,
+    status,
+    synthesis: (
+      `Resume synthesis (${status}): retried ${retriedIds}; completed evidence preserved. ` +
+      (typeof next.synthesis === "string" ? next.synthesis : "")
+    ).slice(0, 20000),
+    synthesisState: {
+      ...origState,
+      status,
+      totals: {
+        contextTokens: sum("contextTokens"),
+        toolCalls: sum("toolCalls"),
+        tokens: sum("tokens"),
+        wallMs: sum("wallMs"),
+        repairTurns: sum("repairTurns"),
+      },
+      subtasks,
+    },
+    workers,
+    notice: notice.slice(0, 2000),
+    workersStarted:
+      (typeof orig.workersStarted === "number" ? orig.workersStarted : 0) +
+      (typeof next.workersStarted === "number" ? next.workersStarted : 0),
+  };
+  return [{ ...retry[0], content: JSON.stringify(merged) }];
+}
 
 async function delegatePlanImpl(
   planInput: unknown,
   extras: Parameters<ToolImpl>[1],
   options: DelegatePlanOptions = {},
 ): Promise<ContextItem[]> {
-  if (!extras.sessionId || !extras.toolCallId || options.runId) {
+  if (!extras.sessionId || options.runId) {
     return delegatePlanImplInner(planInput, extras, options);
   }
-  const key = `${extras.sessionId}:${extras.toolCallId}:${options.planVersion ?? 1}:${JSON.stringify(planInput)}`;
+  // Durable idempotency is keyed by session plus the stable task
+  // set, never by tool call id: reload, resume packets, and model
+  // retries mint new tool call ids for the same plan and must not
+  // redispatch running or completed workers.
+  const identity = planTaskIdentity(planInput);
+  const key = identity
+    ? `${extras.sessionId}:plan:${identity}`
+    : `${extras.sessionId}:${extras.toolCallId ?? ""}:${options.planVersion ?? 1}:${JSON.stringify(planInput)}`;
   const now = Date.now();
   for (const [storedKey, stored] of planRuns) {
     if (stored.expiresAt <= now) planRuns.delete(storedKey);
   }
   const existing = planRuns.get(key);
-  if (existing) return existing.promise;
-  const promise = delegatePlanImplInner(planInput, extras, options);
-  planRuns.set(key, { promise, expiresAt: Number.POSITIVE_INFINITY });
+  if (existing) {
+    if (!options.resume) {
+      return withToolCallId(await existing.promise, extras.toolCallId);
+    }
+    while (existing.resumeInFlight) {
+      await existing.resumeInFlight.catch(() => undefined);
+    }
+    const resumePromise = (async () => {
+      const original = await existing.promise;
+      const parsed = parseSnapshotItems(original);
+      const workers = Array.isArray(parsed?.workers) ? parsed.workers : [];
+      const retryIds = workers
+        .filter(
+          (worker: Record<string, unknown>) =>
+            worker.status !== "completed",
+        )
+        .map(
+          (worker: Record<string, unknown>) =>
+            (worker.subtaskId ?? worker.workerId) as string,
+        )
+        .filter((id) => typeof id === "string");
+      if (retryIds.length === 0) {
+        return withToolCallId(original, extras.toolCallId);
+      }
+      const planRecord = planInput as {
+        subtasks?: Record<string, unknown>[];
+      };
+      const retryPlan = {
+        ...(planInput as Record<string, unknown>),
+        subtasks: (planRecord.subtasks ?? [])
+          .filter((task) => retryIds.includes(task.id as string))
+          .map((task) => ({
+            ...task,
+            dependencies: (
+              Array.isArray(task.dependencies) ? task.dependencies : []
+            ).filter((dep) => retryIds.includes(dep as string)),
+          })),
+      };
+      if (retryPlan.subtasks.length === 0) {
+        return withToolCallId(original, extras.toolCallId);
+      }
+      existing.resumeCount += 1;
+      const retry = await delegatePlanImplInner(retryPlan, extras, {
+        ...options,
+        resume: false,
+        runId: `${typeof parsed?.runId === "string" ? parsed.runId : "plan"}-resume-${existing.resumeCount}`,
+      });
+      const merged = mergeResumeItems(original, retry, extras.toolCallId);
+      existing.promise = Promise.resolve(merged);
+      existing.expiresAt = Date.now() + PLAN_RUN_TTL_MS;
+      return merged;
+    })();
+    existing.resumeInFlight = resumePromise;
+    try {
+      return await resumePromise;
+    } finally {
+      if (existing.resumeInFlight === resumePromise) {
+        existing.resumeInFlight = undefined;
+      }
+    }
+  }
+  const inner = delegatePlanImplInner(planInput, extras, options);
+  const entry: PlanRunEntry = {
+    // Duplicates await a settled blocked snapshot on uncertain
+    // failure instead of redispatching; the first caller still
+    // sees the original error below.
+    promise: inner.catch((error) =>
+      uncertainPlanItems(planInput, extras, error),
+    ),
+    expiresAt: Number.POSITIVE_INFINITY,
+    resumeCount: 0,
+  };
+  planRuns.set(key, entry);
   while (planRuns.size > PLAN_RUN_MAX) {
     const oldest = [...planRuns.entries()].find(
       ([storedKey, stored]) =>
@@ -703,14 +1057,24 @@ async function delegatePlanImpl(
     planRuns.delete(oldest);
   }
   try {
-    const result = await promise;
-    const stored = planRuns.get(key);
-    if (stored?.promise === promise) {
-      stored.expiresAt = Date.now() + PLAN_RUN_TTL_MS;
+    const result = await inner;
+    const parsed = parseSnapshotItems(result);
+    if (
+      parsed?.mode === "single-agent" &&
+      parsed.workersStarted === 0 &&
+      planRuns.get(key) === entry
+    ) {
+      // No worker started, so a later call may safely retry after
+      // configuration or tool availability changes.
+      planRuns.delete(key);
+    } else if (planRuns.get(key) === entry) {
+      entry.expiresAt = Date.now() + PLAN_RUN_TTL_MS;
     }
     return result;
   } catch (error) {
-    if (planRuns.get(key)?.promise === promise) planRuns.delete(key);
+    if (planRuns.get(key) === entry) {
+      entry.expiresAt = Date.now() + PLAN_RUN_TTL_MS;
+    }
     throw error;
   }
 }
@@ -844,7 +1208,7 @@ async function delegatePlanImplInner(
             subtaskId: task.id,
             attempt: 1,
             runId: fallbackRunId,
-            title: task.objective.slice(0, 80),
+            title: task.objective.slice(0, 80) || task.id,
             status: "blocked",
             modelTitle: "Not assigned",
             modelLocation: "Not assigned",
@@ -862,7 +1226,9 @@ async function delegatePlanImplInner(
             ]),
             mode: "read",
           })),
-          synthesis: {
+          status: "blocked",
+          synthesis: boundedNotice,
+          synthesisState: {
             status: "blocked",
             objective:
               repairedPlan &&
@@ -1261,7 +1627,12 @@ async function delegatePlanImplInner(
       const rawStatus =
         live && record?.status === "running" ? live.status : status;
       const effectiveStatus: WorkerStatus =
-        rawStatus === "completed" && result && result.status !== "completed"
+        result &&
+        rawStatus !== "queued" &&
+        rawStatus !== "running" &&
+        rawStatus !== "cancelling" &&
+        rawStatus !== "interrupted" &&
+        result.status !== rawStatus
           ? result.status
           : rawStatus;
       const provenance = result?.provenance;
@@ -1337,14 +1708,15 @@ async function delegatePlanImplInner(
         subtaskId: task.id,
         attempt: Math.max(1, record?.attempt ?? 1),
         runId,
-        title: task.objective.slice(0, 80),
+        title: task.objective.slice(0, 80) || task.id,
         status: effectiveStatus,
-        modelTitle: (
-          live?.modelTitle ??
-          workerLlm?.title ??
-          workerLlm?.model ??
-          "Not assigned"
-        ).slice(0, 300),
+        modelTitle:
+          (
+            live?.modelTitle ??
+            workerLlm?.title ??
+            workerLlm?.model ??
+            "Not assigned"
+          ).slice(0, 300) || "Not assigned",
         modelLocation: (
           live?.modelLocation ??
           (workerLlm ? modelLocation(workerLlm) : "Not assigned")
@@ -1454,7 +1826,9 @@ async function delegatePlanImplInner(
       workers: WorkerSnapshot[];
       notice: string;
       workersStarted: number;
-      synthesis?: { status: string };
+      status?: string;
+      synthesis?: string;
+      synthesisState?: { status: string };
     },
   ): string => {
     const snapshot = terminal ?? buildSnapshot();
@@ -1630,6 +2004,16 @@ async function delegatePlanImplInner(
           return [];
         }
         const assignment = await resolveTaskAssignment(task, records);
+        const measured = measuredCapacityForModel(
+          assignment.llm,
+          workerMinContextTokens(extras.config),
+        );
+        if (measured.slots === 0 && !measured.resident) {
+          throw new Error(
+            measured.queueReason ??
+              `Worker blocked before submission: ${assignment.llm.title ?? assignment.llm.model} has no measured slot at ${workerMinContextTokens(extras.config)} tokens beside resident models. No dispatch was made to an endpoint that cannot fit weights plus KV in free VRAM.`,
+          );
+        }
         if (!assignment.capacitySnapshot) {
           throw new Error(
             `No capacity snapshot for selected worker model ${assignment.llm.title ?? assignment.llm.model}.`,
@@ -1872,7 +2256,9 @@ async function delegatePlanImplInner(
   ).slice(0, 2000);
   const terminalSnapshot = {
     ...snapshot,
-        synthesis: result.synthesis
+        status: result.synthesis?.status ?? "blocked",
+        synthesis: (result.synthesis?.text ?? notice).slice(0, 20000),
+        synthesisState: result.synthesis
           ? {
               status: result.synthesis.status,
               objective: result.synthesis.objective.slice(0, 600),
@@ -1940,7 +2326,7 @@ async function delegatePlanImplInner(
         runId,
         type: "run_completed",
         payload: {
-          status: terminalSnapshot.synthesis?.status ?? "blocked",
+          status: terminalSnapshot.synthesisState?.status ?? "blocked",
           workersStarted: result.workersStarted,
           notice: notice.slice(0, 512),
           workers: terminalSnapshot.workers.map((worker) => ({
@@ -1962,7 +2348,7 @@ async function delegatePlanImplInner(
     "decomposition.plan.completed",
     {
       runId,
-      status: terminalSnapshot.synthesis?.status ?? "blocked",
+      status: terminalSnapshot.synthesisState?.status ?? "blocked",
       workersStarted: result.workersStarted,
       workers: terminalSnapshot.workers.map((worker) => ({
         id: worker.workerId,
@@ -2220,7 +2606,7 @@ async function delegateReplanImpl(
         subtaskId: task.id,
         attempt: 1,
         runId,
-        title: task.objective.slice(0, 80),
+        title: task.objective.slice(0, 80) || task.id,
         status: "queued" as const,
         modelTitle: extras.llm.title ?? extras.llm.model,
         modelLocation: modelLocation(extras.llm),

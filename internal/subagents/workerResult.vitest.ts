@@ -513,3 +513,83 @@ describe("worker fleet context allocation", () => {
     expect(ctx.evidence?.measuredSlots).toBe(1);
   });
 });
+
+describe("unloaded model VRAM admission", () => {
+  it("queues an unloaded candidate whose weights plus KV exceed free VRAM beside resident models", () => {
+    const unloaded = allocateWorkerFleetContext({
+      endpointId: "ep",
+      deviceId: "gpu0",
+      modelId: "large",
+      workerId: "docs",
+      runId: "run",
+      provider: "llamarack",
+      trainedContextTokens: 262144,
+      vramTotalMiB: 20475,
+      vramFreeMiB: 17670,
+      modelWeightsMiB: 19000,
+      kvCacheBytesPerToken: 65536,
+      parallelSlots: 1,
+      activeSlots: 0,
+    });
+    expect(unloaded.allocatedTokens).toBe(32768);
+    expect(unloaded.evidence?.measuredSlots).toBe(0);
+    expect(unloaded.queued).toBe(true);
+    const resident = allocateWorkerFleetContext({
+      endpointId: "ep",
+      deviceId: "gpu0",
+      modelId: "small",
+      workerId: "frontend",
+      runId: "run",
+      provider: "llamarack",
+      trainedContextTokens: 32768,
+      loadedContextTokens: 32768,
+      vramTotalMiB: 20475,
+      vramFreeMiB: 17670,
+      modelWeightsMiB: 1200,
+      kvCacheBytesPerToken: 32768,
+      parallelSlots: 1,
+      activeSlots: 0,
+    });
+    expect(resident.evidence?.measuredSlots).toBe(1);
+  });
+  it("parses a partial snapshot with string synthesis and typed synthesisState", () => {
+    const snapshot = parseWorkerRunSnapshot(
+      JSON.stringify({
+        runId: "run-1",
+        sessionId: "s1",
+        toolCallId: "t1",
+        createdAt: 1,
+        status: "partial",
+        synthesis: "partial synthesis text",
+        synthesisState: {
+          status: "partial",
+          objective: "Review",
+          totals: {
+            contextTokens: 0,
+            toolCalls: 0,
+            tokens: 0,
+            wallMs: 0,
+            repairTurns: 0,
+          },
+          subtasks: [
+            { id: "a", status: "completed", attempt: 1, repairTurns: 0 },
+            {
+              id: "b",
+              status: "failed",
+              attempt: 1,
+              repairTurns: 0,
+              blockers: ["insufficient usable VRAM"],
+            },
+          ],
+        },
+        workersStarted: 2,
+        workers: [],
+      }),
+    );
+    expect(snapshot?.status).toBe("partial");
+    expect(snapshot?.synthesis).toBe("partial synthesis text");
+    expect(snapshot?.synthesisState?.subtasks[1].blockers).toEqual([
+      "insufficient usable VRAM",
+    ]);
+  });
+});

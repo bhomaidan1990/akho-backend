@@ -274,8 +274,20 @@ function parseDispatchItems(
       failures.push("dispatch: no workers started");
       notSettled = notSettled ?? "not-started";
     }
-    const synthesis = parsed.synthesis as { status?: string } | undefined;
-    if (synthesis?.status) {
+    const synthesisState = parsed.synthesisState as
+      | { status?: string }
+      | undefined;
+    const synthesisObject =
+      parsed.synthesis && typeof parsed.synthesis === "object"
+        ? (parsed.synthesis as { status?: string })
+        : undefined;
+    const synthesis = {
+      status:
+        (typeof parsed.status === "string" ? parsed.status : undefined) ??
+        synthesisState?.status ??
+        synthesisObject?.status,
+    };
+    if (synthesis.status) {
       synthesisStatus = synthesis.status;
       if (synthesis.status !== "completed") {
         failures.push(`synthesis: ${synthesis.status}`);
@@ -414,7 +426,9 @@ function synthesizedSnapshotText(args: {
       result: emptyWorkerResult(status, notice, failures.map((failure) => failure.slice(0, 400))),
       mode: "read",
     })),
-    synthesis: {
+    status: synthesisStatus,
+    synthesis: notice,
+    synthesisState: {
       status: synthesisStatus,
       objective,
       totals: {
@@ -458,7 +472,13 @@ function validatedSnapshotText(args: {
   if (args.items.length !== 1) return undefined;
   const content = args.items[0].content;
   const snapshot = parseWorkerRunSnapshot(content);
-  if (!snapshot?.synthesis || snapshot.workersStarted === undefined) {
+  const synthesisStatus =
+    snapshot?.status ??
+    snapshot?.synthesisState?.status ??
+    (snapshot?.synthesis && typeof snapshot.synthesis === "object"
+      ? snapshot.synthesis.status
+      : undefined);
+  if (!synthesisStatus || snapshot?.workersStarted === undefined) {
     return undefined;
   }
   if (args.toolCallId && snapshot.toolCallId !== args.toolCallId) {
@@ -518,7 +538,13 @@ function validatedSnapshotText(args: {
         : snapshot.workers.some((worker) => worker.status === "blocked")
           ? "blocked"
           : "failed";
-  if (snapshot.synthesis.status !== derived) return undefined;
+  if (synthesisStatus !== derived) return undefined;
+  if (
+    snapshot.synthesisState &&
+    snapshot.synthesisState.status !== derived
+  ) {
+    return undefined;
+  }
   const parsed = JSON.parse(content) as Record<string, unknown>;
   parsed.autoDelegation = {
     outcome: args.outcome,

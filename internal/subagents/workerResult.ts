@@ -256,8 +256,9 @@ export function emptyWorkerResult(
     findings: [],
     filesRead: [],
     blockers: blockers
-      .slice(0, RESULT_CAPS.maxBlockers)
-      .map((blocker) => blocker.slice(0, RESULT_CAPS.blockerChars)),
+      .map((blocker) => blocker.slice(0, RESULT_CAPS.blockerChars))
+      .filter((blocker) => blocker.trim().length > 0)
+      .slice(0, RESULT_CAPS.maxBlockers),
     ...(provenance ? { provenance } : {}),
   };
 }
@@ -289,10 +290,16 @@ export function capWorkerResult(input: WorkerResult): WorkerResult {
   };
 
   const findings = input.findings
+    .filter((finding) => finding.claim.trim().length > 0)
     .slice(0, RESULT_CAPS.maxFindings)
     .map((finding) => ({
       claim: cap(finding.claim, RESULT_CAPS.claimChars),
       evidence: finding.evidence
+        .filter(
+          (evidence) =>
+            evidence.path.trim().length > 0 &&
+            evidence.observation.trim().length > 0,
+        )
         .slice(0, RESULT_CAPS.maxEvidencePerFinding)
         .map((evidence) => ({
           path: cap(evidence.path, RESULT_CAPS.pathChars),
@@ -313,9 +320,11 @@ export function capWorkerResult(input: WorkerResult): WorkerResult {
     summary: cap(input.summary, RESULT_CAPS.summaryChars),
     findings,
     filesRead: [...new Set(input.filesRead)]
+      .filter((path) => path.trim().length > 0)
       .slice(0, RESULT_CAPS.maxFilesRead)
       .map((path) => cap(path, RESULT_CAPS.pathChars)),
     blockers: input.blockers
+      .filter((blocker) => blocker.trim().length > 0)
       .slice(0, RESULT_CAPS.maxBlockers)
       .map((blocker) => cap(blocker, RESULT_CAPS.blockerChars)),
     ...(input.provenance ? { provenance: input.provenance } : {}),
@@ -716,6 +725,7 @@ export function measuredContextSlots(args: {
   vramPerSlotMiB?: number;
   parallelSlots?: number;
   activeSlots?: number;
+  resident?: boolean;
 }): {
   kvCacheMiBPerSlot?: number;
   requiredVramMiBPerSlot?: number;
@@ -745,9 +755,21 @@ export function measuredContextSlots(args: {
     );
   }
   if (requiredVramMiBPerSlot && args.vramFreeMiB !== undefined) {
+    const free = Math.max(0, args.vramFreeMiB);
+    // An unloaded candidate must fit weights plus KV in free VRAM
+    // beside resident models; resident weights are already counted
+    // in used VRAM, so only KV bounds additional resident slots.
     candidates.push(
-      countTokens(args.activeSlots) +
-        Math.floor(Math.max(0, args.vramFreeMiB) / requiredVramMiBPerSlot),
+      args.resident === false && weights > 0
+        ? free < weights + requiredVramMiBPerSlot
+          ? 0
+          : 1 +
+            Math.floor(
+              (free - weights - requiredVramMiBPerSlot) /
+                requiredVramMiBPerSlot,
+            )
+        : countTokens(args.activeSlots) +
+            Math.floor(free / requiredVramMiBPerSlot),
     );
   }
   const measuredSlots = candidates.length
@@ -846,6 +868,7 @@ export function allocateWorkerFleetContext(args: {
     vramPerSlotMiB: args.vramPerSlotMiB,
     parallelSlots,
     activeSlots,
+    resident: loaded !== undefined,
   });
   // Hard caps: trained max, explicit user window, per-slot window.
   // Ollama can grow num_ctx per request, so its loaded window is
@@ -1324,7 +1347,9 @@ export interface WorkerRunSnapshot {
   toolCallId?: string;
   createdAt: number;
   workers: WorkerSnapshot[];
-  synthesis?: WorkerRunSynthesis;
+  status?: WorkerRunSynthesis["status"];
+  synthesis?: string | WorkerRunSynthesis;
+  synthesisState?: WorkerRunSynthesis;
   verification?: {
     outcome: CheckOutcome;
     checks: Array<{
@@ -1541,52 +1566,57 @@ export const workerSnapshotSchema = z.object({
   applyBlockedReason: z.string().max(1024).optional(),
 });
 
+const workerRunSynthesisSchema = z
+  .object({
+    status: z.enum(["completed", "partial", "blocked", "failed"]),
+    objective: z.string().max(600),
+    totals: z.object({
+      contextTokens: z.number().min(0).max(10_000_000),
+      toolCalls: z.number().int().min(0).max(100_000),
+      tokens: z.number().min(0).max(10_000_000),
+      wallMs: z.number().min(0).max(86_400_000),
+      costUsd: z.number().min(0).max(1_000_000).optional(),
+      repairTurns: z.number().int().min(0).max(32),
+    }),
+    subtasks: z
+      .array(
+        z.object({
+          id: z.string().min(1).max(128),
+          status: z.enum([
+            "pending",
+            "waiting",
+            "queued",
+            "running",
+            "cancelling",
+            "completed",
+            "failed",
+            "cancelled",
+            "timed_out",
+            "budget_exhausted",
+            "blocked",
+            "interrupted",
+          ]),
+          attempt: z.number().int().min(0).max(32),
+          waitingReason: z.string().max(512).optional(),
+          repairTurns: z.number().int().min(0).max(32),
+          decisionReason: z.string().max(512).optional(),
+          blockers: z.array(z.string().max(400)).max(8).optional(),
+        }),
+      )
+      .max(8),
+  });
+
 export const workerRunSnapshotSchema = z.object({
   runId: z.string(),
   sessionId: z.string().optional(),
   toolCallId: z.string().optional(),
   createdAt: z.number(),
   workers: z.array(workerSnapshotSchema),
+  status: z.enum(["completed", "partial", "blocked", "failed"]).optional(),
   synthesis: z
-    .object({
-      status: z.enum(["completed", "partial", "blocked", "failed"]),
-      objective: z.string().max(600),
-      totals: z.object({
-        contextTokens: z.number().min(0).max(10_000_000),
-        toolCalls: z.number().int().min(0).max(100_000),
-        tokens: z.number().min(0).max(10_000_000),
-        wallMs: z.number().min(0).max(86_400_000),
-        costUsd: z.number().min(0).max(1_000_000).optional(),
-        repairTurns: z.number().int().min(0).max(32),
-      }),
-      subtasks: z
-        .array(
-          z.object({
-            id: z.string().min(1).max(128),
-            status: z.enum([
-              "pending",
-              "waiting",
-              "queued",
-              "running",
-              "cancelling",
-              "completed",
-              "failed",
-              "cancelled",
-              "timed_out",
-              "budget_exhausted",
-              "blocked",
-              "interrupted",
-            ]),
-            attempt: z.number().int().min(0).max(32),
-            waitingReason: z.string().max(512).optional(),
-            repairTurns: z.number().int().min(0).max(32),
-            decisionReason: z.string().max(512).optional(),
-            blockers: z.array(z.string().max(400)).max(8).optional(),
-          }),
-        )
-        .max(8),
-    })
+    .union([z.string().max(20000), workerRunSynthesisSchema])
     .optional(),
+  synthesisState: workerRunSynthesisSchema.optional(),
   verification: z
     .object({
       outcome: z.enum(["PASS", "FAIL", "SKIPPED", "NOT RUN"]),

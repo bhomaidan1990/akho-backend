@@ -291,7 +291,9 @@ describe("delegate_research decomposition plan path", () => {
       extras(true, partials, "Deny", false, false, "-seq"),
     );
     const parsed = JSON.parse(items[0].content);
-    expect(parsed.synthesis.status).toBe("blocked");
+    expect(parsed.status).toBe("blocked");
+    expect(typeof parsed.synthesis).toBe("string");
+    expect(parsed.synthesisState.status).toBe("blocked");
     expect(parsed.workersStarted).toBe(1);
     const b = parsed.workers.find(
       (worker: { workerId: string }) => worker.workerId === "b",
@@ -523,7 +525,7 @@ describe("delegate_research decomposition plan path", () => {
 
   it("excludes a model that cannot fit the actual worker output reserve", async () => {
     const { delegateResearchImpl } = await import("./delegateResearch");
-    const state = extras(true, [], "Deny", true) as any;
+    const state = extras(true, [], "Deny", true, false, "-output-reserve") as any;
     const smallContext = {
       ...state.llm,
       title: "Small Context",
@@ -724,7 +726,7 @@ describe("delegate_research decomposition plan path", () => {
 
   it("keeps an unconfigured remote host serial instead of treating the default worker cap as capacity", async () => {
     const { delegateResearchImpl } = await import("./delegateResearch");
-    const state = extras(true, [], "Deny", true) as any;
+    const state = extras(true, [], "Deny", true, false, "-remote-serial") as any;
     let active = 0;
     let maxActive = 0;
     const remote = {
@@ -1094,7 +1096,12 @@ describe("delegate_research exact Plan Act shape", () => {
       "review-backend": "blocked",
       "review-docs": "failed",
     });
-    expect(parsed.synthesis.status).toBe("partial");
+    expect(parsed.status).toBe("partial");
+    expect(typeof parsed.synthesis).toBe("string");
+    expect(parsed.synthesisState.status).toBe("partial");
+    expect(
+      parsed.synthesisState.subtasks.map((task: any) => task.status).sort(),
+    ).toEqual(["blocked", "completed", "failed"]);
     expect(
       parsed.workers.map((worker: any) => worker.fleet?.machine).sort(),
     ).toEqual(["Local", "ai-pc", "ai-pc"]);
@@ -1108,7 +1115,9 @@ describe("delegate_research exact Plan Act shape", () => {
       partials.at(-1)!.contextItems[0].content,
     );
     expect(terminalPartial.runId).toBe(parsed.runId);
-    expect(terminalPartial.synthesis.status).toBe("partial");
+    expect(terminalPartial.status).toBe("partial");
+    expect(typeof terminalPartial.synthesis).toBe("string");
+    expect(terminalPartial.synthesisState.status).toBe("partial");
     expect(terminalPartial.workersStarted).toBe(3);
     expect(terminalPartial.notice).toContain("partial");
     expect(
@@ -1143,6 +1152,51 @@ describe("delegate_research exact Plan Act shape", () => {
     expect(JSON.parse(duplicate[0].content).runId).toBe(parsed.runId);
     expect(calls).toHaveLength(callCount);
     expect(partials).toHaveLength(partialCount);
+    const reloadDuplicate = await delegateResearchImpl(
+      { plan: exactPlan },
+      { ...(state as object), toolCallId: "exact-plan-tool-reload" } as never,
+    );
+    const reloadParsed = JSON.parse(reloadDuplicate[0].content);
+    expect(reloadParsed.runId).toBe(parsed.runId);
+    expect(reloadParsed.toolCallId).toBe("exact-plan-tool-reload");
+    expect(reloadParsed.status).toBe("partial");
+    expect(calls).toHaveLength(callCount);
+    const frontendCalls = calls.filter((call) =>
+      call.endsWith(":frontend"),
+    ).length;
+    liveModels([local, sshA, sshB]);
+    const resumed = await delegateResearchImpl(
+      { plan: exactPlan, resume: true },
+      { ...(state as object), toolCallId: "exact-plan-tool-resume" } as never,
+    );
+    clearLiveModels();
+    const resumedParsed = JSON.parse(resumed[0].content);
+    expect(resumedParsed.toolCallId).toBe("exact-plan-tool-resume");
+    expect(resumedParsed.status).toBe("partial");
+    expect(
+      calls.filter((call) => call.endsWith(":frontend")),
+    ).toHaveLength(frontendCalls);
+    expect(
+      Object.fromEntries(
+        resumedParsed.workers.map((worker: any) => [
+          worker.workerId,
+          worker.attempt,
+        ]),
+      ),
+    ).toEqual({
+      "review-frontend": 1,
+      "review-backend": 2,
+      "review-docs": 2,
+    });
+    expect(
+      resumedParsed.workers.find(
+        (worker: any) => worker.workerId === "review-frontend",
+      ).result,
+    ).toEqual(
+      parsed.workers.find(
+        (worker: any) => worker.workerId === "review-frontend",
+      ).result,
+    );
   });
 });
 
@@ -1841,6 +1895,86 @@ describe("fleet placement balance after idle SSH discovery ages", () => {
         minContextTokens: 32768,
       }),
     ).toBe(local);
+    clearLiveModels();
+  });
+});
+
+describe("fleet placement resident replicas before unloaded distinct models", () => {
+  it("balances local plus two resident SSH replicas and never picks the unloaded large model while resident slots exist", async () => {
+    const { chooseFleetModel } = await import("./delegateResearch");
+    const base = {
+      providerName: "llamarack",
+      capabilities: { tools: true },
+      getConfigurationStatus: () => LLMConfigurationStatuses.VALID,
+      trainedContextLength: 32768,
+      knownContextLength: 32768,
+      loadedContextLength: 32768,
+      effectiveContextLength: 32768,
+      modelWeightsMiB: 1200,
+      kvCacheBytesPerToken: 32768,
+      routing: {
+        parallelSlots: 1,
+        contextPerSlot: 32768,
+        devices: [{ id: "gpu0", vramFreeMiB: 17670, vramTotalMiB: 20475 }],
+      },
+    };
+    const local = {
+      ...base,
+      title: "Resident Local",
+      model: "resident-local",
+      apiBase: "http://llamarack:8000/v1/",
+      origin: "local",
+      originName: "Local",
+      routing: {
+        parallelSlots: 1,
+        contextPerSlot: 32768,
+        devices: [{ id: "gpu0", vramFreeMiB: 7000, vramTotalMiB: 8192 }],
+      },
+    };
+    const replicas = [1, 2].map((n) => ({
+      ...base,
+      title: `Resident Replica ${n}`,
+      model: `resident-replica-${n}`,
+      apiBase: "http://127.0.0.1:18250/v1/",
+      origin: "ssh",
+      originName: "gpu-box",
+    }));
+    const unloadedLarge = {
+      ...base,
+      title: "Unloaded Large",
+      model: "unloaded-large",
+      apiBase: "http://127.0.0.1:18250/v1/",
+      origin: "ssh",
+      originName: "gpu-box",
+      trainedContextLength: 262144,
+      knownContextLength: 262144,
+      loadedContextLength: undefined,
+      effectiveContextLength: undefined,
+      modelWeightsMiB: undefined,
+      kvCacheBytesPerToken: undefined,
+    };
+    const models = [local, ...replicas, unloadedLarge];
+    liveModels(models);
+    const assigned = new Map<string, number>();
+    const picks: string[] = [];
+    for (let i = 0; i < 4; i++) {
+      const picked = chooseFleetModel({
+        task: { budget: { contextTokens: 32768 } },
+        models: models as never,
+        selected: local as never,
+        assignedByMachine: assigned,
+        capacityForMachine: () => 1,
+        workerCount: 3,
+        minContextTokens: 32768,
+      }) as unknown as { model: string; originName?: string };
+      picks.push(picked.model);
+      const machine = picked.originName ?? "Local";
+      assigned.set(machine, (assigned.get(machine) ?? 0) + 1);
+    }
+    expect(picks.slice(0, 3).sort()).toEqual(
+      ["resident-local", "resident-replica-1", "resident-replica-2"].sort(),
+    );
+    expect(picks).not.toContain("unloaded-large");
     clearLiveModels();
   });
 });

@@ -118,7 +118,9 @@ const snapshotContent = (
       },
       mode: "read",
     })),
-    synthesis: {
+    status: synthesisStatus,
+    synthesis: `Decomposition ${synthesisStatus}.`,
+    synthesisState: {
       status: synthesisStatus,
       objective: "Investigate three areas",
       totals: {
@@ -1287,7 +1289,9 @@ describe("auto delegation context messages", () => {
       "failed",
       "failed",
     ]);
-    expect(snapshot.synthesis.status).toBe("failed");
+    expect(snapshot.status).toBe("failed");
+    expect(typeof snapshot.synthesis).toBe("string");
+    expect(snapshot.synthesisState.status).toBe("failed");
     expect(snapshot.autoDelegation.outcome).toBe("failed");
   });
 
