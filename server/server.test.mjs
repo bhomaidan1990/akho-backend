@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -997,6 +997,128 @@ test("backend server health, auth, workspace files, websocket streamChat", async
     }
     assert.equal(dangerousPoll.ok, false);
     assert.equal(readFileSync(join(workspace, "a.txt"), "utf8"), "hello\n");
+    const planPath = ".continue/plans/plan-done/PLAN.md";
+    const planPut = await fetch(
+      `${base}/api/workspaces/${id}/file?path=${encodeURIComponent(planPath)}`,
+      {
+        method: "PUT",
+        headers: auth,
+        body: JSON.stringify({
+          content:
+            '# Done plan\n\n<!-- continue-plan: {"id":"plan-done","status":"completed"} -->\n',
+        }),
+      },
+    );
+    assert.equal(planPut.status, 200);
+    assert.equal(
+      readFileSync(join(workspace, ".continue/plans/.gitignore"), "utf8"),
+      "*\n",
+    );
+    mkdirSync(join(workspace, ".continue/plans/plan-active"), {
+      recursive: true,
+    });
+    writeFileSync(
+      join(workspace, ".continue/plans/plan-active/PLAN.md"),
+      '# Active plan\n\n<!-- continue-plan: {"id":"plan-active","status":"in_progress"} -->\n',
+    );
+    symlinkSync(
+      join(workspace, "a.txt"),
+      join(workspace, ".continue/plans/plan-link"),
+    );
+    mkdirSync(join(workspace, ".continue/plans/plan-symlink"), {
+      recursive: true,
+    });
+    symlinkSync(
+      join(workspace, "a.txt"),
+      join(workspace, ".continue/plans/plan-symlink/PLAN.md"),
+    );
+    const plans = await (
+      await fetch(`${base}/api/workspaces/${id}/plans`, { headers: auth })
+    ).json();
+    assert.deepEqual(
+      plans.plans.map((plan) => [plan.id, plan.status, plan.terminal]),
+      [
+        ["plan-active", "in_progress", false],
+        ["plan-done", "completed", true],
+      ],
+    );
+    const gitAfterPlan = await (await git({ action: "state" })).json();
+    assert.equal(
+      gitAfterPlan.state.files.some((file) =>
+        file.path.startsWith(".continue/plans/"),
+      ),
+      false,
+    );
+    assert.equal(
+      (
+        await fetch(`${base}/api/workspaces/${id}/plans/plan-active`, {
+          method: "DELETE",
+          headers: auth,
+        })
+      ).status,
+      409,
+    );
+    assert.equal(
+      existsSync(join(workspace, ".continue/plans/plan-active/PLAN.md")),
+      true,
+    );
+    assert.equal(
+      (
+        await fetch(
+          `${base}/api/workspaces/${id}/plans/${encodeURIComponent("../a.txt")}`,
+          { method: "DELETE", headers: auth },
+        )
+      ).status,
+      400,
+    );
+    assert.equal(
+      (
+        await fetch(`${base}/api/workspaces/${id}/plans/plan-symlink`, {
+          method: "DELETE",
+          headers: auth,
+        })
+      ).status,
+      400,
+    );
+    assert.equal(readFileSync(join(workspace, "a.txt"), "utf8"), "hello\n");
+    assert.equal(
+      (
+        await fetch(
+          `${base}/api/workspaces/${id}/file?path=${encodeURIComponent(".continue/plans/plan-symlink/PLAN.md")}`,
+          { method: "DELETE", headers: auth },
+        )
+      ).status,
+      400,
+    );
+    assert.equal(readFileSync(join(workspace, "a.txt"), "utf8"), "hello\n");
+    assert.equal(
+      (
+        await fetch(
+          `${base}/api/workspaces/${id}/file?path=${encodeURIComponent(".continue/plans/.gitignore")}`,
+          { method: "DELETE", headers: auth },
+        )
+      ).status,
+      400,
+    );
+    const planDelete = await fetch(
+      `${base}/api/workspaces/${id}/file?path=${encodeURIComponent(planPath)}`,
+      { method: "DELETE", headers: auth },
+    );
+    assert.equal(planDelete.status, 200);
+    assert.equal(existsSync(join(workspace, planPath)), false);
+    assert.equal(
+      existsSync(join(workspace, ".continue/plans/plan-done")),
+      false,
+    );
+    assert.equal(
+      (
+        await fetch(
+          `${base}/api/workspaces/${id}/plans/plan-active?confirm=1`,
+          { method: "DELETE", headers: auth },
+        )
+      ).status,
+      200,
+    );
     assert.equal(
       (
         await fetch(`${base}/api/workspaces/${id}/file?path=c.txt`, {

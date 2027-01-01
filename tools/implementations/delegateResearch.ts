@@ -1286,7 +1286,7 @@ async function delegatePlanImpl(
       existing.resumeCount += 1;
       const retry = await delegatePlanImplInner(retryPlan, extras, {
         ...options,
-        resume: false,
+        resume: true,
         runId: `${typeof parsed?.runId === "string" ? parsed.runId : "plan"}-resume-${existing.resumeCount}`,
       });
       const merged = mergeResumeItems(original, retry, extras.toolCallId);
@@ -1382,8 +1382,11 @@ async function delegatePlanImplInner(
     maxToolCalls: Math.max(120, repairedCount * 10),
     maxTimeSeconds: Math.max(1800, repairedCount * 300),
   };
+  const validationOptions = {
+    allowSingleReadTask: options.resume === true,
+  };
   const initialValidation = enabled
-    ? validateDecompositionPlan(repairedPlan, planLimits)
+    ? validateDecompositionPlan(repairedPlan, planLimits, validationOptions)
     : undefined;
   appendSessionLog(
     initialValidation?.ok
@@ -1392,7 +1395,7 @@ async function delegatePlanImplInner(
     {
       enabled,
       subtasks: repairedCount,
-      activeTools: activeToolNames,
+      activeToolCount: activeToolNames?.length ?? 0,
       budgets:
         repairedPlan &&
         typeof repairedPlan === "object" &&
@@ -1433,7 +1436,7 @@ async function delegatePlanImplInner(
         })
       : undefined;
   const validation = allocatedPlan
-    ? validateDecompositionPlan(allocatedPlan, planLimits)
+    ? validateDecompositionPlan(allocatedPlan, planLimits, validationOptions)
     : initialValidation;
   if (!enabled || !validation?.ok) {
     const notice = !enabled
@@ -2272,6 +2275,7 @@ async function delegatePlanImplInner(
     enabled: true,
     planInput: validation.plan,
     limits: planLimits,
+    validationOptions,
     runSubtask: runner,
     admission: {
       pools: [],

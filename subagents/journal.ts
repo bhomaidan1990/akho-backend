@@ -736,7 +736,9 @@ export class WorkerJournal {
     // that fails either validation is dropped, never stored raw.
     const plan =
       input.plan &&
-      (validateDecompositionPlan(input.plan).ok ||
+      (validateDecompositionPlan(input.plan, undefined, {
+        allowSingleReadTask: true,
+      }).ok ||
         validateDecompositionPlan(input.plan, undefined, {
           allowWriteTasks: true,
         }).ok)
@@ -1607,7 +1609,11 @@ export function reconcileJournal(journal: WorkerJournal): ReconciledRun[] {
         typeof planHash === "string" &&
         planHash
       ) {
-        const planValidation = validateDecompositionPlan(event.payload.plan);
+        const planValidation = validateDecompositionPlan(
+          event.payload.plan,
+          undefined,
+          { allowSingleReadTask: true },
+        );
         const version: ReconciledPlanVersion = {
           planVersion,
           planHash,

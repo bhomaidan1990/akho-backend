@@ -361,6 +361,7 @@ export interface DecompositionValidationOptions {
    */
   allowWriteTasks?: boolean;
   allowSingleWriteTask?: boolean;
+  allowSingleReadTask?: boolean;
 }
 
 export function validateDecompositionPlan(
@@ -380,14 +381,19 @@ export function validateDecompositionPlan(
   const plan = parsed.data;
   const errors: string[] = [];
   if (plan.subtasks.length < DECOMPOSITION_CAPS.minTasks) {
+    const single = plan.subtasks.length === 1 ? plan.subtasks[0] : undefined;
     const isApprovedSingleWrite =
       options.allowSingleWriteTask === true &&
-      plan.subtasks.length === 1 &&
-      plan.subtasks[0].kind === "write" &&
+      single?.kind === "write" &&
       options.allowWriteTasks === true;
-    if (!isApprovedSingleWrite) {
+    const isResumeSingleRead =
+      options.allowSingleReadTask === true &&
+      single?.kind === "read" &&
+      single.mode === "read-only" &&
+      single.writeCapabilities.length === 0;
+    if (!isApprovedSingleWrite && !isResumeSingleRead) {
       errors.push(
-        `plan needs at least ${DECOMPOSITION_CAPS.minTasks} subtasks; a single task is allowed only for an explicitly approved isolated write dispatch`,
+        `plan needs at least ${DECOMPOSITION_CAPS.minTasks} subtasks; a single task is allowed only for an explicitly approved isolated write dispatch or an explicit resume of one read-only subtask`,
       );
     }
   }

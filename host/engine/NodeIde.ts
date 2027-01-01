@@ -109,11 +109,13 @@ export class NodeIde extends FileSystemIde {
   constructor(private readonly workspaceUri: string) {
     super(workspaceUri);
     this.fsPolicy = createWorkspaceFsPolicy({
+      actor: "agent",
       workspaceRoot: workspaceUri,
       workspaceAliasRoot: process.env.AKHO_WORKSPACE_HOST_PATH || undefined,
       readOnlyRoots: this.readOnlyRoots,
     });
     const skillPolicy = createWorkspaceFsPolicy({
+      actor: "agent",
       workspaceRoot: workspaceUri,
       workspaceAliasRoot: process.env.AKHO_WORKSPACE_HOST_PATH || undefined,
       readOnlyRoots: [

@@ -213,6 +213,54 @@ describe("validateDecompositionPlan", () => {
     ).toBe(false);
   });
 
+  it("allows exactly one read task only for an explicit resume dispatch", () => {
+    const singleRead = plan([task("docs")]);
+    expect(validateDecompositionPlan(singleRead).ok).toBe(false);
+    const resumed = validateDecompositionPlan(singleRead, undefined, {
+      allowSingleReadTask: true,
+    });
+    expect(resumed.ok).toBe(true);
+    if (resumed.ok) expect(resumed.order).toEqual(["docs"]);
+
+    const singleWrite = plan([
+      task("write", [], {
+        kind: "write",
+        mode: "write",
+        writeCapabilities: ["edit_file"],
+      }),
+    ]);
+    expect(
+      validateDecompositionPlan(singleWrite, undefined, {
+        allowSingleReadTask: true,
+      }).ok,
+    ).toBe(false);
+    expect(
+      validateDecompositionPlan(
+        plan([task("docs", [], { writeCapabilities: ["edit_file"] })]),
+        undefined,
+        { allowSingleReadTask: true },
+      ).ok,
+    ).toBe(false);
+    expect(
+      validateDecompositionPlan(
+        plan([
+          task("docs", [], {
+            requiredReadCapabilities: ["run_terminal_command"],
+          }),
+        ]),
+        undefined,
+        { allowSingleReadTask: true },
+      ).ok,
+    ).toBe(false);
+    expect(
+      validateDecompositionPlan(
+        plan([task("docs", [], { shell: true })]),
+        undefined,
+        { allowSingleReadTask: true },
+      ).ok,
+    ).toBe(false);
+  });
+
   it("rejects nested subtasks and unknown fields (issue #8)", () => {
     const nested = validateDecompositionPlan(
       plan([task("a", [], { subtasks: [task("inner")] }), task("b")]),
