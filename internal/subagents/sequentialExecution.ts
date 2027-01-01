@@ -164,14 +164,22 @@ export function checkTypedWorkerResult(
     if (envelope.taskId !== subtask.id) {
       errors.push(`subtask ${subtask.id}: envelope taskId ${envelope.taskId} does not match`);
     }
-    if (result.taskId !== undefined && result.taskId !== envelope.taskId) {
-      errors.push(`subtask ${subtask.id}: result taskId ${result.taskId} does not match envelope`);
+    if (result.taskId !== envelope.taskId) {
+      errors.push(`subtask ${subtask.id}: result taskId ${result.taskId ?? "missing"} does not match envelope`);
     }
-    if (result.attemptId !== undefined && result.attemptId !== envelope.attemptId) {
+    if (result.attemptId !== envelope.attemptId) {
       errors.push(`subtask ${subtask.id}: result attemptId does not match envelope attempt`);
     }
-    if (result.provenance?.attemptId !== undefined && result.provenance.attemptId !== envelope.attemptId) {
-      errors.push(`subtask ${subtask.id}: result provenance attemptId does not match envelope attempt`);
+  }
+  if (result.provenance) {
+    if (!envelope && result.taskId !== subtask.id) {
+      errors.push(`subtask ${subtask.id}: delegated result taskId ${result.taskId ?? "missing"} does not match`);
+    }
+    if (!result.attemptId) {
+      errors.push(`subtask ${subtask.id}: delegated result attemptId is missing`);
+    }
+    if (result.provenance.attemptId !== (envelope?.attemptId ?? result.attemptId)) {
+      errors.push(`subtask ${subtask.id}: result provenance attemptId does not match result attempt`);
     }
   }
   if (result.status !== "completed") {
