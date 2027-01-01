@@ -76,7 +76,8 @@ export type WorkerEventType =
   | "check_provenance"
   | "workspace_state"
   | "checkpoint"
-  | "dispatch_claim";
+  | "dispatch_claim"
+  | "dispatch_claim_resolved";
 
 export interface WorkerEvent {
   v: typeof WORKER_JOURNAL_SCHEMA_VERSION;
@@ -1424,7 +1425,7 @@ export function reconcileJournal(journal: WorkerJournal): ReconciledRun[] {
     ReconciledRun & { checkpoint?: unknown; checkpointEventSeq?: number }
   >();
   for (const event of events) {
-    if (event.type === "dispatch_claim") continue;
+    if (event.type === "dispatch_claim" || event.type === "dispatch_claim_resolved") continue;
     const key = `${event.runId}:${event.attempt}`;
     let run = runs.get(key);
     if (!run) {

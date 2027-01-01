@@ -615,6 +615,36 @@ describe("admission scheduling", () => {
     expect(globalManager.activeCount()).toBe(0);
   });
 
+  it("global lease expiry fences concurrent completion as unknown gap-D", async () => {
+    let fakeNow = 1000;
+    const globalManager = new ReservationManager({ now: () => fakeNow });
+    let started!: () => void;
+    const startedPromise = new Promise<void>((resolve) => { started = resolve; });
+    const runner: SubtaskRunner = async ({ signal }) => {
+      started();
+      await new Promise((resolve) => {
+        signal.addEventListener("abort", resolve, { once: true });
+        setTimeout(resolve, 400);
+      });
+      return { result: goodResult(), usage };
+    };
+    const running = executeSequentialPlan({
+      enabled: true,
+      planInput: independentPlan(2),
+      runSubtask: runner,
+      admission: { pools: [cloudPool(1)], perRunLimit: 1, globalLimit: 1, globalManager, leaseMs: 90 },
+    });
+    await startedPromise;
+    fakeNow += 10000;
+    const result = await running;
+    expect(result.records[0].status).toBe("unknown");
+    expect(result.records[0].result?.status).not.toBe("completed");
+    expect(result.records[1].status).toBe("completed");
+    const replacement = globalManager.tryAcquire("replacement", [{ poolKey: "global:workers", capacity: 1 }]);
+    expect(replacement.ok).toBe(true);
+    if (replacement.ok) replacement.reservation.release();
+  });
+
   it("per-run and global limits hold across concurrent plan runs", async () => {
     const globalManager = new ReservationManager();
     let active = 0;
