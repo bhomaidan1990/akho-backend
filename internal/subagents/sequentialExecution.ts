@@ -3,7 +3,7 @@ import type {
   DecompositionSubtask,
 } from "./decompositionPlan";
 import type { RepairHistoryEntry } from "./repairReplan";
-import { capTotalResults, RESULT_CAPS, WorkerResult } from "./workerResult";
+import { capTotalResults, RESULT_CAPS, WorkerResult, workerResultEnvelopeSchema } from "./workerResult";
 
 /**
  * Sequential read-only execution contracts (issue #17, M2.S3).
@@ -161,6 +161,16 @@ export function checkTypedWorkerResult(
 ): ResultCheck {
   const errors: string[] = [];
   if (envelope) {
+    // Schema-required identity where an envelope exists: raw
+    // missing taskId or attemptId fails here, with no backfill.
+    const identity = workerResultEnvelopeSchema.safeParse(result);
+    if (!identity.success) {
+      for (const issue of identity.error.issues) {
+        if (issue.path[0] === "taskId" || issue.path[0] === "attemptId") {
+          errors.push(`subtask ${subtask.id}: result ${String(issue.path[0])} is required by envelope schema`);
+        }
+      }
+    }
     if (envelope.taskId !== subtask.id) {
       errors.push(`subtask ${subtask.id}: envelope taskId ${envelope.taskId} does not match`);
     }

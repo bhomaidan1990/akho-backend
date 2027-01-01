@@ -925,13 +925,18 @@ export class SequentialPlanExecutor {
           const message =
             error instanceof Error ? error.message : String(error);
           outcome = {
-            result: emptyWorkerResult(
-              controller.signal.aborted ? "cancelled" : "failed",
-              controller.signal.aborted
-                ? "Cancelled by the user."
-                : "Worker failed.",
-              [message.slice(0, 400)],
-            ),
+            // Akho-constructed failure, not a submitted raw result.
+            result: {
+              ...emptyWorkerResult(
+                controller.signal.aborted ? "cancelled" : "failed",
+                controller.signal.aborted
+                  ? "Cancelled by the user."
+                  : "Worker failed.",
+                [message.slice(0, 400)],
+              ),
+              taskId: envelope.taskId,
+              attemptId: envelope.attemptId,
+            },
             usage: { ...ZERO_USAGE },
           };
         }
@@ -979,7 +984,7 @@ export class SequentialPlanExecutor {
         this.emit();
         const check = checkTypedWorkerResult(outcome.result, subtask, envelope);
         if (check.ok) {
-          outcome.result = { ...outcome.result, taskId: envelope.taskId, attemptId: envelope.attemptId, artifacts: outcome.result.artifacts ?? [], tests: outcome.result.tests ?? [] };
+          outcome.result = { ...outcome.result, artifacts: outcome.result.artifacts ?? [], tests: outcome.result.tests ?? [] };
           record.result = outcome.result;
           finishRepair(
             outcome.result.status === "completed" ? "repaired" : "blocked",
@@ -1121,7 +1126,7 @@ export function createPhaseASubtaskRunner(deps: {
   minContextTokens?: number;
   onWorkerSnapshot?: (worker: WorkerSnapshot) => void;
 }): SubtaskRunner {
-  return async ({ subtask, prompt, attempt, signal, onWorkerSnapshot }) => {
+  return async ({ subtask, prompt, attempt, signal, envelope, onWorkerSnapshot }) => {
     const assignment = deps.modelForSubtask?.(subtask);
     const workerLlm = assignment?.llm ?? deps.llm;
     const tools: Tool[] = workerToolDefinitions(
@@ -1168,8 +1173,13 @@ export function createPhaseASubtaskRunner(deps: {
         [
           {
             workerId: subtask.id,
+            resultIdentity: envelope
+              ? { taskId: envelope.taskId, attemptId: envelope.attemptId }
+              : undefined,
             title: subtask.objective.slice(0, 80),
-            prompt,
+            prompt: envelope
+              ? `${prompt}\nEnvelope identity: submit_result must include taskId exactly "${envelope.taskId}" and attemptId exactly "${envelope.attemptId}". Missing or different identity is rejected.`
+              : prompt,
             budgetTokens: subtask.budget.contextTokens,
           },
         ],
@@ -1179,7 +1189,12 @@ export function createPhaseASubtaskRunner(deps: {
       return {
         result:
           worker.result ??
-          emptyWorkerResult("failed", "Worker returned no result."),
+          {
+            ...emptyWorkerResult("failed", "Worker returned no result."),
+            ...(envelope
+              ? { taskId: envelope.taskId, attemptId: envelope.attemptId }
+              : {}),
+          },
         usage: {
           contextTokens: worker.contextTokens,
           toolCalls: worker.toolsCalled.filter(

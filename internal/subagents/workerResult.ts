@@ -176,6 +176,12 @@ export const workerResultSchema = z.object({
 });
 export type WorkerResult = z.infer<typeof workerResultSchema>;
 
+/** Envelope-associated results: identity is required, never optional. */
+export const workerResultEnvelopeSchema = workerResultSchema.extend({
+  taskId: z.string().min(1).max(200),
+  attemptId: z.string().min(1).max(512),
+});
+
 export function normalizeProseWorkerResult(
   text: string,
   filesRead: string[] = [],
@@ -485,6 +491,7 @@ export type ParsedWorkerResult =
 export function parseWorkerResult(
   candidate: unknown,
   status: WorkerResultStatus = "completed",
+  identity?: { taskId: string; attemptId: string },
 ): ParsedWorkerResult {
   if (candidate === null || typeof candidate !== "object") {
     return { ok: false, error: "Result is not a JSON object." };
@@ -577,6 +584,10 @@ export function parseWorkerResult(
         ? [summaryText.slice(0, RESULT_CAPS.blockerChars)]
         : blockers,
     ...(truncated ? { truncated: true } : {}),
+    // Raw identity only: copied exactly as submitted, never filled
+    // from the envelope before validation.
+    ...("taskId" in record ? { taskId: record.taskId } : {}),
+    ...("attemptId" in record ? { attemptId: record.attemptId } : {}),
   };
   if (declaredStatus === "completed" && findings.length === 0) {
     return {
@@ -584,12 +595,22 @@ export function parseWorkerResult(
       error: "Completed result must contain at least one finding.",
     };
   }
-  const parsed = workerResultSchema.safeParse(normalized);
+  const parsed = (identity ? workerResultEnvelopeSchema : workerResultSchema).safeParse(normalized);
   if (!parsed.success) {
     const issue = parsed.error.issues[0];
     return {
       ok: false,
       error: `Invalid worker result at ${issue.path.join(".") || "root"}: ${issue.message}`,
+    };
+  }
+  if (
+    identity &&
+    (parsed.data.taskId !== identity.taskId ||
+      parsed.data.attemptId !== identity.attemptId)
+  ) {
+    return {
+      ok: false,
+      error: `Invalid worker result identity: taskId and attemptId must exactly match envelope task ${identity.taskId} attempt ${identity.attemptId}.`,
     };
   }
   return { ok: true, result: capWorkerResult(parsed.data) };
