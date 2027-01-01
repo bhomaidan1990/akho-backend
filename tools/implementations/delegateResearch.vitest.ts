@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { LLMConfigurationStatuses } from "../../internal/llm/constants";
+import { parseWorkerRunSnapshot } from "../../internal/subagents/workerResult";
 
 import { parseDelegateTasks } from "./delegateResearch";
 
@@ -269,7 +270,10 @@ describe("delegate_research decomposition plan path", () => {
   it("enabled plan runs sequentially, blocker blocks dependent visibly", async () => {
     const { delegateResearchImpl } = await import("./delegateResearch");
     const partials: unknown[] = [];
-    const items = await delegateResearchImpl({ plan }, extras(true, partials));
+    const items = await delegateResearchImpl(
+      { plan },
+      extras(true, partials, "Deny", false, false, "-seq"),
+    );
     const parsed = JSON.parse(items[0].content);
     expect(parsed.synthesis.status).toBe("blocked");
     expect(parsed.workersStarted).toBe(1);
@@ -322,7 +326,7 @@ describe("delegate_research decomposition plan path", () => {
     expect(toolsSeen[0]).toContain("grep_search");
   });
 
-  it("concurrent duplicate plan call runs workers once, retry gets a distinct run id", async () => {
+  it("concurrent and sequential duplicate plan calls run workers once", async () => {
     const { delegateResearchImpl } = await import("./delegateResearch");
     const state = extras(true, [], "Deny", false, false, "-dup-plan");
     const [first, second] = await Promise.all([
@@ -334,14 +338,18 @@ describe("delegate_research decomposition plan path", () => {
       JSON.parse(first[0].content).runId,
     );
     const retry = await delegateResearchImpl({ plan }, state);
-    expect(JSON.parse(retry[0].content).runId).not.toBe(
+    expect(JSON.parse(retry[0].content).runId).toBe(
       JSON.parse(first[0].content).runId,
     );
+    expect(JSON.parse(retry[0].content).workersStarted).toBe(1);
   });
 
   it("parallel read-only is safe-default off with per-worker scheduling state visible", async () => {
     const { delegateResearchImpl } = await import("./delegateResearch");
-    const items = await delegateResearchImpl({ plan }, extras(true));
+    const items = await delegateResearchImpl(
+      { plan },
+      extras(true, [], "Deny", false, false, "-parallel-off"),
+    );
     const parsed = JSON.parse(items[0].content);
     expect(parsed.capacity).toBeUndefined();
     const started = parsed.workers.find(
@@ -365,7 +373,7 @@ describe("delegate_research decomposition plan path", () => {
     const { delegateResearchImpl } = await import("./delegateResearch");
     const items = await delegateResearchImpl(
       { plan },
-      extras(true, [], "Deny", true),
+      extras(true, [], "Deny", true, false, "-parallel-on"),
     );
     const parsed = JSON.parse(items[0].content);
     expect(parsed.workers[0].scheduling.parallelEnabled).toBe(true);
@@ -863,6 +871,258 @@ describe("delegate_research decomposition plan path", () => {
     expect(parsed.repairReplan.approval.status).toBe("approved");
     expect(parsed.workersStarted).toBe(1);
     expect(JSON.stringify(partials)).toContain("Waiting for replan approval");
+  });
+});
+
+describe("delegate_research exact Plan Act shape", () => {
+  it("emits valid terminal snapshots for completed blocked failed workers and does not redispatch", async () => {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const { delegateResearchImpl } = await import("./delegateResearch");
+    const calls: string[] = [];
+    const statusByTask: Record<string, string> = {
+      frontend: "completed",
+      backend: "blocked",
+      docs: "failed",
+    };
+    const makeModel = (overrides: Record<string, unknown>) => ({
+      title: "LFM2.5 GTX Local",
+      model: "lfm2-5-gtx",
+      providerName: "llamarack",
+      apiBase: "http://llamarack:8000/v1/",
+      origin: "local",
+      originName: "Local",
+      trainedContextLength: 32768,
+      knownContextLength: 32768,
+      effectiveContextLength: 32768,
+      capabilities: { tools: true, uploadImage: false },
+      routing: {
+        parallelSlots: 1,
+        contextPerSlot: 32768,
+        devices: [{ id: "gpu0", vramFreeMiB: 7000, vramTotalMiB: 8192 }],
+      },
+      modelIdentity: {
+        id: "model:v1:llamarack:local:Local:lfm2-5-gtx",
+        upstreamId: "lfm2-5-gtx",
+        displayName: "LFM2.5 GTX Local",
+        publishable: true,
+        legacyAliases: [],
+        metadata: {},
+      },
+      getConfigurationStatus: () => LLMConfigurationStatuses.VALID,
+      countTokens: (text: string) => Math.ceil(text.length / 4),
+      async *streamChat(messages: { content: unknown; role?: string }[]) {
+        const text = JSON.stringify(messages);
+        const taskId = text.includes("Review frontend separately")
+          ? "frontend"
+          : text.includes("Review backend separately")
+            ? "backend"
+            : "docs";
+        calls.push(`${String(overrides.model ?? "lfm2-5-gtx")}:${taskId}`);
+        const alreadyRead = messages.some(
+          (message) => message.role === "tool",
+        );
+        if (taskId === "frontend" && !alreadyRead) {
+          yield {
+            role: "assistant",
+            content: "",
+            toolCalls: [
+              {
+                id: "read-frontend",
+                type: "function",
+                function: {
+                  name: "read_file",
+                  arguments: JSON.stringify({ filepath: "a.ts" }),
+                },
+              },
+            ],
+          };
+          return { role: "assistant", content: "" };
+        }
+        const status = statusByTask[taskId];
+        yield {
+          role: "assistant",
+          content: "",
+          toolCalls: [
+            {
+              id: `submit-${taskId}`,
+              type: "function",
+              function: {
+                name: "submit_result",
+                arguments: JSON.stringify({
+                  status,
+                  summary:
+                    status === "completed"
+                      ? "Frontend evidence verified."
+                      : `${taskId} could not complete.`,
+                  findings:
+                    status === "completed"
+                      ? [
+                          {
+                            claim: "Frontend evidence is present.",
+                            evidence: [
+                              {
+                                path: "a.ts",
+                                line: 1,
+                                observation: "seen",
+                              },
+                            ],
+                          },
+                        ]
+                      : [],
+                  filesRead: status === "completed" ? ["a.ts"] : [],
+                  blockers:
+                    status === "completed"
+                      ? []
+                      : [`${taskId} evidence unavailable`],
+                }),
+              },
+            },
+          ],
+        };
+        return { role: "assistant", content: "" };
+      },
+      ...overrides,
+    });
+    const local = makeModel({});
+    const sshA = makeModel({
+      title: "Qwen3 Coder ai-pc",
+      model: "qwen3-coder-ai-pc",
+      apiBase: "http://127.0.0.1:18250/v1/",
+      origin: "ssh",
+      originName: "ai-pc",
+      modelIdentity: {
+        id: "model:v1:llamarack:ssh:ai-pc:qwen3-coder-ai-pc",
+        upstreamId: "qwen3-coder-ai-pc",
+        displayName: "Qwen3 Coder ai-pc",
+        publishable: true,
+        legacyAliases: [],
+        metadata: {},
+      },
+    });
+    const sshB = makeModel({
+      title: "LFM2.5 ai-pc",
+      model: "lfm2-5-ai-pc",
+      apiBase: "http://127.0.0.1:18250/v1/",
+      origin: "ssh",
+      originName: "ai-pc",
+      modelIdentity: {
+        id: "model:v1:llamarack:ssh:ai-pc:lfm2-5-ai-pc",
+        upstreamId: "lfm2-5-ai-pc",
+        displayName: "LFM2.5 ai-pc",
+        publishable: true,
+        legacyAliases: [],
+        metadata: {},
+      },
+    });
+    const exactPlan = {
+      schemaVersion: 1,
+      objective:
+        "Review frontend backend docs separately, cross-check verified evidence, do not edit.",
+      subtasks: ["frontend", "backend", "docs"].map((id) => ({
+        id: `review-${id}`,
+        objective: `Review ${id} separately with exact file evidence. Do not edit.`,
+        acceptanceCriteria: ["exact file evidence"],
+        dependencies: [],
+        requiredReadCapabilities: ["read_file"],
+        risk: "low",
+        budget: { contextTokens: 32768, toolCalls: 8, timeSeconds: 300 },
+      })),
+    };
+    const partials: { contextItems: { content: string }[] }[] = [];
+    const state = {
+      config: {
+        modelsByRole: { chat: [local, sshA, sshB] },
+        selectedModelByRole: { chat: local },
+        experimental: {
+          enableSubagentsPhaseA: true,
+          enableDecompositionPlanning: true,
+          enableSubagentsPhaseC: true,
+        },
+      },
+      sessionId: "exact-plan-session",
+      toolCallId: "exact-plan-tool",
+      abortSignal: new AbortController().signal,
+      internalOptions: { waitForCompletion: true, autoFleet: true },
+      onPartialOutput: (output: never) => partials.push(output),
+      ide: {
+        getWorkspaceDirs: async () => ["/tmp/ws"],
+        readFile: async () => "line1\nline2",
+        fileExists: async () => true,
+        showToast: async () => "Deny",
+      },
+      llm: local,
+    } as never;
+    const items = await delegateResearchImpl({ plan: exactPlan }, state);
+    const parsed = JSON.parse(items[0].content);
+    expect(parseWorkerRunSnapshot(items[0].content)).toBeDefined();
+    for (const partial of partials) {
+      expect(
+        parseWorkerRunSnapshot(partial.contextItems[0].content),
+      ).toBeDefined();
+    }
+    expect(parsed.workersStarted).toBe(3);
+    expect(
+      Object.fromEntries(
+        parsed.workers.map((worker: any) => [
+          worker.workerId,
+          worker.status,
+        ]),
+      ),
+    ).toEqual({
+      "review-frontend": "completed",
+      "review-backend": "blocked",
+      "review-docs": "failed",
+    });
+    expect(parsed.synthesis.status).toBe("partial");
+    expect(
+      parsed.workers.map((worker: any) => worker.fleet?.machine).sort(),
+    ).toEqual(["Local", "ai-pc", "ai-pc"]);
+    for (const worker of parsed.workers) {
+      expect(worker.fleet.modelIdentityId).toContain("model:v1:llamarack:");
+      expect(worker.fleet.modelId).not.toMatch(/^fleet-[ab]$/);
+      expect(worker.fleet.context.allocatedTokens).toBe(32768);
+      expect(worker.result.status).toBe(worker.status);
+    }
+    const terminalPartial = JSON.parse(
+      partials.at(-1)!.contextItems[0].content,
+    );
+    expect(terminalPartial.runId).toBe(parsed.runId);
+    expect(terminalPartial.synthesis.status).toBe("partial");
+    expect(terminalPartial.workersStarted).toBe(3);
+    expect(terminalPartial.notice).toContain("partial");
+    expect(
+      terminalPartial.workers.every((worker: any) =>
+        ["completed", "blocked", "failed"].includes(worker.status),
+      ),
+    ).toBe(true);
+    const journalFile = path.join(
+      process.env.CONTINUE_GLOBAL_DIR ?? "",
+      "subagent-journal",
+      "events.jsonl",
+    );
+    const journalEvents = fs.existsSync(journalFile)
+      ? fs
+          .readFileSync(journalFile, "utf8")
+          .split("\n")
+          .filter(Boolean)
+          .map((line) => JSON.parse(line))
+          .filter(
+            (event: any) =>
+              event.runId === parsed.runId && event.type === "run_completed",
+          )
+      : [];
+    expect(journalEvents).toHaveLength(1);
+    expect(journalEvents[0].payload).toMatchObject({
+      status: "partial",
+      workersStarted: 3,
+    });
+    const callCount = calls.length;
+    const partialCount = partials.length;
+    const duplicate = await delegateResearchImpl({ plan: exactPlan }, state);
+    expect(JSON.parse(duplicate[0].content).runId).toBe(parsed.runId);
+    expect(calls).toHaveLength(callCount);
+    expect(partials).toHaveLength(partialCount);
   });
 });
 

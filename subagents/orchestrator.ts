@@ -2143,7 +2143,11 @@ export class SubagentOrchestrator {
         if (submit) {
           worker.toolsCalled.push(SUBMIT_RESULT_TOOL_NAME);
           const parsed = parseWorkerResult(parseToolArgs(submit.arguments));
-          if (evidenceRequired && evidenceToolCalls === 0) {
+          if (
+            evidenceRequired &&
+            evidenceToolCalls === 0 &&
+            (!parsed.ok || parsed.result.status === "completed")
+          ) {
             messages.push(
               {
                 role: "assistant",
@@ -2287,7 +2291,11 @@ export class SubagentOrchestrator {
         if (turn.toolCalls.length === 0) {
           const candidate = extractJsonObject(turn.text);
           const parsed = parseWorkerResult(candidate);
-          if (evidenceRequired && evidenceToolCalls === 0) {
+          if (
+            evidenceRequired &&
+            evidenceToolCalls === 0 &&
+            (!parsed.ok || parsed.result.status === "completed")
+          ) {
             messages.push({ role: "assistant", content: turn.text });
             if (!(await runEvidencePacket())) {
               return;
@@ -2510,7 +2518,11 @@ export class SubagentOrchestrator {
     filesRead: Set<string>,
     evidenceToolCalls = accessedPaths.size,
   ): Promise<WorkerResult> {
-    if (requiresFileEvidence(state.task.prompt) && evidenceToolCalls === 0) {
+    if (
+      requiresFileEvidence(state.task.prompt) &&
+      evidenceToolCalls === 0 &&
+      result.status === "completed"
+    ) {
       return evidenceBlockedResult();
     }
     const normalize = (value: string) =>

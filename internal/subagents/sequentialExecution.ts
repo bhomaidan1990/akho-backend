@@ -224,7 +224,7 @@ export function checkTypedWorkerResult(
           `subtask ${subtask.id}: evidence observation is empty for ${evidence.path}`,
         );
       }
-      if (evidence.verified === false) {
+      if (evidence.verified !== true) {
         errors.push(
           `subtask ${subtask.id}: evidence at ${evidence.path} is unverified, claim is unsupported`,
         );

@@ -501,6 +501,8 @@ async function maybeRunAutoDelegation(args: {
           maybeAutoDelegate({
         flags: routedConfig.experimental ?? {},
         requestText,
+        sessionId: data.sessionId,
+        toolCallId,
         signal: abortController.signal,
         contextTokens: Math.ceil(
           describedMessages.reduce(

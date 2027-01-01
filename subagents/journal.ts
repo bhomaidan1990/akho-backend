@@ -61,6 +61,7 @@ const MAX_WORKER_STATE_PAYLOAD_CHARS = 16_384;
 
 export type WorkerEventType =
   | "run_created"
+  | "run_completed"
   | "worker_state"
   | "worker_result"
   | "cancel_requested"
@@ -948,7 +949,7 @@ export class WorkerJournal {
               )
             : [],
         );
-      } else if (event.type === "checkpoint") {
+    } else if (event.type === "checkpoint") {
         const checkpoint = event.payload.checkpoint as
           { pendingApproval?: unknown } | undefined;
         if (checkpoint?.pendingApproval === true) {
@@ -1377,6 +1378,11 @@ export interface ReconciledRun {
   pendingApproval: boolean;
   unresolvedDiffIds: string[];
   workspaceState?: ReconciledWorkspaceState;
+  completion?: {
+    status: string;
+    workersStarted: number;
+    notice?: string;
+  };
 }
 
 const TERMINAL_STATUSES = new Set([
@@ -1446,6 +1452,43 @@ export function reconcileJournal(journal: WorkerJournal): ReconciledRun[] {
           status: "queued",
         }));
       }
+    } else if (event.type === "run_completed") {
+    const workers = event.payload.workers;
+    if (Array.isArray(workers)) {
+      for (const entry of workers as Record<string, unknown>[]) {
+        if (typeof entry.workerId !== "string") continue;
+        const status =
+          typeof entry.status === "string" ? entry.status : "blocked";
+        const existing = run.workers.find(
+          (worker) => worker.workerId === entry.workerId,
+        );
+        if (existing) {
+          if (!TERMINAL_STATUSES.has(existing.status)) {
+            existing.status = status;
+          }
+        } else {
+          run.workers.push({
+            workerId: entry.workerId,
+            title: entry.workerId,
+            status,
+          });
+        }
+      }
+    }
+    run.completion = {
+      status:
+        typeof event.payload.status === "string"
+          ? event.payload.status.slice(0, 32)
+          : "blocked",
+      workersStarted:
+        typeof event.payload.workersStarted === "number" &&
+        Number.isFinite(event.payload.workersStarted)
+          ? Math.max(0, Math.floor(event.payload.workersStarted))
+          : 0,
+      ...(typeof event.payload.notice === "string"
+        ? { notice: event.payload.notice.slice(0, 512) }
+        : {}),
+    };
     } else if (event.type === "worker_state") {
       const workers = event.payload.workers;
       if (Array.isArray(workers)) {

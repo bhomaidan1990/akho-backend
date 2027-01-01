@@ -338,6 +338,8 @@ describe("fleet provenance and tailscale blockers in snapshots", () => {
       endpointId: "ssh:gpu-box:ollama:http%3A%2F%2F127.0.0.1%3A18100",
       deviceId: "gpu0",
       modelId: "model-a",
+      modelIdentityId:
+        "model:v1:llamarack:ssh:gpu-box:model-a",
       modelTitle: "model-a",
       task: "Trace a fully",
       status: "blocked",
@@ -389,6 +391,8 @@ describe("fleet provenance and tailscale blockers in snapshots", () => {
       origin: "ssh",
       deviceId: "gpu0",
       modelId: "model-a",
+      modelIdentityId:
+        "model:v1:llamarack:ssh:gpu-box:model-a",
       task: "Trace a fully",
       status: "blocked",
       blocker: "evidence unavailable",

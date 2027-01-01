@@ -52,6 +52,7 @@ describe("Ollama", () => {
 
   it("discovers pinned capabilities once and respects explicit overrides", async () => {
     const model = new Ollama({
+      apiBase: "http://localhost:11434",
       model: "local-test-model",
       contextLength: 4096,
       capabilities: { tools: false },

@@ -644,7 +644,12 @@ interface DelegatePlanOptions {
   skipJournalSetup?: boolean;
 }
 
-const inFlightPlanRuns = new Map<string, Promise<ContextItem[]>>();
+const PLAN_RUN_TTL_MS = 30 * 60 * 1000;
+const PLAN_RUN_MAX = 32;
+const planRuns = new Map<
+  string,
+  { promise: Promise<ContextItem[]>; expiresAt: number }
+>();
 const seenPlanRunIds = new Map<string, number>();
 
 async function delegatePlanImpl(
@@ -656,13 +661,33 @@ async function delegatePlanImpl(
     return delegatePlanImplInner(planInput, extras, options);
   }
   const key = `${extras.sessionId}:${extras.toolCallId}:${options.planVersion ?? 1}:${JSON.stringify(planInput)}`;
-  const existing = inFlightPlanRuns.get(key);
-  if (existing) return existing;
-  const promise = delegatePlanImplInner(planInput, extras, options).finally(() => {
-    if (inFlightPlanRuns.get(key) === promise) inFlightPlanRuns.delete(key);
-  });
-  inFlightPlanRuns.set(key, promise);
-  return promise;
+  const now = Date.now();
+  for (const [storedKey, stored] of planRuns) {
+    if (stored.expiresAt <= now) planRuns.delete(storedKey);
+  }
+  const existing = planRuns.get(key);
+  if (existing) return existing.promise;
+  const promise = delegatePlanImplInner(planInput, extras, options);
+  planRuns.set(key, { promise, expiresAt: Number.POSITIVE_INFINITY });
+  while (planRuns.size > PLAN_RUN_MAX) {
+    const oldest = [...planRuns.entries()].find(
+      ([storedKey, stored]) =>
+        storedKey !== key && Number.isFinite(stored.expiresAt),
+    )?.[0];
+    if (oldest === undefined) break;
+    planRuns.delete(oldest);
+  }
+  try {
+    const result = await promise;
+    const stored = planRuns.get(key);
+    if (stored?.promise === promise) {
+      stored.expiresAt = Date.now() + PLAN_RUN_TTL_MS;
+    }
+    return result;
+  } catch (error) {
+    if (planRuns.get(key)?.promise === promise) planRuns.delete(key);
+    throw error;
+  }
 }
 
 async function delegatePlanImplInner(
@@ -755,14 +780,93 @@ async function delegatePlanImplInner(
     const notice = !enabled
       ? `${availability.researchPlanDecomposition.explanation} No workers started.`
       : `Decomposition plan invalid (${validation && !validation.ok ? validation.errors.join("; ") : "unknown"}), falling back to the single-agent path. No workers started.`;
+    const fallbackSubtasks =
+      repairedPlan &&
+      typeof repairedPlan === "object" &&
+      Array.isArray((repairedPlan as { subtasks?: unknown }).subtasks)
+        ? ((repairedPlan as { subtasks: unknown[] }).subtasks.filter(
+            (task): task is { id: string; objective: string } =>
+              task !== null &&
+              typeof task === "object" &&
+              typeof (task as { id?: unknown }).id === "string" &&
+              /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(
+                (task as { id: string }).id,
+              ) &&
+              typeof (task as { objective?: unknown }).objective ===
+                "string",
+          ) as { id: string; objective: string }[])
+        : [];
+    const fallbackIds = fallbackSubtasks.map((task) => task.id);
+    const fallbackWorkers =
+      new Set(fallbackIds).size === fallbackIds.length
+        ? fallbackSubtasks.slice(0, 8)
+        : [];
+    const fallbackRunId =
+      options.runId ?? `plan-${extras.toolCallId ?? Date.now()}`;
+    const boundedNotice = notice.slice(0, 2000);
     return [
       {
         name: "Delegate Research",
         description:
           "Decomposition fallback. Continue as a single agent and tell the user why no workers started.",
         content: JSON.stringify({
+          runId: fallbackRunId,
+          sessionId: extras.sessionId,
+          toolCallId: extras.toolCallId,
+          createdAt: Date.now(),
+          workers: fallbackWorkers.map((task) => ({
+            workerId: task.id,
+            subtaskId: task.id,
+            attempt: 1,
+            runId: fallbackRunId,
+            title: task.objective.slice(0, 80),
+            status: "blocked",
+            modelTitle: "Not assigned",
+            modelLocation: "Not assigned",
+            elapsedMs: 0,
+            tokensUsed: 0,
+            contextTokens: 0,
+            toolsAllowed: [],
+            toolsCalled: [],
+            validationFailures: 0,
+            waitingReason: boundedNotice.slice(0, 512),
+            repairAttempts: 0,
+            decisionReason: boundedNotice.slice(0, 512),
+            result: emptyWorkerResult("blocked", boundedNotice, [
+              boundedNotice.slice(0, 400),
+            ]),
+            mode: "read",
+          })),
+          synthesis: {
+            status: "blocked",
+            objective:
+              repairedPlan &&
+              typeof repairedPlan === "object" &&
+              typeof (repairedPlan as { objective?: unknown }).objective ===
+                "string"
+                ? (
+                    repairedPlan as { objective: string }
+                  ).objective.slice(0, 600)
+                : "Decomposition plan",
+            totals: {
+              contextTokens: 0,
+              toolCalls: 0,
+              tokens: 0,
+              wallMs: 0,
+              repairTurns: 0,
+            },
+            subtasks: fallbackWorkers.map((task) => ({
+              id: task.id,
+              status: "blocked",
+              attempt: 0,
+              waitingReason: boundedNotice.slice(0, 512),
+              repairTurns: 0,
+              decisionReason: boundedNotice.slice(0, 512),
+              blockers: [boundedNotice.slice(0, 400)],
+            })),
+          },
           mode: "single-agent",
-          notice,
+          notice: boundedNotice,
           workersStarted: 0,
           blockers: readFleetBlockers(),
         }),
@@ -1128,14 +1232,17 @@ async function delegatePlanImplInner(
           workerLlm?.routing?.instanceId,
         modelId:
           live?.fleet?.modelId ?? provenance?.modelId ?? workerLlm?.model,
+        modelIdentityId:
+          live?.fleet?.modelIdentityId ?? workerLlm?.modelIdentity?.id,
         modelTitle:
           live?.fleet?.modelTitle ??
           workerLlm?.title ??
           workerLlm?.model ??
           provenance?.modelId,
         result,
-        waitingReason:
-          record?.waitingReason ?? live?.fleet?.context?.queueReason,
+        waitingReason: (
+          record?.waitingReason ?? live?.fleet?.context?.queueReason
+        )?.slice(0, 512),
         error: live?.error,
         context:
           live?.fleet?.context ??
@@ -1162,30 +1269,57 @@ async function delegatePlanImplInner(
         runId,
         title: task.objective.slice(0, 80),
         status: effectiveStatus,
-        modelTitle:
+        modelTitle: (
           live?.modelTitle ??
           workerLlm?.title ??
           workerLlm?.model ??
-          "Not assigned",
-        modelLocation:
+          "Not assigned"
+        ).slice(0, 300),
+        modelLocation: (
           live?.modelLocation ??
-          (workerLlm ? modelLocation(workerLlm) : "Not assigned"),
-        elapsedMs: live?.elapsedMs ?? record?.usage.wallMs ?? 0,
-        tokensUsed: live?.tokensUsed ?? record?.usage.tokens ?? 0,
-        contextTokens: live?.contextTokens ?? record?.usage.contextTokens ?? 0,
+          (workerLlm ? modelLocation(workerLlm) : "Not assigned")
+        ).slice(0, 300),
+        elapsedMs: Math.max(
+          0,
+          Math.min(
+            86_400_000,
+            live?.elapsedMs ?? record?.usage.wallMs ?? 0,
+          ),
+        ),
+        tokensUsed: Math.max(
+          0,
+          Math.min(
+            10_000_000,
+            live?.tokensUsed ?? record?.usage.tokens ?? 0,
+          ),
+        ),
+        contextTokens: Math.max(
+          0,
+          Math.min(
+            10_000_000,
+            live?.contextTokens ?? record?.usage.contextTokens ?? 0,
+          ),
+        ),
         toolsAllowed: isLocalDelegationEligible(task, task.context ?? "")
           ? []
           : [...task.requiredReadCapabilities, "submit_result"],
         toolsCalled: live?.toolsCalled ?? [],
         validationFailures: live?.validationFailures ?? 0,
-        waitingReason:
+        waitingReason: (
           record?.waitingReason ??
           live?.fleet?.context?.queueReason ??
-          fleet?.context?.queueReason,
+          fleet?.context?.queueReason
+        )?.slice(0, 512),
         ...((live?.scheduling ?? assignment?.scheduling)
           ? {
               scheduling: {
                 ...(live?.scheduling ?? assignment?.scheduling!),
+                poolKey: (
+                  live?.scheduling ?? assignment?.scheduling!
+                ).poolKey.slice(0, 256),
+                capacityStatus: (
+                  live?.scheduling ?? assignment?.scheduling!
+                ).capacityStatus.slice(0, 64),
                 usage: {
                   contextTokens:
                     live?.contextTokens ?? record?.usage.contextTokens ?? 0,
@@ -1198,11 +1332,18 @@ async function delegatePlanImplInner(
             }
           : {}),
         ...((live?.routing ?? assignment?.routing)
-          ? { routing: live?.routing ?? assignment?.routing }
+          ? {
+              routing: {
+                ...(live?.routing ?? assignment?.routing)!,
+                modelSetVersion: (
+                  live?.routing ?? assignment?.routing
+                )!.modelSetVersion.slice(0, 32),
+              },
+            }
           : {}),
         ...(fleet ? { fleet } : {}),
         repairAttempts: record?.repairTurns ?? 0,
-        decisionReason: record?.decisionReason,
+        decisionReason: record?.decisionReason?.slice(0, 512),
         result,
         mode: "read" as const,
       } satisfies WorkerSnapshot;
@@ -1238,8 +1379,15 @@ async function delegatePlanImplInner(
       blockers: readFleetBlockers(),
     };
   };
-  const emit = () => {
-    const snapshot = buildSnapshot();
+  const emit = (
+    terminal?: Record<string, unknown> & {
+      workers: WorkerSnapshot[];
+      notice: string;
+      workersStarted: number;
+      synthesis?: { status: string };
+    },
+  ): string => {
+    const snapshot = terminal ?? buildSnapshot();
     if (journal && !journalError) {
       try {
         journal.append({
@@ -1271,12 +1419,20 @@ async function delegatePlanImplInner(
         };
       }
     }
+    const content = JSON.stringify(snapshot);
     if (extras.toolCallId && extras.onPartialOutput) {
       extras.onPartialOutput({
         toolCallId: extras.toolCallId,
-        contextItems: [snapshotItem(snapshot)],
+        contextItems: [
+          {
+            name: "Delegate Research",
+            description: "Typed worker snapshot.",
+            content,
+          },
+        ],
       });
     }
+    return content;
   };
   if (autoFleet) {
     const recordsById = new Map(records.map((record) => [record.id, record]));
@@ -1382,7 +1538,10 @@ async function delegatePlanImplInner(
     },
     extras.sessionId,
   );
-  const result = await executeSequentialPlan({
+  let result: Awaited<ReturnType<typeof executeSequentialPlan>>;
+  let executionError: string | undefined;
+  try {
+    result = await executeSequentialPlan({
     enabled: true,
     planInput: validation.plan,
     limits: planLimits,
@@ -1438,14 +1597,108 @@ async function delegatePlanImplInner(
       }
       emit();
     },
-  });
+    });
+  } catch (error) {
+    const executionMessage = (
+      error instanceof Error ? error.message : String(error)
+    ).slice(0, 512);
+    executionError = executionMessage;
+    const aborted = extras.abortSignal?.aborted === true;
+    const terminalStatus = aborted ? "cancelled" : "blocked";
+    const terminalStatuses = new Set([
+      "completed",
+      "blocked",
+      "failed",
+      "cancelled",
+      "timed_out",
+      "budget_exhausted",
+      "interrupted",
+    ]);
+    records = records.map((record) =>
+      terminalStatuses.has(record.status)
+        ? record
+        : {
+            ...record,
+            status: terminalStatus,
+            decisionReason: executionMessage,
+            result: emptyWorkerResult(
+              terminalStatus,
+              executionMessage,
+              [executionMessage],
+            ),
+          },
+    );
+    const completed = records.filter(
+      (record) => record.status === "completed",
+    ).length;
+    result = {
+      mode: "decomposed",
+      notice: aborted
+        ? `Decomposition cancelled: ${executionError}`
+        : `Decomposition blocked: ${executionError}`,
+      workersStarted: Math.max(
+        liveWorkers.size,
+        records.filter((record) => record.attempt > 0).length,
+      ),
+      records,
+      repairHistory: records.flatMap(
+        (record) => record.repairHistory ?? [],
+      ),
+      synthesis: {
+        schemaVersion: 1,
+        conflicts: [],
+        status:
+          completed > 0
+            ? "partial"
+            : aborted
+              ? "failed"
+              : "blocked",
+        objective: validation.plan.objective,
+        text: executionError,
+        totals: {
+          contextTokens: records.reduce(
+            (sum, record) => sum + record.usage.contextTokens,
+            0,
+          ),
+          toolCalls: records.reduce(
+            (sum, record) => sum + record.usage.toolCalls,
+            0,
+          ),
+          tokens: records.reduce(
+            (sum, record) => sum + record.usage.tokens,
+            0,
+          ),
+          wallMs: records.reduce(
+            (sum, record) => sum + record.usage.wallMs,
+            0,
+          ),
+          repairTurns: records.reduce(
+            (sum, record) => sum + record.repairTurns,
+            0,
+          ),
+        },
+        subtasks: records.map((record) => ({
+          id: record.id,
+          status: record.status,
+          attempt: record.attempt,
+          waitingReason: record.waitingReason,
+          repairTurns: record.repairTurns,
+          decisionReason: record.decisionReason,
+          summary: record.result?.summary,
+          findings: record.result?.findings ?? [],
+          blockers: record.result?.blockers ?? [],
+        })),
+      },
+      planHash: validation.planHash,
+    };
+  }
   records = result.records;
   // Deterministic verification (issue #19): evidence locations and
   // the completion claim are checked against the exact run,
   // attempt, and plan revision. No validation command is configured
   // for a read-only plan, so that check is NOT RUN, and repository
   // commands stay gated by the M5 isolation policy.
-  {
+  try {
     const requiredLocations: string[] = [];
     const presentLocations: string[] = [];
     for (const record of records) {
@@ -1528,49 +1781,136 @@ async function delegatePlanImplInner(
           "Retry the failed subtask explicitly within the two-repair cap, or review the verification evidence and decide manually.",
       };
     }
-    emit();
+  } catch (error) {
+    const message = (
+      error instanceof Error ? error.message : String(error)
+    ).slice(0, 512);
+    repairReplan.decisionReason =
+      repairReplan.decisionReason ??
+      `Verification blocked: ${message}`;
+    repairReplan.blocked = repairReplan.blocked ?? {
+      evidenceCheckIds: [],
+      nextAction:
+        "Review the worker evidence manually. No automatic retry was started.",
+    };
   }
   const snapshot = buildSnapshot();
-  return [
-    {
-      name: "Delegate Research",
-      description:
-        "Read-only decomposition synthesis. Synthesize your answer only from the typed findings and evidence in this snapshot, cite file and line evidence, and report blockers, waiting reasons, and non-completed subtasks as partial, never as completed work. Evidence with verified=false is unconfirmed.",
-      content: JSON.stringify({
-        ...snapshot,
+  const notice = (
+    repairReplan.blocked
+      ? `${result.notice} BLOCKED: ${repairReplan.decisionReason ?? ""} Next action: ${repairReplan.blocked.nextAction}`
+      : result.notice
+  ).slice(0, 2000);
+  const terminalSnapshot = {
+    ...snapshot,
         synthesis: result.synthesis
           ? {
               status: result.synthesis.status,
-              objective: result.synthesis.objective,
-              totals: result.synthesis.totals,
+              objective: result.synthesis.objective.slice(0, 600),
+              totals: {
+                contextTokens: Math.min(
+                  10_000_000,
+                  Math.max(0, result.synthesis.totals.contextTokens),
+                ),
+                toolCalls: Math.min(
+                  100_000,
+                  Math.max(0, result.synthesis.totals.toolCalls),
+                ),
+                tokens: Math.min(
+                  10_000_000,
+                  Math.max(0, result.synthesis.totals.tokens),
+                ),
+                wallMs: Math.min(
+                  86_400_000,
+                  Math.max(0, result.synthesis.totals.wallMs),
+                ),
+                ...(result.synthesis.totals.costUsd === undefined
+                  ? {}
+                  : {
+                      costUsd: Math.min(
+                        1_000_000,
+                        Math.max(0, result.synthesis.totals.costUsd),
+                      ),
+                    }),
+                repairTurns: Math.min(
+                  32,
+                  Math.max(0, result.synthesis.totals.repairTurns),
+                ),
+              },
               subtasks: result.synthesis.subtasks.map((subtask) => ({
                 id: subtask.id,
                 status: subtask.status,
                 attempt: subtask.attempt,
-                waitingReason: subtask.waitingReason,
+                waitingReason: subtask.waitingReason?.slice(0, 512),
                 repairTurns: subtask.repairTurns,
-                decisionReason: subtask.decisionReason,
-                blockers: subtask.blockers,
+                decisionReason: subtask.decisionReason?.slice(0, 512),
+                blockers: subtask.blockers
+                  ?.slice(0, 8)
+                  .map((blocker) => blocker.slice(0, 400)),
               })),
             }
           : undefined,
         verification: verification
           ? {
               outcome: verification.outcome,
-              checks: verification.checks.map((check) => ({
-                id: check.id,
+              checks: verification.checks.slice(0, 64).map((check) => ({
+                id: check.id.slice(0, 128),
                 outcome: check.outcome,
-                evidenceKind: check.evidenceKind,
-                reason: check.reason,
+                evidenceKind: check.evidenceKind.slice(0, 64),
+                reason: (check.reason ?? "").slice(0, 512),
               })),
             }
           : undefined,
         repairReplan,
-        notice: repairReplan.blocked
-          ? `${result.notice} BLOCKED: ${repairReplan.decisionReason ?? ""} Next action: ${repairReplan.blocked.nextAction}`
-          : result.notice,
+        notice,
         workersStarted: result.workersStarted,
-      }),
+  };
+  if (journal && !journalError) {
+    try {
+      journal.append({
+        runId,
+        type: "run_completed",
+        payload: {
+          status: terminalSnapshot.synthesis?.status ?? "blocked",
+          workersStarted: result.workersStarted,
+          notice: notice.slice(0, 512),
+          workers: terminalSnapshot.workers.map((worker) => ({
+            workerId: worker.workerId,
+            status: worker.status,
+          })),
+        },
+      });
+    } catch (error) {
+      journalError = error instanceof Error ? error.message : String(error);
+      terminalSnapshot.persistence = {
+        durable: false,
+        degraded: true,
+        error: journalError.slice(0, 512),
+      };
+    }
+  }
+  appendSessionLog(
+    "decomposition.plan.completed",
+    {
+      runId,
+      status: terminalSnapshot.synthesis?.status ?? "blocked",
+      workersStarted: result.workersStarted,
+      workers: terminalSnapshot.workers.map((worker) => ({
+        id: worker.workerId,
+        status: worker.status,
+        machine: worker.fleet?.machine,
+        modelId: worker.fleet?.modelId,
+        modelIdentityId: worker.fleet?.modelIdentityId,
+      })),
+    },
+    extras.sessionId,
+  );
+  const content = emit(terminalSnapshot);
+  return [
+    {
+      name: "Delegate Research",
+      description:
+        "Read-only decomposition synthesis. Synthesize your answer only from the typed findings and evidence in this snapshot, cite file and line evidence, and report blockers, waiting reasons, and non-completed subtasks as partial, never as completed work. Evidence with verified=false is unconfirmed.",
+      content,
     },
   ];
 }

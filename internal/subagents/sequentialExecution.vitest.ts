@@ -115,6 +115,21 @@ describe("checkTypedWorkerResult", () => {
         task,
       ).ok,
     ).toBe(false);
+    expect(
+      checkTypedWorkerResult(
+        {
+          ...good,
+          findings: [
+            {
+              claim: "x",
+              evidence: [{ path: "a.ts", line: 1, observation: "y" }],
+            },
+          ],
+          filesRead: ["a.ts"],
+        },
+        task,
+      ).ok,
+    ).toBe(false);
   });
 
   it("accepts a self-contained answer with no workspace claim", () => {

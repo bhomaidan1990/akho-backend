@@ -140,7 +140,12 @@ export async function compressToolOutput(
  * expand_tool_output is exempt because it pages by targetChars.
  */
 export function toolResultCharCap(toolName: string, isMcp: boolean): number {
-  if (toolName === BuiltInToolNames.ExpandToolOutput) {
+  if (
+    toolName === BuiltInToolNames.ExpandToolOutput ||
+    toolName === BuiltInToolNames.DelegateResearch ||
+    toolName === BuiltInToolNames.DelegateWrite ||
+    toolName === BuiltInToolNames.DelegateStatus
+  ) {
     return Number.POSITIVE_INFINITY;
   }
   if (isMcp) return 12_000;
@@ -155,8 +160,6 @@ export function toolResultCharCap(toolName: string, isMcp: boolean): number {
     case BuiltInToolNames.RecallMemory:
       return 8_000;
     case BuiltInToolNames.CodebaseTool:
-    case BuiltInToolNames.DelegateResearch:
-    case BuiltInToolNames.DelegateWrite:
       return 16_000;
     case BuiltInToolNames.FetchUrlContent:
       return 20_000;

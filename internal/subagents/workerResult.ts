@@ -1296,12 +1296,53 @@ export interface WorkerSnapshot {
   applyBlockedReason?: string;
 }
 
+export interface WorkerRunSynthesis {
+  status: "completed" | "partial" | "blocked" | "failed";
+  objective: string;
+  totals: {
+    contextTokens: number;
+    toolCalls: number;
+    tokens: number;
+    wallMs: number;
+    costUsd?: number;
+    repairTurns: number;
+  };
+  subtasks: Array<{
+    id: string;
+    status: WorkerStatus | "pending" | "waiting";
+    attempt: number;
+    waitingReason?: string;
+    repairTurns: number;
+    decisionReason?: string;
+    blockers?: string[];
+  }>;
+}
+
 export interface WorkerRunSnapshot {
   runId: string;
   sessionId?: string;
   toolCallId?: string;
   createdAt: number;
   workers: WorkerSnapshot[];
+  synthesis?: WorkerRunSynthesis;
+  verification?: {
+    outcome: CheckOutcome;
+    checks: Array<{
+      id: string;
+      outcome: CheckOutcome;
+      evidenceKind: string;
+      reason: string;
+    }>;
+  };
+  notice?: string;
+  workersStarted?: number;
+  autoDelegation?: {
+    outcome: "completed" | "partial" | "blocked" | "failed" | "not-started";
+    failures: string[];
+    notice?: string;
+    untrustedEvidence: true;
+    doNotRedelegate: true;
+  };
   /**
    * Durable journal health when Phase C journaling is configured.
    * durable is false whenever persistence is degraded: the run is
@@ -1373,6 +1414,7 @@ export const workerSnapshotSchema = z.object({
       deviceId: z.string().min(1).max(200).optional(),
       instanceId: z.string().min(1).max(200).optional(),
       modelId: z.string().min(1).max(300),
+      modelIdentityId: z.string().min(1).max(512).optional(),
       modelTitle: z.string().min(1).max(300),
       task: z.string().min(1).max(600),
       status: workerStatusSchema,
@@ -1505,6 +1547,78 @@ export const workerRunSnapshotSchema = z.object({
   toolCallId: z.string().optional(),
   createdAt: z.number(),
   workers: z.array(workerSnapshotSchema),
+  synthesis: z
+    .object({
+      status: z.enum(["completed", "partial", "blocked", "failed"]),
+      objective: z.string().max(600),
+      totals: z.object({
+        contextTokens: z.number().min(0).max(10_000_000),
+        toolCalls: z.number().int().min(0).max(100_000),
+        tokens: z.number().min(0).max(10_000_000),
+        wallMs: z.number().min(0).max(86_400_000),
+        costUsd: z.number().min(0).max(1_000_000).optional(),
+        repairTurns: z.number().int().min(0).max(32),
+      }),
+      subtasks: z
+        .array(
+          z.object({
+            id: z.string().min(1).max(128),
+            status: z.enum([
+              "pending",
+              "waiting",
+              "queued",
+              "running",
+              "cancelling",
+              "completed",
+              "failed",
+              "cancelled",
+              "timed_out",
+              "budget_exhausted",
+              "blocked",
+              "interrupted",
+            ]),
+            attempt: z.number().int().min(0).max(32),
+            waitingReason: z.string().max(512).optional(),
+            repairTurns: z.number().int().min(0).max(32),
+            decisionReason: z.string().max(512).optional(),
+            blockers: z.array(z.string().max(400)).max(8).optional(),
+          }),
+        )
+        .max(8),
+    })
+    .optional(),
+  verification: z
+    .object({
+      outcome: z.enum(["PASS", "FAIL", "SKIPPED", "NOT RUN"]),
+      checks: z
+        .array(
+          z.object({
+            id: z.string().min(1).max(128),
+            outcome: z.enum(["PASS", "FAIL", "SKIPPED", "NOT RUN"]),
+            evidenceKind: z.string().min(1).max(64),
+            reason: z.string().max(512),
+          }),
+        )
+        .max(64),
+    })
+    .optional(),
+  notice: z.string().max(2000).optional(),
+  workersStarted: z.number().int().min(0).max(1000).optional(),
+  autoDelegation: z
+    .object({
+      outcome: z.enum([
+        "completed",
+        "partial",
+        "blocked",
+        "failed",
+        "not-started",
+      ]),
+      failures: z.array(z.string().max(512)).max(32),
+      notice: z.string().max(2000).optional(),
+      untrustedEvidence: z.literal(true),
+      doNotRedelegate: z.literal(true),
+    })
+    .optional(),
   persistence: z
     .object({
       durable: z.boolean(),

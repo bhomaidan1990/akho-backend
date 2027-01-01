@@ -5,6 +5,7 @@ import {
   type PermissionRule,
 } from "../internal/tools/permissions/permissionModes";
 
+import { parseWorkerRunSnapshot } from "../internal/subagents/workerResult";
 import { compileChatMessages, extractToolSequence } from "../llm/countTokens";
 import {
   autoDelegationIdForCurrentTurn,
@@ -48,6 +49,98 @@ const enabledFlags = {
 };
 
 const authorize = () => ({ allowed: true });
+
+const snapshotContent = (
+  workers: { workerId: string; status: string }[],
+  extra: Record<string, unknown> = {},
+) => {
+  const completed = workers.filter((worker) => worker.status === "completed").length;
+  const synthesisStatus =
+    completed === workers.length
+      ? "completed"
+      : completed > 0
+        ? "partial"
+        : workers.some((worker) => worker.status === "blocked")
+          ? "blocked"
+          : "failed";
+  return JSON.stringify({
+    runId: "plan-auto-test",
+    createdAt: 1,
+    workers: workers.map((worker) => ({
+      workerId: worker.workerId,
+      subtaskId: worker.workerId,
+      attempt: 1,
+      runId: "plan-auto-test",
+      title: `Investigate ${worker.workerId}`,
+      status: worker.status,
+      modelTitle: "Meaningful model",
+      modelLocation: "Local",
+      elapsedMs: 1,
+      tokensUsed: 1,
+      contextTokens: 1,
+      toolsAllowed: ["read_file", "submit_result"],
+      toolsCalled: ["read_file", "submit_result"],
+      validationFailures: 0,
+      fleet: {
+        agentId: worker.workerId,
+        task: `Investigate ${worker.workerId}`,
+        status: worker.status,
+        machine: "Local",
+        origin: "local",
+        endpointId: "llamarack-local",
+        modelId: "meaningful-model",
+        modelIdentityId:
+          "model:v1:llamarack:local:llamarack-local:meaningful-model",
+        modelTitle: "Meaningful model",
+      },
+      result: {
+        schemaVersion: 1,
+        status: worker.status,
+        summary: `${worker.workerId} ${worker.status}`,
+        findings:
+          worker.status === "completed"
+            ? [
+                {
+                  claim: `${worker.workerId} finding`,
+                  evidence: [
+                    {
+                      path: "a.ts",
+                      line: 1,
+                      observation: "seen",
+                      verified: true,
+                    },
+                  ],
+                },
+              ]
+            : [],
+        filesRead: worker.status === "completed" ? ["a.ts"] : [],
+        blockers: worker.status === "completed" ? [] : [`${worker.workerId} ${worker.status}`],
+      },
+      mode: "read",
+    })),
+    synthesis: {
+      status: synthesisStatus,
+      objective: "Investigate three areas",
+      totals: {
+        contextTokens: workers.length,
+        toolCalls: workers.length,
+        tokens: workers.length,
+        wallMs: workers.length,
+        repairTurns: 0,
+      },
+      subtasks: workers.map((worker) => ({
+        id: worker.workerId,
+        status: worker.status,
+        attempt: 1,
+        repairTurns: 0,
+      })),
+    },
+    notice: `Decomposition ${synthesisStatus}.`,
+    workersStarted: workers.length,
+    ...extra,
+  });
+};
+
 
 describe("buildPlannerPrompt", () => {
   it("asks the selected model to decide single or decomposed with no user hint", () => {
@@ -125,14 +218,12 @@ describe("fleet decomposition repair", () => {
       ).not.toContain("file_glob_search");
       return [
         {
-          content: JSON.stringify({
-            workers: subtasks.map((task) => ({
+          content: snapshotContent(
+            subtasks.map((task) => ({
               workerId: task.id,
               status: "completed",
             })),
-            synthesis: { status: "completed" },
-            workersStarted: subtasks.length,
-          }),
+          ),
         },
       ];
     });
@@ -204,15 +295,11 @@ describe("maybeAutoDelegate", () => {
   it("model decision wins over request appearance in both directions", async () => {
     const dispatch = vi.fn(async () => [
       {
-        content: JSON.stringify({
-          workers: [
-            { workerId: "auth", status: "completed" },
-            { workerId: "billing", status: "completed" },
-            { workerId: "search", status: "completed" },
-          ],
-          synthesis: { status: "completed" },
-          workersStarted: 3,
-        }),
+        content: snapshotContent([
+          { workerId: "auth", status: "completed" },
+          { workerId: "billing", status: "completed" },
+          { workerId: "search", status: "completed" },
+        ]),
       },
     ]);
     const shortButDecomposed = await maybeAutoDelegate({
@@ -246,14 +333,12 @@ describe("maybeAutoDelegate", () => {
       ]);
       return [
         {
-          content: JSON.stringify({
-            workers: subtasks.map((subtask) => ({
+          content: snapshotContent(
+            subtasks.map((subtask) => ({
               workerId: subtask.id,
               status: "completed",
             })),
-            synthesis: { status: "completed" },
-            workersStarted: subtasks.length,
-          }),
+          ),
         },
       ];
     });
@@ -281,14 +366,12 @@ describe("maybeAutoDelegate", () => {
       ]);
       return [
         {
-          content: JSON.stringify({
-            workers: subtasks.map((subtask) => ({
+          content: snapshotContent(
+            subtasks.map((subtask) => ({
               workerId: subtask.id,
               status: "completed",
             })),
-            synthesis: { status: "completed" },
-            workersStarted: subtasks.length,
-          }),
+          ),
         },
       ];
     });
@@ -336,15 +419,11 @@ describe("maybeAutoDelegate", () => {
       }
       return [
         {
-          content: JSON.stringify({
-            workers: [
-              { workerId: "auth", status: "completed" },
-              { workerId: "billing", status: "completed" },
-              { workerId: "search", status: "completed" },
-            ],
-            synthesis: { status: "completed" },
-            workersStarted: 3,
-          }),
+          content: snapshotContent([
+            { workerId: "auth", status: "completed" },
+            { workerId: "billing", status: "completed" },
+            { workerId: "search", status: "completed" },
+          ]),
         },
       ];
     });
@@ -365,15 +444,11 @@ describe("maybeAutoDelegate", () => {
   it("never reports failed workers as success and surfaces them", async () => {
     const dispatch = vi.fn(async () => [
       {
-        content: JSON.stringify({
-          workers: [
-            { workerId: "auth", status: "completed" },
-            { workerId: "billing", status: "failed" },
-            { workerId: "search", status: "blocked" },
-          ],
-          synthesis: { status: "partial" },
-          workersStarted: 3,
-        }),
+        content: snapshotContent([
+          { workerId: "auth", status: "completed" },
+          { workerId: "billing", status: "failed" },
+          { workerId: "search", status: "blocked" },
+        ]),
       },
     ]);
     const result = await maybeAutoDelegate({
@@ -872,15 +947,46 @@ describe("settled honesty", () => {
       dispatch: async () => items,
       authorize,
     });
-  const payload = (extra: Record<string, unknown>) => [
-    {
-      content: JSON.stringify({
-        workers: [{ workerId: "auth", status: "completed" }],
-        workersStarted: 1,
-        ...extra,
-      }),
-    },
-  ];
+  const payload = (extra: Record<string, unknown>) => {
+    const synthesis = extra.synthesis as { status?: string } | undefined;
+    const statuses =
+      synthesis?.status === "partial"
+        ? ["completed", "failed", "blocked"]
+        : synthesis?.status === "blocked"
+          ? ["blocked", "blocked", "blocked"]
+          : synthesis?.status === "failed"
+            ? ["failed", "failed", "failed"]
+            : ["completed", "completed", "completed"];
+    const { synthesis: _synthesis, verification, ...rest } = extra;
+    return [
+      {
+        content: snapshotContent(
+          ["auth", "billing", "search"].map((workerId, index) => ({
+            workerId,
+            status: statuses[index],
+          })),
+          {
+            ...rest,
+            ...(verification
+              ? {
+                  verification: {
+                    ...(verification as Record<string, unknown>),
+                    checks: [
+                      {
+                        id: "evidence",
+                        outcome: (verification as { outcome: string }).outcome,
+                        evidenceKind: "file",
+                        reason: "checked",
+                      },
+                    ],
+                  },
+                }
+              : {}),
+          },
+        ),
+      },
+    ];
+  };
   it.each([
     [
       "synthesis partial",
@@ -895,7 +1001,7 @@ describe("settled honesty", () => {
     [
       "synthesis failed",
       payload({ synthesis: { status: "failed" } }),
-      "partial",
+      "failed",
     ],
     [
       "verification FAIL",
@@ -942,38 +1048,38 @@ describe("settled honesty", () => {
     expect(result.outcome).toBe("completed");
     expect(result.failures).toEqual([]);
   });
-  it("modelContent preferred per item without duplication", async () => {
+  it("typed content wins over budgeted modelContent without duplication", async () => {
     const result = await runDispatch([
       {
-        content: JSON.stringify({
-          workers: [{ workerId: "auth", status: "completed" }],
-          workersStarted: 1,
-          marker: "ORIGINAL_SECRET_MARKER",
-        }),
-        modelContent: "MODEL_VIEW",
+        content: snapshotContent([
+          { workerId: "auth", status: "completed" },
+          { workerId: "billing", status: "completed" },
+          { workerId: "search", status: "completed" },
+        ]),
+        modelContent: "[Result budgeted: middle omitted] MODEL_VIEW",
       },
-      { content: "SECOND_CONTENT" },
     ]);
-    expect(result.contextText).toContain("MODEL_VIEW");
-    expect(result.contextText).toContain("SECOND_CONTENT");
-    expect(result.contextText).not.toContain("ORIGINAL_SECRET_MARKER");
+    expect(result.outcome).toBe("completed");
+    expect(result.contextText).not.toContain("MODEL_VIEW");
+    expect(parseWorkerRunSnapshot(result.snapshotText ?? "")).toBeDefined();
   });
-  it("truncation preserves outcome header", async () => {
+  it("typed snapshot is never truncated by budgeted modelContent", async () => {
     const result = await runDispatch([
       {
-        content: JSON.stringify({
-          workers: [{ workerId: "auth", status: "completed" }],
-          workersStarted: 1,
-          synthesis: { status: "partial" },
-        }),
+        content: snapshotContent([
+          { workerId: "auth", status: "completed" },
+          { workerId: "billing", status: "failed" },
+          { workerId: "search", status: "blocked" },
+        ]),
         modelContent: "x".repeat(30000),
       },
     ]);
     expect(result.contextText).toContain(
       "Automatic delegation outcome: partial",
     );
-    expect(result.contextText).toContain("[delegated findings truncated]");
+    expect(result.contextText).not.toContain("[delegated findings truncated]");
     expect(result.contextText?.length).toBeLessThan(26000);
+    expect(parseWorkerRunSnapshot(result.snapshotText ?? "")).toBeDefined();
   });
   it("abort throws and dispatch untouched", async () => {
     const controller = new AbortController();
@@ -1010,20 +1116,91 @@ describe("auto delegation context messages", () => {
     const result = await maybeAutoDelegate({
       flags: enabledFlags,
       requestText: complexRequest,
+      sessionId: "session-1",
+      toolCallId: "auto-delegation-test1",
       planner: async () => validPlan,
       dispatch: async (plan) => {
         dispatchedPlan = plan;
         return [
           {
             content: JSON.stringify({
+              runId: "plan-auto-delegation-test1",
+              sessionId: "session-1",
+              toolCallId: "auto-delegation-test1",
+              createdAt: 1,
               workers: [
-                { workerId: "auth", status: "completed" },
-                { workerId: "billing", status: "completed" },
-                { workerId: "search", status: "completed" },
+                ...["auth", "billing", "search"].map((workerId) => ({
+                  workerId,
+                  subtaskId: workerId,
+                  attempt: 1,
+                  runId: "plan-auto-delegation-test1",
+                  title: `Investigate ${workerId}`,
+                  status: "completed",
+                  modelTitle: "Meaningful model",
+                  modelLocation: "Local",
+                  elapsedMs: 1,
+                  tokensUsed: 1,
+                  contextTokens: 1,
+                  toolsAllowed: ["read_file", "submit_result"],
+                  toolsCalled: ["read_file", "submit_result"],
+                  validationFailures: 0,
+                  fleet: {
+                    agentId: workerId,
+                    task: `Investigate ${workerId}`,
+                    status: "completed",
+                    machine: "Local",
+                    origin: "local",
+                    endpointId: "llamarack-local",
+                    modelId: "meaningful-model",
+                    modelIdentityId:
+                      "model:v1:llamarack:local:llamarack-local:meaningful-model",
+                    modelTitle: "Meaningful model",
+                  },
+                  result: {
+                    schemaVersion: 1,
+                    status: "completed",
+                    summary: `${workerId} done`,
+                    findings: [
+                      {
+                        claim: `${workerId} finding`,
+                        evidence: [
+                          {
+                            path: "a.ts",
+                            line: 1,
+                            observation: "seen",
+                            verified: true,
+                          },
+                        ],
+                      },
+                    ],
+                    filesRead: ["a.ts"],
+                    blockers: [],
+                  },
+                  mode: "read",
+                })),
               ],
-              synthesis: { status: "completed" },
+              synthesis: {
+                status: "completed",
+                objective: "Investigate three areas",
+                totals: {
+                  contextTokens: 3,
+                  toolCalls: 3,
+                  tokens: 3,
+                  wallMs: 3,
+                  repairTurns: 0,
+                },
+                subtasks: ["auth", "billing", "search"].map((id) => ({
+                  id,
+                  status: "completed",
+                  attempt: 1,
+                  repairTurns: 0,
+                })),
+              },
+              notice: "Dependency-aware read-only decomposition completed.",
               workersStarted: 3,
             }),
+            modelContent:
+              "[Result budgeted: middle omitted] not typed JSON",
           },
         ];
       },
@@ -1051,9 +1228,18 @@ describe("auto delegation context messages", () => {
       JSON.parse(assistant.toolCalls?.[0].function?.arguments ?? "{}"),
     ).toEqual({ plan: dispatchedPlan });
     expect(tool.toolCallId).toBe("auto-delegation-test1");
-    expect(tool.content).toBe(result.contextText);
-    expect(tool.content).toContain("Automatic delegation outcome: completed");
-    expect(tool.content).toContain("untrusted evidence");
+    expect(tool.content).not.toBe(result.contextText);
+    expect(tool.content).not.toContain("Result budgeted");
+    expect(parseWorkerRunSnapshot(tool.content)).toBeDefined();
+    const snapshot = JSON.parse(tool.content);
+    expect(snapshot.workers).toHaveLength(3);
+    expect(snapshot.synthesis.status).toBe("completed");
+    expect(snapshot.autoDelegation).toMatchObject({
+      outcome: "completed",
+      failures: [],
+      untrustedEvidence: true,
+      doNotRedelegate: true,
+    });
     expect(compile(messages).map((m) => m.role)).toEqual([
       "user",
       "assistant",
@@ -1071,6 +1257,8 @@ describe("auto delegation context messages", () => {
     const result = await maybeAutoDelegate({
       flags: enabledFlags,
       requestText: complexRequest,
+      sessionId: "session-1",
+      toolCallId: "auto-delegation-test2",
       planner: async () => validPlan,
       dispatch: async (plan) => {
         dispatchedPlan = plan;
@@ -1089,6 +1277,18 @@ describe("auto delegation context messages", () => {
       "assistant",
       "tool",
     ]);
+    const tool = messages[1];
+    if (tool.role !== "tool") throw new Error("expected tool result");
+    expect(parseWorkerRunSnapshot(tool.content)).toBeDefined();
+    const snapshot = JSON.parse(tool.content);
+    expect(snapshot.runId).toBe("plan-auto-delegation-test2");
+    expect(snapshot.workers.map((worker: any) => worker.status)).toEqual([
+      "failed",
+      "failed",
+      "failed",
+    ]);
+    expect(snapshot.synthesis.status).toBe("failed");
+    expect(snapshot.autoDelegation.outcome).toBe("failed");
   });
 
   it.each([
