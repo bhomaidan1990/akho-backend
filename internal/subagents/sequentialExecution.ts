@@ -66,7 +66,8 @@ export function isTerminalSubtaskStatus(
     status === "cancelled" ||
     status === "blocked" ||
     status === "timed_out" ||
-    status === "budget_exhausted"
+    status === "budget_exhausted" ||
+    status === "unknown"
   );
 }
 
