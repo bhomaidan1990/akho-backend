@@ -95,14 +95,62 @@ export class AsyncRunRegistry {
     this.journal = options?.journal;
   }
 
-  private durableClaim(idempotencyKey: string): WorkerEvent | undefined {
-    return this.journal
-      ?.readAll()
-      .find(
-        (event) =>
-          event.type === "dispatch_claim" &&
-          event.payload.idempotencyKey === idempotencyKey,
-      );
+  private durableClaim(
+    idempotencyKey: string,
+  ): { claim: WorkerEvent; actualRunId?: string } | undefined {
+    let current:
+      | { claim: WorkerEvent; state: string; actualRunId?: string }
+      | undefined;
+    for (const event of this.journal?.readAll() ?? []) {
+      if (event.type === "dispatch_claim" && event.payload.idempotencyKey === idempotencyKey) {
+        current = { claim: event, state: "claimed" };
+      } else if (
+        current &&
+        event.type === "dispatch_claim_resolved" &&
+        event.payload.idempotencyKey === idempotencyKey &&
+        event.payload.runRef === current.claim.payload.runRef
+      ) {
+        current.state = typeof event.payload.state === "string" ? event.payload.state : current.state;
+        if (typeof event.payload.actualRunId === "string" && event.payload.actualRunId) {
+          current.actualRunId = event.payload.actualRunId;
+        }
+      } else if (
+        current &&
+        event.type === "run_created" &&
+        event.payload.runRef === current.claim.payload.runRef &&
+        event.runId !== current.claim.payload.runRef
+      ) {
+        current.state = "started";
+        current.actualRunId = event.runId;
+      }
+    }
+    if (!current || current.state === "startup_failed" || current.state === "cancelled") {
+      return undefined;
+    }
+    return { claim: current.claim, actualRunId: current.actualRunId };
+  }
+
+  private resolveClaim(
+    entry: RegistryEntry,
+    state: "startup_failed" | "cancelled" | "started",
+    actualRunId?: string,
+  ): void {
+    if (!entry.idempotencyKey || !this.journal) return;
+    try {
+      this.journal.append({
+        runId: actualRunId ?? entry.ref.runRef,
+        attempt: entry.ref.attempt,
+        type: "dispatch_claim_resolved",
+        payload: {
+          idempotencyKey: entry.idempotencyKey,
+          runRef: entry.ref.runRef,
+          state,
+          ...(actualRunId ? { actualRunId } : {}),
+        },
+      });
+    } catch {
+      // Unresolved claim stays fail closed on recovery.
+    }
   }
 
   lookupByKey(
@@ -132,17 +180,20 @@ export class AsyncRunRegistry {
       if (existing) {
         return { ...cloneRef(existing.ref), duplicate: true };
       }
-      const claim = this.durableClaim(input.idempotencyKey);
-      if (claim) {
+      const durable = this.durableClaim(input.idempotencyKey);
+      if (durable) {
+        const claim = durable.claim;
+        const claimRunRef = typeof claim.payload.runRef === "string" ? claim.payload.runRef : claim.runId;
+        const snapshotRunId = durable.actualRunId ?? claimRunRef;
         const workerIds = Array.isArray(claim.payload.workerIds)
           ? claim.payload.workerIds.filter((w): w is string => typeof w === "string")
           : input.workerIds;
         const snapshot: WorkerRunSnapshot = {
-          runId: claim.runId,
+          runId: snapshotRunId,
           createdAt: claim.ts,
           workers: workerIds.map((workerId) => ({
             workerId,
-            attemptId: deriveAttemptId(claim.runId, workerId, claim.attempt),
+            attemptId: deriveAttemptId(snapshotRunId, workerId, claim.attempt),
             attempt: claim.attempt,
             title: workerId,
             status: "unknown" as never,
@@ -157,8 +208,8 @@ export class AsyncRunRegistry {
           })),
         };
         const ref = this.restore({
-          runRef: typeof claim.payload.runRef === "string" ? claim.payload.runRef : claim.runId,
-          runId: claim.runId,
+          runRef: claimRunRef,
+          runId: durable.actualRunId,
           attempt: claim.attempt,
           snapshot,
         });
@@ -221,9 +272,10 @@ export class AsyncRunRegistry {
       }
       started = input.start(cloneRef(ref));
     } catch (error) {
-      // Startup failed before execution began: remove the
-      // reservation so no stale or invalid entry remains, and a
-      // later launch with the same key can try again.
+      const cancelled =
+        error instanceof Error &&
+        (error.name === "AbortError" || /cancel/i.test(error.message));
+      this.resolveClaim(entry, cancelled ? "cancelled" : "startup_failed");
       this.removeEntry(entry);
       throw error;
     }
@@ -352,7 +404,11 @@ export class AsyncRunRegistry {
         entry.ref.workerIds.indexOf(b.workerId),
     );
     entry.snapshot = structuredClone({ ...snapshot, workers });
+    const firstRunId = !entry.ref.runId;
     entry.ref.runId = snapshot.runId;
+    if (firstRunId) {
+      this.resolveClaim(entry, "started", snapshot.runId);
+    }
     entry.ref.attemptIds = Object.fromEntries(workers.map((w) => [w.workerId, w.attemptId ?? deriveAttemptId(snapshot.runId, w.workerId, entry.ref.attempt)]));
     this.byRunId.set(snapshot.runId, entry);
   }
@@ -525,13 +581,13 @@ export class AsyncRunRegistry {
    */
   restore(input: {
     runRef?: string;
-    runId: string;
+    runId?: string;
     attempt: number;
     snapshot: WorkerRunSnapshot;
   }): AsyncRunRef {
     const existing =
       (input.runRef ? this.byRef.get(input.runRef) : undefined) ??
-      this.byRunId.get(input.runId);
+      (input.runId ? this.byRunId.get(input.runId) : undefined);
     if (existing) {
       if (existing.ref.restored && existing.ref.attempt === input.attempt) {
         const previous = new Map(
@@ -549,7 +605,7 @@ export class AsyncRunRegistry {
         });
         existing.snapshot = structuredClone({ ...input.snapshot, workers });
         existing.ref.workerIds = workers.map((worker) => worker.workerId);
-        existing.ref.attemptIds = Object.fromEntries(workers.map((w) => [w.workerId, w.attemptId ?? deriveAttemptId(input.runId, w.workerId, input.attempt)]));
+        existing.ref.attemptIds = Object.fromEntries(workers.map((w) => [w.workerId, w.attemptId ?? deriveAttemptId(input.runId ?? input.snapshot.runId, w.workerId, input.attempt)]));
         existing.settled = true;
         existing.settledAt ??= Date.now();
       }
@@ -558,7 +614,7 @@ export class AsyncRunRegistry {
     const ref: AsyncRunRef = {
       runRef: input.runRef ?? randomUUID(),
       runId: input.runId,
-      attemptIds: Object.fromEntries(input.snapshot.workers.map((w) => [w.workerId, w.attemptId ?? deriveAttemptId(input.runId, w.workerId, input.attempt)])),
+      attemptIds: Object.fromEntries(input.snapshot.workers.map((w) => [w.workerId, w.attemptId ?? deriveAttemptId(input.runId ?? input.snapshot.runId, w.workerId, input.attempt)])),
       attempt: input.attempt,
       workerIds: input.snapshot.workers.map((worker) => worker.workerId),
       duplicate: false,
@@ -573,7 +629,9 @@ export class AsyncRunRegistry {
       promise: Promise.resolve(structuredClone(input.snapshot)),
     };
     this.byRef.set(ref.runRef, entry);
-    this.byRunId.set(input.runId, entry);
+    if (input.runId) {
+      this.byRunId.set(input.runId, entry);
+    }
     this.pruneTerminal();
     return cloneRef(ref);
   }
