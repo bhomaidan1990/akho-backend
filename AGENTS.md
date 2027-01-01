@@ -57,3 +57,17 @@ stay until the #80 audit proves removal safe. Full inventory, import hubs,
 circular groups, and baseline results are recorded on issue #66. Baseline
 2027-01-01 at devel 5dd0116: tsc PASS, build PASS, test:server one
 pre-existing gh auth message assertion failure.
+
+## Dependency boundaries (#67)
+
+New architecture code lives in `server/bootstrap/`, `server/transport/`,
+`modules/`, `runtime/`, and `infrastructure/`. It must not import legacy
+Continue areas. Transport delegates through application services and must
+not import agent core, tool execution, or the orchestrator directly.
+Cross-module access goes through public interfaces, dependencies flow
+transport to modules to infrastructure, never back into transport.
+`npm run check:architecture` enforces the mechanical rules in CI: no docs
+folder, no backend SKILL.md outside the tracked fixture removal, no legacy
+imports from architecture modules, no direct transport to core imports.
+Existing circular groups from #66 are removed in #80, new cycles in
+architecture modules are a review blocker.
