@@ -1,5 +1,6 @@
 import { ModelRole } from "../config/yaml-schema";
 import { fetchwithRequestOptions } from "./openai-adapters/fetch";
+import { extractInferenceRequestId, inferenceRequestContext } from "../internal/llm/localInference";
 import { findLlmInfo } from "./llm-info";
 import {
   BaseLlmApi,
@@ -561,6 +562,11 @@ export abstract class BaseLLM implements ILLM {
           { ...init },
           { ...this.requestOptions },
         );
+        const requestId = extractInferenceRequestId({ headers: resp.headers });
+        if (requestId) {
+          this.lastRequestId = requestId;
+          inferenceRequestContext.getStore()?.onRequestId(requestId);
+        }
 
         // Error mapping to be more helpful
         if (!resp.ok) {

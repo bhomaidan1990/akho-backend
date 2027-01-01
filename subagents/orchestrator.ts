@@ -23,6 +23,8 @@ import {
 import type { CapacitySnapshot } from "../internal/subagents/capacityTelemetry";
 import { resolveModelOrigin } from "../internal/llm/modelOrigin";
 import { redactSecrets } from "../internal/util/errorReport";
+import { inferenceRequestContext } from "../internal/llm/localInference";
+import { deriveAttemptId } from "../internal/subagents/workerResult";
 
 import {
   globalInferenceRegistry,
@@ -2038,7 +2040,24 @@ export class SubagentOrchestrator {
         let turn: CollectedTurn;
         try {
           const allowlist = this.deps.toolAllowlist ?? WORKER_TOOL_ALLOWLIST;
-          turn = await collectTurn(
+          turn = await inferenceRequestContext.run(
+            {
+              onRequestId: (requestId) => {
+                try {
+                  this.deps.journal?.recordInferenceRequest({
+                    runId: snapshot.runId,
+                    taskId: worker.workerId,
+                    attemptId: worker.attemptId ?? deriveAttemptId(snapshot.runId, worker.workerId, worker.attempt ?? 1),
+                    attempt: worker.attempt ?? 1,
+                    requestId,
+                    modelId: state.llm.model,
+                  });
+                } catch {
+                  // Journal health surfaces elsewhere.
+                }
+              },
+            },
+            () => collectTurn(
             state.llm,
             messages,
             submitOnly
@@ -2059,6 +2078,7 @@ export class SubagentOrchestrator {
                 }
               : undefined,
             evidencePhase || submitOnly,
+            ),
           );
         } catch (error) {
           const message =
