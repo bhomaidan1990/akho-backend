@@ -531,6 +531,13 @@ export function sshInferenceUrl(
     : `http://127.0.0.1:${localPort}/v1/`;
 }
 
+export function sshInferenceSecretName(machine: Pick<SshMachine, "host" | "provider">): string | undefined {
+  if (machine.provider === "ollama") return undefined;
+  const provider = machine.provider.toUpperCase().replace(/[^A-Z0-9]+/g, "_");
+  const host = machine.host.toUpperCase().replace(/[^A-Z0-9]+/g, "_").replace(/^_+|_+$/g, "");
+  return host ? `${provider}_INFERENCE_API_KEY_${host}` : undefined;
+}
+
 export function extractTailscaleApprovalUrl(text: string): string | undefined {
   for (const candidate of text.match(/https:\/\/[^\s"'<>]+/g) ?? []) {
     const validated = validateTailscaleApprovalUrl(
@@ -1455,6 +1462,11 @@ export function createBackendServer(options: ServerOptions) {
         });
         let models: string[] | undefined;
         let approvalUrl: string | undefined;
+        let probeStatus: number | undefined;
+        const secretName = sshInferenceSecretName(machine);
+        const inferenceKey = secretName
+          ? (secrets.env()[secretName] ?? process.env[secretName])
+          : undefined;
         for (let attempt = 0; attempt < 40 && !models; attempt++) {
           if (child.exitCode !== null) break;
           approvalUrl = extractTailscaleApprovalUrl(stderr);
@@ -1464,8 +1476,14 @@ export function createBackendServer(options: ServerOptions) {
               machine.provider === "ollama" ? "api/tags" : "v1/models";
             const response = await fetch(
               `http://127.0.0.1:${localPort}/${probePath}`,
-              { signal: AbortSignal.timeout(2000) },
+              {
+                signal: AbortSignal.timeout(2000),
+                headers: inferenceKey
+                  ? { authorization: `Bearer ${inferenceKey}` }
+                  : undefined,
+              },
             );
+            probeStatus = response.status;
             if (response.ok) {
               const payload = (await response.json()) as {
                 models?: { name?: string }[];
@@ -1481,6 +1499,7 @@ export function createBackendServer(options: ServerOptions) {
                       .filter((name): name is string => Boolean(name));
             }
           } catch {}
+          if (probeStatus === 401 || probeStatus === 403) break;
           if (!models) await new Promise((r) => setTimeout(r, 500));
         }
         if (!models) {
@@ -1494,23 +1513,26 @@ export function createBackendServer(options: ServerOptions) {
             )
             .join(" ")
             .trim();
+          const probeAuthFailed = probeStatus === 401 || probeStatus === 403;
           const state = approvalUrl
             ? "approval-needed"
-            : /timed out|Connection timed out|No route to host|Network is unreachable|Could not resolve hostname/i.test(
-                  detail,
-                )
-              ? "offline"
-              : /Permission denied|publickey/i.test(detail)
-                ? "auth-failed"
-                : "unreachable";
+            : probeAuthFailed
+              ? "auth-failed"
+              : /timed out|Connection timed out|No route to host|Network is unreachable|Could not resolve hostname/i.test(detail)
+                ? "offline"
+                : /Permission denied|publickey/i.test(detail)
+                  ? "auth-failed"
+                  : "unreachable";
           const message =
             state === "approval-needed"
               ? `Tailscale check approval needed for ${machine.host}: ${approvalUrl}`
               : state === "offline"
                 ? `${machine.host} appears offline: SSH could not reach it. Check the machine is powered on and Tailscale is connected, then click Connect again.`
-                : state === "auth-failed"
-                  ? `SSH authentication failed for ${machine.host}. Check the SSH key for this machine, then click Connect again.`
-                  : `SSH tunnel did not reach ${machine.provider} on ${machine.host} loopback port ${machine.remotePort}. Check the inference service is running there, or set provider/remotePort explicitly, then click Connect again.`;
+                : probeAuthFailed
+                  ? `${machine.provider} on ${machine.host} requires an inference API key. Save that machine key in Settings credential store as ${secretName}, then click Connect again.`
+                  : state === "auth-failed"
+                    ? `SSH authentication failed for ${machine.host}. Check the SSH key for this machine, then click Connect again.`
+                    : `SSH tunnel did not reach ${machine.provider} on ${machine.host} loopback port ${machine.remotePort}. Check the inference service is running there, or set provider/remotePort explicitly, then click Connect again.`;
           sshLastResult.set(key, {
             state,
             error: message,

@@ -119,13 +119,23 @@ test("backend server health, auth, workspace files, websocket streamChat", async
   writeFileSync(
     join(fakeBin, "ssh"),
     [
-      "#!/bin/sh",
-      'case "$*" in',
-      '  *approval-box*) echo "Tailscale check: https://login.tailscale.com/a/test-approval" >&2 ;;',
-      '  *evil-box*) echo "Tailscale check: https://login.tailscale.com.evil.example/a/test-approval" >&2 ;;',
-      '  *) echo "ssh: connect to host gpu-box port 2222: Connection timed out" >&2 ;;',
-      "esac",
-      "exit 255",
+      "#!/usr/bin/env node",
+      "const args = process.argv.slice(2);",
+      "const dest = args[args.length - 1] || '';",
+      "if (dest.includes('approval-box')) { console.error('Tailscale check: https://login.tailscale.com/a/test-approval'); process.exit(255); }",
+      "if (dest.includes('evil-box')) { console.error('Tailscale check: https://login.tailscale.com.evil.example/a/test-approval'); process.exit(255); }",
+      "if (dest.includes('key-box')) {",
+      "  const forward = args[args.indexOf('-L') + 1];",
+      "  const port = Number(forward.split(':')[1]);",
+      "  require('node:http').createServer((req, res) => {",
+      "    res.setHeader('content-type', 'application/json');",
+      "    if (req.headers.authorization !== 'Bearer test-remote-key') { res.statusCode = 401; return res.end(JSON.stringify({ error: { code: 'invalid_api_key' } })); }",
+      "    res.end(JSON.stringify({ data: [{ id: 'fleet-x' }] }));",
+      "  }).listen(port, '127.0.0.1');",
+      "} else {",
+      "  console.error('ssh: connect to host gpu-box port 2222: Connection timed out');",
+      "  process.exit(255);",
+      "}",
       "",
     ].join("\n"),
   );
@@ -489,6 +499,37 @@ test("backend server health, auth, workspace files, websocket streamChat", async
     ).json();
     assert.equal(sshAfterEvil.blockers.length, 1);
     assert.equal(sshAfterEvil.blockers[0].machine, "approval-box");
+    const keyBox = { host: "key-box", user: "key-user", provider: "llamarack", remotePort: 8888 };
+    const keyAuth = await fetch(`${base}/api/ssh/connect`, {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify(keyBox),
+    });
+    const keyAuthBody = await keyAuth.json();
+    assert.equal(keyAuthBody.ok, false);
+    assert.equal(keyAuthBody.state, "auth-failed");
+    assert.ok(keyAuthBody.error.includes("LLAMARACK_INFERENCE_API_KEY_KEY_BOX"));
+    const keySecret = await fetch(`${base}/api/secrets`, {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({ name: "LLAMARACK_INFERENCE_API_KEY_KEY_BOX", value: "test-remote-key" }),
+    });
+    assert.equal(keySecret.status, 201);
+    const keyConnected = await fetch(`${base}/api/ssh/connect`, {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify(keyBox),
+    });
+    const keyConnectedBody = await keyConnected.json();
+    assert.equal(keyConnectedBody.ok, true);
+    assert.equal(keyConnectedBody.connected, true);
+    assert.deepEqual(keyConnectedBody.models, ["fleet-x"]);
+    const keyDisconnected = await fetch(`${base}/api/ssh/connect`, {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({ ...keyBox, disconnect: true }),
+    });
+    assert.equal((await keyDisconnected.json()).connected, false);
     const missingFolder = await fetch(
       `${base}/api/folders?path=${encodeURIComponent(join(root, "no-such-folder"))}`,
       { headers: auth },
@@ -508,7 +549,7 @@ test("backend server health, auth, workspace files, websocket streamChat", async
     );
     assert.deepEqual(
       await (await fetch(`${base}/api/secrets`, { headers: auth })).json(),
-      { names: ["CUSTOM_TEST_API_KEY"] },
+      { names: ["CUSTOM_TEST_API_KEY", "LLAMARACK_INFERENCE_API_KEY_KEY_BOX"] },
     );
     const exchange = (code) =>
       fetch(`${base}/api/pairing/exchange`, {
