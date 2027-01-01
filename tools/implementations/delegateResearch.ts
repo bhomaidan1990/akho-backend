@@ -644,7 +644,28 @@ interface DelegatePlanOptions {
   skipJournalSetup?: boolean;
 }
 
+const inFlightPlanRuns = new Map<string, Promise<ContextItem[]>>();
+const seenPlanRunIds = new Map<string, number>();
+
 async function delegatePlanImpl(
+  planInput: unknown,
+  extras: Parameters<ToolImpl>[1],
+  options: DelegatePlanOptions = {},
+): Promise<ContextItem[]> {
+  if (!extras.sessionId || !extras.toolCallId || options.runId) {
+    return delegatePlanImplInner(planInput, extras, options);
+  }
+  const key = `${extras.sessionId}:${extras.toolCallId}:${options.planVersion ?? 1}:${JSON.stringify(planInput)}`;
+  const existing = inFlightPlanRuns.get(key);
+  if (existing) return existing;
+  const promise = delegatePlanImplInner(planInput, extras, options).finally(() => {
+    if (inFlightPlanRuns.get(key) === promise) inFlightPlanRuns.delete(key);
+  });
+  inFlightPlanRuns.set(key, promise);
+  return promise;
+}
+
+async function delegatePlanImplInner(
   planInput: unknown,
   extras: Parameters<ToolImpl>[1],
   options: DelegatePlanOptions = {},
@@ -749,7 +770,10 @@ async function delegatePlanImpl(
     ];
   }
 
-  const runId = options.runId ?? `plan-${extras.toolCallId ?? Date.now()}`;
+  const baseRunId = options.runId ?? `plan-${extras.toolCallId ?? Date.now()}`;
+  const seenCount = options.runId ? 0 : (seenPlanRunIds.get(baseRunId) ?? 0);
+  if (!options.runId) seenPlanRunIds.set(baseRunId, seenCount + 1);
+  const runId = seenCount > 0 ? `${baseRunId}-${seenCount + 1}` : baseRunId;
   const planVersion = options.planVersion ?? 1;
   const createdAt = Date.now();
   // The feature flag controls concurrency; each worker is admitted
@@ -1059,9 +1083,13 @@ async function delegatePlanImpl(
         record?.status === "pending" || record?.status === "waiting"
           ? "queued"
           : ((record?.status ?? "queued") as WorkerStatus);
-      const effectiveStatus =
-        live && record?.status === "running" ? live.status : status;
       const result = record?.result ?? live?.result;
+      const rawStatus =
+        live && record?.status === "running" ? live.status : status;
+      const effectiveStatus: WorkerStatus =
+        rawStatus === "completed" && result && result.status !== "completed"
+          ? result.status
+          : rawStatus;
       const provenance = result?.provenance;
       const registryEndpoint = workerLlm
         ? globalInferenceRegistry.endpointForSelection(

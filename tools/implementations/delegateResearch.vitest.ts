@@ -322,6 +322,23 @@ describe("delegate_research decomposition plan path", () => {
     expect(toolsSeen[0]).toContain("grep_search");
   });
 
+  it("concurrent duplicate plan call runs workers once, retry gets a distinct run id", async () => {
+    const { delegateResearchImpl } = await import("./delegateResearch");
+    const state = extras(true, [], "Deny", false, false, "-dup-plan");
+    const [first, second] = await Promise.all([
+      delegateResearchImpl({ plan }, state),
+      delegateResearchImpl({ plan }, state),
+    ]);
+    expect(JSON.parse(first[0].content).workersStarted).toBe(1);
+    expect(JSON.parse(second[0].content).runId).toBe(
+      JSON.parse(first[0].content).runId,
+    );
+    const retry = await delegateResearchImpl({ plan }, state);
+    expect(JSON.parse(retry[0].content).runId).not.toBe(
+      JSON.parse(first[0].content).runId,
+    );
+  });
+
   it("parallel read-only is safe-default off with per-worker scheduling state visible", async () => {
     const { delegateResearchImpl } = await import("./delegateResearch");
     const items = await delegateResearchImpl({ plan }, extras(true));

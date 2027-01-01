@@ -10,6 +10,7 @@ import {
 import {
   LLAMARACK_SECRET_NAME,
   localInferenceHasKey,
+  normalizeEndpointApiBase,
   resolveLocalInferenceRoute,
 } from "../internal/llm/localInference";
 import type {
@@ -48,24 +49,10 @@ export type * from "../internal/contracts/customProvider";
 
 const DEFAULT_TIMEOUT_MS = 10_000;
 
-/** Normalize and validate an apiBase. Throws CustomProviderError-shaped. */
 export function normalizeApiBase(apiBase: string): string {
-  const trimmed = (apiBase ?? "").trim().replace(/\/+$/, "");
-  let url: URL;
-  try {
-    url = new URL(trimmed);
-  } catch {
-    throw invalidUrlError(apiBase);
-  }
-  if (url.protocol !== "http:" && url.protocol !== "https:") {
-    throw invalidUrlError(apiBase);
-  }
-  // Strip credentials/query/fragment: they must never land in app config.
-  url.username = "";
-  url.password = "";
-  url.search = "";
-  url.hash = "";
-  return url.toString().replace(/\/+$/, "");
+  const normalized = normalizeEndpointApiBase(apiBase ?? "");
+  if (!normalized) throw invalidUrlError(apiBase);
+  return normalized;
 }
 
 function invalidUrlError(apiBase: string): CustomProviderError {
@@ -515,7 +502,16 @@ function toInfo(entry: any): CustomProviderModelInfo {
     origin === "cloud"
       ? {
           origin: origin as "local" | "ssh" | "remote" | "cloud",
-          originName: String(entry.originName ?? ""),
+          ...(entry.originName &&
+          String(entry.originName).trim().toLowerCase() !==
+            String(origin).toLowerCase() &&
+          String(entry.originName).trim().toLowerCase() !== "local"
+            ? {
+                originName: String(entry.originName)
+                  .trim()
+                  .replace(/^ssh\s+/i, ""),
+              }
+            : {}),
         }
       : {}),
     hasKey: apiKey !== "" || (route.localDefault && localInferenceHasKey()),

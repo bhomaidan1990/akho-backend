@@ -235,12 +235,16 @@ export function isLocalModel(llm: WorkerModelOriginInput): boolean {
 }
 
 /** Display only the canonical execution origin, never a provider-name guess. */
+function cleanOriginName(llm: WorkerModelOriginInput): string {
+  return (llm.originName?.trim() ?? "").replace(/^ssh\s+/i, "").trim();
+}
+
 export function modelLocation(llm: WorkerModelOriginInput): string {
   switch (resolveModelOrigin(llm)) {
     case "local":
       return "Local";
     case "ssh":
-      return llm.originName?.trim() ? `SSH ${llm.originName.trim()}` : "SSH";
+      return cleanOriginName(llm) ? `SSH ${cleanOriginName(llm)}` : "SSH";
     case "remote":
       return "Remote self-hosted";
     case "cloud":
@@ -252,11 +256,11 @@ export function modelLocation(llm: WorkerModelOriginInput): string {
 
 export function fleetMachineForModel(llm: WorkerModelOriginInput): string {
   const origin = resolveModelOrigin(llm);
-  if (origin === "ssh") return llm.originName?.trim() || "SSH";
+  if (origin === "ssh") return cleanOriginName(llm) || "SSH";
   if (origin === "local") return "Local";
   if (origin === "cloud") return "Cloud";
   if (origin === "remote") {
-    if (llm.originName?.trim()) return llm.originName.trim();
+    if (cleanOriginName(llm)) return cleanOriginName(llm);
     try {
       return new URL(llm.apiBase ?? "").hostname || "remote";
     } catch {
@@ -2239,7 +2243,9 @@ export class SubagentOrchestrator {
               if (state.controller.signal.aborted) {
                 throw new WorkerAborted();
               }
-              await this.deps.onWorkerCompleted?.(worker);
+              if (validated.status === "completed") {
+                await this.deps.onWorkerCompleted?.(worker);
+              }
               if (state.controller.signal.aborted) {
                 throw new WorkerAborted();
               }
@@ -2359,7 +2365,9 @@ export class SubagentOrchestrator {
               if (state.controller.signal.aborted) {
                 throw new WorkerAborted();
               }
-              await this.deps.onWorkerCompleted?.(worker);
+              if (validated.status === "completed") {
+                await this.deps.onWorkerCompleted?.(worker);
+              }
               if (state.controller.signal.aborted) {
                 throw new WorkerAborted();
               }

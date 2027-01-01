@@ -172,8 +172,14 @@ export function checkTypedWorkerResult(
   // workspace claim, so there is nothing to verify against files.
   // Evidence is still required when the subtask names files or the
   // result cites any evidence or files.
+  const evidenceRequired =
+    (subtask.files?.length ?? 0) > 0 ||
+    subtask.requiredReadCapabilities.length > 0 ||
+    /(exact file evidence|file and line evidence|with file evidence|cite exact|exact evidence|verified findings)/i.test(
+      `${subtask.objective} ${subtask.acceptanceCriteria.join(" ")}`,
+    );
   const selfContained =
-    !(subtask.files?.length ?? 0) &&
+    !evidenceRequired &&
     result.filesRead.length === 0 &&
     result.findings.every((finding) => finding.evidence.length === 0);
   if (result.blockers.length > 0) {
@@ -300,13 +306,22 @@ export function synthesizeSequentialEvidence(
         },
     ),
   );
-  const completed = ordered.filter((r) => r.status === "completed").length;
+  const truthful = ordered.map((record) => ({
+    ...record,
+    status:
+      record.status === "completed" &&
+      record.result &&
+      record.result.status !== "completed"
+        ? record.result.status
+        : record.status,
+  }));
+  const completed = truthful.filter((r) => r.status === "completed").length;
   const status: SequentialSynthesis["status"] =
-    completed === ordered.length
+    completed === truthful.length
       ? "completed"
       : completed > 0
         ? "partial"
-        : ordered.some((r) => r.status === "blocked")
+        : truthful.some((r) => r.status === "blocked")
           ? "blocked"
           : "failed";
   const totals = ordered.reduce(
@@ -327,7 +342,7 @@ export function synthesizeSequentialEvidence(
     totals.costUsd = undefined;
   }
 
-  const subtasks = ordered.map((record, index) => ({
+  const subtasks = truthful.map((record, index) => ({
     id: record.id,
     status: record.status,
     attempt: record.attempt,

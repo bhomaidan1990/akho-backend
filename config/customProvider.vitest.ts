@@ -48,6 +48,19 @@ describe("apiBase normalization / models URL", () => {
     );
   });
 
+  it("normalizes scheme-less, repeated v1, and pasted models endpoints", () => {
+    expect(normalizeApiBase("127.0.0.1:8888")).toBe("http://127.0.0.1:8888");
+    expect(normalizeApiBase("HTTP://LOCALHOST:8888/v1/v1/")).toBe(
+      "http://localhost:8888/v1",
+    );
+    expect(normalizeApiBase("http://localhost:8888/v1/models")).toBe(
+      "http://localhost:8888/v1",
+    );
+    expect(modelsUrl("localhost:8888/v1/v1/models/")).toBe(
+      "http://localhost:8888/v1/models",
+    );
+  });
+
   it("rejects non-http(s) and unparseable URLs", () => {
     expect(() => normalizeApiBase("ftp://host/v1")).toThrowError(
       expect.objectContaining({ kind: "invalid_url" }),

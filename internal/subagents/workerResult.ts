@@ -166,6 +166,9 @@ export function normalizeProseWorkerResult(
   filesRead: string[] = [],
 ): WorkerResult | undefined {
   const clean = text.replace(/\s+/g, " ").trim();
+  if (/^blocked\b[:\s-]/i.test(clean) || /"status"\s*:\s*"blocked"/i.test(text)) {
+    return emptyWorkerResult("blocked", clean.slice(0, RESULT_CAPS.summaryChars), [clean]);
+  }
   if (
     clean.length < 40 ||
     /^(error|failed|i (cannot|can't|am unable)|unable to)\b/i.test(clean)
@@ -516,10 +519,18 @@ export function parseWorkerResult(
       : [];
   // A model may honestly declare blocked or failed, never a
   // terminal state owned by the orchestrator such as cancelled.
+  const blockers = capList(
+    record.blockers,
+    RESULT_CAPS.maxBlockers,
+    RESULT_CAPS.blockerChars,
+  ) as string[];
+  const summaryText = typeof record.summary === "string" ? record.summary.trim() : "";
   const declaredStatus =
     record.status === "blocked" || record.status === "failed"
       ? record.status
-      : status;
+      : blockers.length > 0 || /^blocked\b[:\s-]/i.test(summaryText)
+        ? "blocked"
+        : status;
   const normalized = {
     schemaVersion: WORKER_RESULT_SCHEMA_VERSION,
     status: declaredStatus,
@@ -533,11 +544,10 @@ export function parseWorkerResult(
       RESULT_CAPS.maxFilesRead,
       RESULT_CAPS.pathChars,
     ),
-    blockers: capList(
-      record.blockers,
-      RESULT_CAPS.maxBlockers,
-      RESULT_CAPS.blockerChars,
-    ),
+    blockers:
+      declaredStatus === "blocked" && blockers.length === 0 && summaryText
+        ? [summaryText.slice(0, RESULT_CAPS.blockerChars)]
+        : blockers,
     ...(truncated ? { truncated: true } : {}),
   };
   if (declaredStatus === "completed" && findings.length === 0) {

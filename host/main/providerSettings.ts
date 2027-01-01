@@ -3,6 +3,7 @@ import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import {
   LLAMARACK_SECRET_NAME,
   localInferenceHasKey,
+  normalizeEndpointApiBase,
   resolveLocalInferenceRoute,
 } from "../../internal/llm/localInference.ts";
 import { loopbackPort, validateSsh } from "./ollamaSsh.ts";
@@ -180,9 +181,9 @@ function normalizeApiBase(apiBase: string): string {
       "Remote provider endpoints must use https (keys would travel in plaintext)",
     );
   }
-  url.search = "";
-  url.hash = "";
-  return url.toString().replace(/\/+$/, "");
+  return (
+    normalizeEndpointApiBase(withScheme) ?? url.toString().replace(/\/+$/, "")
+  );
 }
 
 function endpointOrigin(entry: { provider: string; apiBase?: string }): string {

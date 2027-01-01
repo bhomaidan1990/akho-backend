@@ -86,3 +86,29 @@ export function localInferenceHasKey(
   }
   return false;
 }
+
+export function normalizeEndpointApiBase(value: string): string | undefined {
+  const trimmed = (value ?? "").trim().replace(/\/+$/, "");
+  if (!trimmed || /\s/.test(trimmed)) return undefined;
+  if (
+    /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) &&
+    !/^https?:\/\//i.test(trimmed)
+  )
+    return undefined;
+  try {
+    const url = new URL(
+      /^https?:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`,
+    );
+    if (!url.hostname) return undefined;
+    url.username = "";
+    url.password = "";
+    url.search = "";
+    url.hash = "";
+    let path = url.pathname.replace(/\/+$/, "");
+    path = path.replace(/(\/v1)+(\/models|\/chat\/completions)?$/i, "/v1");
+    url.pathname = path || "/";
+    return url.toString().replace(/\/+$/, "");
+  } catch {
+    return undefined;
+  }
+}

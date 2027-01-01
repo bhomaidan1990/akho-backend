@@ -49,6 +49,7 @@ function withEnvDefaults(options: LLMOptions): LLMOptions {
 // arrives only through the secret environment, never from config text.
 class LlamaRack extends OpenAI {
   detectedContextLengths: Record<string, number> = {};
+  detectedCapabilities: Record<string, string[]> = {};
   private detectedContextLength?: number;
   static providerName = "llamarack";
   static get defaultOptions(): Partial<LLMOptions> {
@@ -81,7 +82,30 @@ class LlamaRack extends OpenAI {
     const data = await response.json();
     const models = Array.isArray(data) ? data : (data.data ?? []);
     this.detectedContextLengths = {};
+    this.detectedCapabilities = {};
     for (const model of models) {
+      const reported = [
+        ...(Array.isArray(model?.capabilities) ? model.capabilities : []),
+        ...(Array.isArray(model?.supported_parameters)
+          ? model.supported_parameters
+          : []),
+        ...(Array.isArray(model?.supportedParameters)
+          ? model.supportedParameters
+          : []),
+      ].filter(
+        (value) =>
+          typeof value === "string" &&
+          ["tools", "tool_use", "vision", "thinking", "insert"].includes(value),
+      );
+      if (model?.id && reported.length > 0) {
+        this.detectedCapabilities[model.id] = [
+          ...new Set(
+            reported.map((value: string) =>
+              value === "tool_use" ? "tools" : value,
+            ),
+          ),
+        ];
+      }
       const value =
         model?.context_length ??
         model?.contextLength ??

@@ -10,6 +10,7 @@ import {
   cancelAllSubagents,
   cancelSubagentsForSession,
   isLocalModel,
+  fleetMachineForModel,
   modelLocation,
   providerConcurrency,
   registerOrchestrator,
@@ -1797,6 +1798,13 @@ describe("canonical worker origin and capacity contract", () => {
     expect(
       providerConcurrency({ apiBase: "http://[::1]:11434" }, 4, measuredLocal),
     ).toBe(3);
+  });
+
+  it("dedupes origin labels instead of Local Local or SSH SSH", () => {
+    expect(modelLocation({ origin: "local", originName: "Local" })).toBe("Local");
+    expect(fleetMachineForModel({ origin: "local", originName: "Local" })).toBe("Local");
+    expect(modelLocation({ origin: "ssh", originName: "SSH gpu-box" })).toBe("SSH gpu-box");
+    expect(fleetMachineForModel({ origin: "ssh", originName: "SSH gpu-box" })).toBe("gpu-box");
   });
 
   it("preserves remote endpoint classification without provider-name inference", () => {

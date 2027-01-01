@@ -71,13 +71,20 @@ describe("LlamaRack provider", () => {
     vi.spyOn(llm, "fetch").mockResolvedValue(
       new Response(
         JSON.stringify({
-          data: [{ id: "slug-a", context_length: 32768 }, { id: "slug-b" }],
+          data: [
+            { id: "slug-a", context_length: 32768, capabilities: ["tools"] },
+            { id: "slug-b", supported_parameters: ["tools", "temperature"] },
+          ],
         }),
         { status: 200 },
       ),
     );
     await expect(llm.listModels()).resolves.toEqual(["slug-a", "slug-b"]);
     expect(llm.detectedContextLengths).toEqual({ "slug-a": 32768 });
+    expect((llm as any).detectedCapabilities).toEqual({
+      "slug-a": ["tools"],
+      "slug-b": ["tools"],
+    });
     const discovered = new LlamaRack({
       model: "slug-a",
       detectedContextLength: 32768,

@@ -318,7 +318,10 @@ async function autodetectModels({
               user?.uploadImage ??
               (reported ? reported.includes("vision") : false),
             tools:
-              user?.tools ?? (reported ? reported.includes("tools") : false),
+              user?.tools ??
+              (reported
+                ? reported.includes("tools")
+                : detected.capabilities?.tools),
             reasoning:
               user?.reasoning ??
               (reported ? reported.includes("thinking") : false),

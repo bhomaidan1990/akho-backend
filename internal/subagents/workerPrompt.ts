@@ -67,6 +67,9 @@ export function buildReadOnlyWorkerPrompt(
       : []),
     "Acceptance criteria:",
     ...input.acceptanceCriteria.map((criterion) => `- ${criterion}`),
+    ...(input.requiredReadCapabilities.length > 0
+      ? ["Exact file evidence required: cite file:line or submit blocked."]
+      : []),
     READ_ONLY_POLICY.replace("{capabilities}", capabilities),
   ];
   const mandatory = mandatoryLines.join("\n");

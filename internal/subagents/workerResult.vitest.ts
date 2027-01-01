@@ -113,6 +113,22 @@ describe("parseWorkerResult", () => {
     }
   });
 
+  it("never reports blocked prose or blockers as completed", () => {
+    const prose = normalizeProseWorkerResult(
+      "Blocked: exact file evidence was required, but no read tool ran in this worker, so no findings were accepted.",
+    );
+    expect(prose?.status).toBe("blocked");
+    expect(prose?.findings).toEqual([]);
+    const parsed = parseWorkerResult({
+      summary: "Blocked: evidence unavailable for this task",
+      findings: [{ claim: "guessed", evidence: [] }],
+      filesRead: [],
+      blockers: ["evidence unavailable"],
+    });
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) expect(parsed.result.status).toBe("blocked");
+  });
+
   it("rejects non-objects", () => {
     expect(parseWorkerResult("prose").ok).toBe(false);
     expect(parseWorkerResult(undefined).ok).toBe(false);
