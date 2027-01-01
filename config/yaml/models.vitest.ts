@@ -552,6 +552,29 @@ describe("llmsFromModelConfig requestOptions merging", () => {
     );
   });
 
+  it("AUTODETECT on configured default LlamaRack URL is local without stored origin", async () => {
+    const prev = process.env.AKHO_LLAMARACK_URL;
+    process.env.AKHO_LLAMARACK_URL = "http://llamarack:8000/v1";
+    try {
+      const result = await llmsFromModelConfig({
+        model: {
+          name: "Autodetect",
+          provider: "ollama",
+          model: "AUTODETECT",
+          apiBase: "http://llamarack:8000/v1",
+        } as ModelConfig,
+        uniqueId: "test-id",
+        llmLogger: mockLLMLogger,
+        config: mockConfig,
+      });
+      expect(result.length).toBeGreaterThan(0);
+      expect(result.every((llm: any) => llm.origin === "local")).toBe(true);
+    } finally {
+      if (prev === undefined) delete process.env.AKHO_LLAMARACK_URL;
+      else process.env.AKHO_LLAMARACK_URL = prev;
+    }
+  });
+
   it("unavailable AUTODETECT machine publishes zero placeholder models", async () => {
     const result = await llmsFromModelConfig({
       model: {

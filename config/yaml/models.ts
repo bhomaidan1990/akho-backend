@@ -103,8 +103,19 @@ async function modelConfigToBaseLLM({
   const contextLength =
     model.contextLength ?? model.defaultCompletionOptions?.contextLength;
 
+  const defaultLocalUrl = (process.env.AKHO_LLAMARACK_URL ?? "")
+    .trim()
+    .replace(/\/+$/, "");
+  const origin =
+    rest.origin ??
+    (["llamarack", "llama.cpp"].includes(model.provider) &&
+    defaultLocalUrl &&
+    (rest.apiBase ?? "").trim().replace(/\/+$/, "") === defaultLocalUrl
+      ? "local"
+      : undefined);
   let options: LLMOptions = {
     ...rest,
+    ...(origin ? { origin } : {}),
     contextLength,
     detectedContextLength,
     completionOptions: {
