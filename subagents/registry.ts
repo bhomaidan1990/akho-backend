@@ -82,11 +82,11 @@ export class AsyncRunRegistry {
   private readonly byRef = new Map<string, RegistryEntry>();
   private readonly byRunId = new Map<string, RegistryEntry>();
   private readonly maxTerminalRuns: number;
-  private readonly journal?: Pick<WorkerJournal, "append" | "readAll">;
+  private readonly journal?: Pick<WorkerJournal, "append" | "readAll" | "appendIfAbsent">;
 
   constructor(options?: {
     maxTerminalRuns?: number;
-    journal?: Pick<WorkerJournal, "append" | "readAll">;
+    journal?: Pick<WorkerJournal, "append" | "readAll" | "appendIfAbsent">;
   }) {
     this.maxTerminalRuns = Math.max(
       1,
@@ -95,13 +95,14 @@ export class AsyncRunRegistry {
     this.journal = options?.journal;
   }
 
-  private durableClaim(
+  private durableClaimFrom(
+    events: WorkerEvent[],
     idempotencyKey: string,
   ): { claim: WorkerEvent; actualRunId?: string } | undefined {
     let current:
       | { claim: WorkerEvent; state: string; actualRunId?: string }
       | undefined;
-    for (const event of this.journal?.readAll() ?? []) {
+    for (const event of events) {
       if (event.type === "dispatch_claim" && event.payload.idempotencyKey === idempotencyKey) {
         current = { claim: event, state: "claimed" };
       } else if (
@@ -128,6 +129,45 @@ export class AsyncRunRegistry {
       return undefined;
     }
     return { claim: current.claim, actualRunId: current.actualRunId };
+  }
+
+  private restoreDuplicate(
+    durable: { claim: WorkerEvent; actualRunId?: string },
+    idempotencyKey: string,
+    fallbackWorkerIds: string[],
+  ): AsyncRunRef {
+    const claim = durable.claim;
+    const claimRunRef = typeof claim.payload.runRef === "string" ? claim.payload.runRef : claim.runId;
+    const snapshotRunId = durable.actualRunId ?? claimRunRef;
+    const workerIds = Array.isArray(claim.payload.workerIds)
+      ? claim.payload.workerIds.filter((w): w is string => typeof w === "string")
+      : fallbackWorkerIds;
+    const snapshot: WorkerRunSnapshot = {
+      runId: snapshotRunId,
+      createdAt: claim.ts,
+      workers: workerIds.map((workerId) => ({
+        workerId,
+        attemptId: deriveAttemptId(snapshotRunId, workerId, claim.attempt),
+        attempt: claim.attempt,
+        title: workerId,
+        status: "unknown" as never,
+        modelTitle: "unknown (restored)",
+        modelLocation: "unknown",
+        elapsedMs: 0,
+        tokensUsed: 0,
+        contextTokens: 0,
+        toolsAllowed: [],
+        toolsCalled: [],
+        validationFailures: 0,
+      })),
+    };
+    const ref = this.restore({ runRef: claimRunRef, runId: durable.actualRunId, attempt: claim.attempt, snapshot });
+    const entry = this.byRef.get(ref.runRef);
+    if (entry) {
+      entry.idempotencyKey = idempotencyKey;
+      this.byKey.set(idempotencyKey, entry);
+    }
+    return { ...ref, duplicate: true };
   }
 
   private resolveClaim(
@@ -180,45 +220,13 @@ export class AsyncRunRegistry {
       if (existing) {
         return { ...cloneRef(existing.ref), duplicate: true };
       }
-      const durable = this.durableClaim(input.idempotencyKey);
-      if (durable) {
-        const claim = durable.claim;
-        const claimRunRef = typeof claim.payload.runRef === "string" ? claim.payload.runRef : claim.runId;
-        const snapshotRunId = durable.actualRunId ?? claimRunRef;
-        const workerIds = Array.isArray(claim.payload.workerIds)
-          ? claim.payload.workerIds.filter((w): w is string => typeof w === "string")
-          : input.workerIds;
-        const snapshot: WorkerRunSnapshot = {
-          runId: snapshotRunId,
-          createdAt: claim.ts,
-          workers: workerIds.map((workerId) => ({
-            workerId,
-            attemptId: deriveAttemptId(snapshotRunId, workerId, claim.attempt),
-            attempt: claim.attempt,
-            title: workerId,
-            status: "unknown" as never,
-            modelTitle: "unknown (restored)",
-            modelLocation: "unknown",
-            elapsedMs: 0,
-            tokensUsed: 0,
-            contextTokens: 0,
-            toolsAllowed: [],
-            toolsCalled: [],
-            validationFailures: 0,
-          })),
-        };
-        const ref = this.restore({
-          runRef: claimRunRef,
-          runId: durable.actualRunId,
-          attempt: claim.attempt,
-          snapshot,
-        });
-        const entry = this.byRef.get(ref.runRef);
-        if (entry) {
-          entry.idempotencyKey = input.idempotencyKey;
-          this.byKey.set(input.idempotencyKey, entry);
-        }
-        return { ...ref, duplicate: true };
+      // Explicit scope: without a journal the key is process-local
+      // only. With a journal, the claim below is atomic across
+      // processes; a journal without appendIfAbsent fails closed.
+      if (this.journal && typeof this.journal.appendIfAbsent !== "function") {
+        throw new Error(
+          "Refusing idempotent launch: journal must provide atomic appendIfAbsent so the dispatch claim is single-writer safe across processes.",
+        );
       }
     }
     const ref: AsyncRunRef = {
@@ -257,18 +265,30 @@ export class AsyncRunRegistry {
     let started: Promise<WorkerRunSnapshot>;
     try {
       if (input.idempotencyKey && this.journal) {
-        this.journal.append({
-          runId: ref.runRef,
-          attempt: ref.attempt,
-          type: "dispatch_claim",
-          payload: {
-            idempotencyKey: input.idempotencyKey,
-            runRef: ref.runRef,
-            workerIds: ref.workerIds,
-            parentRunRef: ref.parentRunRef,
-            parentSessionId: ref.parentSessionId,
+        const key = input.idempotencyKey;
+        const claim = this.journal.appendIfAbsent(
+          {
+            runId: ref.runRef,
+            attempt: ref.attempt,
+            type: "dispatch_claim",
+            payload: {
+              idempotencyKey: key,
+              runRef: ref.runRef,
+              workerIds: ref.workerIds,
+              parentRunRef: ref.parentRunRef,
+              parentSessionId: ref.parentSessionId,
+            },
           },
-        });
+          (events) => this.durableClaimFrom(events, key) !== undefined,
+        );
+        if (!claim.appended) {
+          const winner = this.durableClaimFrom(claim.events, key);
+          this.removeEntry(entry);
+          if (!winner) {
+            throw new Error("Dispatch claim was refused without a winning claim to recover.");
+          }
+          return this.restoreDuplicate(winner, key, input.workerIds);
+        }
       }
       started = input.start(cloneRef(ref));
     } catch (error) {
