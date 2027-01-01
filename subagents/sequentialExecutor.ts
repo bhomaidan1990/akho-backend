@@ -7,7 +7,9 @@ import {
   validateDecompositionPlan,
 } from "../internal/subagents/decompositionPlan";
 import {
+  buildTaskEnvelope,
   checkTypedWorkerResult,
+  TaskEnvelope,
   isTerminalSubtaskStatus,
   SequentialSynthesis,
   SubtaskExecutionRecord,
@@ -23,6 +25,7 @@ import {
   RepairOutcome,
 } from "../internal/subagents/repairReplan";
 import {
+  deriveAttemptId,
   emptyWorkerResult,
   WorkerResult,
   WorkerSnapshot,
@@ -72,6 +75,7 @@ export type SubtaskRunner = (args: {
   attempt: number;
   repair?: { errors: string[] };
   signal: AbortSignal;
+  envelope?: TaskEnvelope;
   onWorkerSnapshot?: (worker: WorkerSnapshot) => void;
 }) => Promise<SubtaskRunOutcome>;
 
@@ -171,6 +175,8 @@ export class SequentialPlanExecutor {
   private readonly records = new Map<string, SubtaskExecutionRecord>();
   private readonly controllers = new Map<string, AbortController>();
   private readonly admission?: AdmissionOptions;
+  private readonly runId: string;
+  private readonly planVersion: number;
   private readonly runReservations: ReservationManager;
   private readonly leaseRenewals = new Map<string, () => void>();
   private readonly capacityWaiting = new Map<string, string>();
@@ -195,6 +201,8 @@ export class SequentialPlanExecutor {
     initialRepairHistory?: RepairHistoryEntry[];
     onRepairHistory?: (entry: RepairHistoryEntry) => void;
     admission?: AdmissionOptions;
+    runId?: string;
+    planVersion?: number;
   }) {
     this.plan = args.plan;
     this.order = args.order;
@@ -204,6 +212,8 @@ export class SequentialPlanExecutor {
     this.modelId = args.modelId;
     this.onRepairHistory = args.onRepairHistory;
     this.admission = args.admission;
+    this.runId = args.runId ?? "plan-run";
+    this.planVersion = args.planVersion ?? 1;
     this.runReservations = new ReservationManager({
       leaseMs: args.admission?.leaseMs ?? DEFAULT_WORKER_LEASE_MS,
       onExpire: (holderId) => {
@@ -885,9 +895,24 @@ export class SequentialPlanExecutor {
         const attemptSubtask = repairErrors
           ? this.repairSubtask(effective)
           : effective;
+        const envelope = buildTaskEnvelope({
+          runId: this.runId,
+          planVersion: this.planVersion,
+          taskId: id,
+          attemptId: deriveAttemptId(this.runId, id, record.attempt),
+          objective: attemptSubtask.objective,
+          acceptanceCriteria: attemptSubtask.acceptanceCriteria,
+          inputArtifacts: attemptSubtask.files ?? [],
+          contextBudget: attemptSubtask.budget.contextTokens,
+          requiredCapabilities: attemptSubtask.requiredReadCapabilities,
+          allowedTools: [...attemptSubtask.requiredReadCapabilities, ...attemptSubtask.writeCapabilities],
+          outputSchema: { type: "worker-result", schemaVersion: 1 },
+          timeout: attemptSubtask.budget.timeSeconds,
+        });
         let outcome: SubtaskRunOutcome;
         try {
           outcome = await this.runSubtask({
+            envelope,
             subtask: attemptSubtask,
             prompt: repairErrors
               ? `${prompt}\n\nYour previous typed result was rejected: ${repairErrors.join("; ")}. Repair budget is small: do not redo the full research. Verify only the cited evidence you need, then submit one corrected typed result with verified file and line evidence and an empty blockers array, or a blocked result naming the blocker.`
@@ -952,8 +977,10 @@ export class SequentialPlanExecutor {
         }
         record.status = "verifying";
         this.emit();
-        const check = checkTypedWorkerResult(outcome.result, subtask);
+        const check = checkTypedWorkerResult(outcome.result, subtask, envelope);
         if (check.ok) {
+          outcome.result = { ...outcome.result, taskId: envelope.taskId, attemptId: envelope.attemptId, artifacts: outcome.result.artifacts ?? [], tests: outcome.result.tests ?? [] };
+          record.result = outcome.result;
           finishRepair(
             outcome.result.status === "completed" ? "repaired" : "blocked",
             outcome,
