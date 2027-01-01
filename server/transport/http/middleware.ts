@@ -47,18 +47,6 @@ export function normalizePairingCode(code: string): string {
   return code.replace(/[\s-]/g, "").toUpperCase();
 }
 
-export function wsProtocols(req: IncomingMessage): string[] {
-  return String(req.headers["sec-websocket-protocol"] ?? "")
-    .split(",")
-    .map((protocol) => protocol.trim())
-    .filter(Boolean);
-}
-
-export function authorizedWs(req: IncomingMessage, token: string): boolean {
-  const header = req.headers.authorization ?? "";
-  return header.startsWith("Bearer ") && secretEqual(header.slice(7), token);
-}
-
 export function isAllowedOrigin(
   origin: string,
   allowedOrigins: string[],

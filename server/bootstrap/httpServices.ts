@@ -82,7 +82,6 @@ import { BINARY_TYPES, capabilities } from "./capabilityServices";
 
 import {
   authorized,
-  authorizedWs,
   isAllowedHost,
   isAllowedOrigin,
   isMutationMethod,
@@ -92,6 +91,7 @@ import {
   sendJson,
 } from "../transport/http/middleware";
 import { matchRoute } from "../transport/http/router";
+import { authorizedWs } from "../transport/websocket/gateway";
 
 export interface HttpContext {
   options: ServerOptions;
