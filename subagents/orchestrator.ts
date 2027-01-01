@@ -2050,6 +2050,7 @@ export class SubagentOrchestrator {
                     attemptId: worker.attemptId ?? deriveAttemptId(snapshot.runId, worker.workerId, worker.attempt ?? 1),
                     attempt: worker.attempt ?? 1,
                     requestId,
+                    endpointId: worker.fleet?.endpointId ?? (state.llm as { apiBase?: string }).apiBase ?? state.llm.providerName,
                     modelId: state.llm.model,
                   });
                 } catch {

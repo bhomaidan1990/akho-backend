@@ -1124,6 +1124,7 @@ export function createPhaseASubtaskRunner(deps: {
   executeTool: WorkerToolExecutor;
   verifyEvidenceFile?: (path: string) => Promise<number | undefined>;
   recordDir?: string;
+  journal?: WorkerJournal;
   sessionId?: string;
   runId?: string;
   minContextTokens?: number;
@@ -1153,6 +1154,7 @@ export function createPhaseASubtaskRunner(deps: {
       minContextTokens: deps.minContextTokens,
       runTimeoutMs: Math.max(1000, subtask.budget.timeSeconds * 1000),
       recordDir: deps.recordDir,
+      journal: deps.journal,
       attempt,
       runId: deps.runId,
       verifyEvidenceFile: deps.verifyEvidenceFile,
