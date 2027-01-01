@@ -324,17 +324,18 @@ export class MultiMachineInferenceRegistry {
           const contextCapacity = model.contextPerSlot && requestedContext ? Math.floor(model.contextPerSlot / requestedContext) || undefined : undefined;
           const instanceCapacities = [validCapacity(model.parallelSlots), contextCapacity, measured?.measuredSlots].filter((v): v is number => v !== undefined && v > 0);
           const instanceCapacity = instanceCapacities.length ? Math.min(...instanceCapacities) : undefined;
-          if (endpoint.capacity !== undefined && endpoint.active >= endpoint.capacity) continue;
-          if (device?.capacity !== undefined && device.active >= device.capacity) continue;
-          if (instanceCapacity !== undefined && (model.active ?? 0) >= instanceCapacity) continue;
-          const capacities = [validCapacity(endpoint.capacity), validCapacity(device?.capacity), instanceCapacity].filter((v): v is number => v !== undefined && v > 0);
+          const scopes: Array<[number, number | undefined]> = [
+            [endpoint.active, validCapacity(endpoint.capacity)],
+            [device?.active ?? 0, validCapacity(device?.capacity)],
+            [model.active ?? 0, instanceCapacity],
+          ];
+          if (scopes.some(([active, capacity]) => capacity !== undefined && active >= capacity)) continue;
+          if (!scopes.some(([, capacity]) => capacity !== undefined) && LOCAL_KINDS.has(endpoint.kind) && endpoint.active >= 1) continue;
+          const capacities = scopes.map(([, capacity]) => capacity).filter((v): v is number => v !== undefined && v > 0);
           const effectiveCapacity = capacities.length ? Math.min(...capacities) : LOCAL_KINDS.has(endpoint.kind) ? 1 : undefined;
-          const active = Math.max(endpoint.active, device?.active ?? 0, model.active ?? 0);
-          if (effectiveCapacity !== undefined && active >= effectiveCapacity) continue;
-          const capacity = effectiveCapacity;
           const queue = device?.queueDepth ?? endpoint.queueDepth ?? 0;
           const latency = device?.latencyMs ?? endpoint.latencyMs ?? 1000;
-          const load = capacity ? active / capacity : 0.5;
+          const load = capacities.length ? Math.max(...scopes.filter(([, scopeCapacity]) => scopeCapacity !== undefined).map(([active, scopeCapacity]) => active / scopeCapacity!)) : LOCAL_KINDS.has(endpoint.kind) ? endpoint.active : 0.5;
           const fairness = this.servedCount(request.fairnessKey) * 5;
           const contextBonus = Math.min(model.contextTokens ?? 0, 131072) / 131072;
           const affinityBonus = request.affinityDeviceId && device?.id === request.affinityDeviceId ? 1000 : 0;
@@ -342,7 +343,7 @@ export class MultiMachineInferenceRegistry {
           const score = (request.priority === "interactive" ? latency / 100 : latency / 1000) + load * 100 + queue * 10 + fairness - contextBonus - affinityBonus - capacityBonus;
           routes.push({ endpoint, model, device, instanceId: model.instanceId, instanceCapacity, effectiveCapacity, score,
             provenance: { endpointId: endpoint.id, deviceId: device?.id, instanceId: model.instanceId, modelId: model.id, selectionId: model.selectionId },
-            reason: `endpoint ${endpoint.id} kind ${endpoint.kind}${device ? ` device ${device.id}` : ""}${model.instanceId ? ` instance ${model.instanceId}` : ""} model ${model.id} load ${active}/${capacity ?? "unknown"} measuredSlots ${measured?.measuredSlots ?? "unknown"} requestedContext ${requestedContext || "unknown"} weights ${model.modelWeightsMiB ?? "unknown"} MiB KV ${model.kvCacheBytesPerToken ?? "unknown"} bytes/token VRAM free ${free ?? "unknown"}/${device?.vramTotalMiB ?? endpoint.vramTotalMiB ?? "unknown"} MiB queue ${queue} latency ${latency}ms` });
+            reason: `endpoint ${endpoint.id} kind ${endpoint.kind}${device ? ` device ${device.id}` : ""}${model.instanceId ? ` instance ${model.instanceId}` : ""} model ${model.id} load endpoint ${endpoint.active}/${endpoint.capacity ?? "unknown"} device ${device?.active ?? 0}/${device?.capacity ?? "unknown"} model ${model.active ?? 0}/${instanceCapacity ?? "unknown"} measuredSlots ${measured?.measuredSlots ?? "unknown"} requestedContext ${requestedContext || "unknown"} weights ${model.modelWeightsMiB ?? "unknown"} MiB KV ${model.kvCacheBytesPerToken ?? "unknown"} bytes/token VRAM free ${free ?? "unknown"}/${device?.vramTotalMiB ?? endpoint.vramTotalMiB ?? "unknown"} MiB queue ${queue} latency ${latency}ms` });
         }
       }
     }

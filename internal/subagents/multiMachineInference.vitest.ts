@@ -455,4 +455,38 @@ it("provider priority: preferred kind beats legacy latency, no silent legacy fal
     direct.release(); delegated.release();
     scheduler.dispose();
   });
+  it("admits an idle model sharing a GPU with a busy model", async () => {
+    const endpoint = (busyActive: number) => ({
+      id: "shared-gpu", kind: "llamarack" as const, connected: true, healthy: true,
+      capacity: 2, active: busyActive, latencyMs: 1, observedAt: Date.now(),
+      devices: [{ id: "gpu0", capacity: 2, parallelSlots: 2, active: busyActive, vramFreeMiB: 8000 }],
+      models: [
+        { id: "busy", instanceId: "inst-busy", contextTokens: 32768, deviceIds: ["gpu0"], parallelSlots: 1, active: busyActive },
+        { id: "idle", instanceId: "inst-idle", contextTokens: 32768, deviceIds: ["gpu0"], parallelSlots: 1, active: 0 },
+      ],
+    });
+    const r = new MultiMachineInferenceRegistry();
+    r.upsert(endpoint(1));
+    expect(r.route({ priority: "background", idempotent: true, modelId: "busy", minContextTokens: 32768 })?.model.id).toBeUndefined();
+    expect(r.route({ priority: "background", idempotent: true, modelId: "idle", minContextTokens: 32768 })?.model.id).toBe("idle");
+    const fresh = new MultiMachineInferenceRegistry();
+    fresh.upsert(endpoint(0));
+    const scheduler = new FleetScheduler(fresh, new ReservationManager(), new ConversationAffinityStore());
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let started = 0;
+    const runs = ["busy", "idle"].map((modelId) => scheduler.schedule(
+      { priority: "background", idempotent: true, modelId, minContextTokens: 32768 },
+      'holder-' + modelId,
+      async (route) => { started++; await gate; return route.model.id; },
+    ));
+    await vi.waitFor(() => expect(started).toBe(2));
+    expect(scheduler.snapshot().queued).toHaveLength(0);
+    release();
+    await expect(Promise.all(runs)).resolves.toEqual([
+      expect.objectContaining({ result: "busy" }),
+      expect.objectContaining({ result: "idle" }),
+    ]);
+    scheduler.dispose();
+  });
 });
