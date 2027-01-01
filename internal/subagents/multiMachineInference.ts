@@ -1345,7 +1345,7 @@ export const globalAffinityStore = new ConversationAffinityStore();
 interface FleetEntry<T> {
   request: InferenceRouteRequest;
   holderId: string;
-  run: (route: InferenceRoute, signal: AbortSignal) => Promise<T>;
+  run: (route: InferenceRoute, signal: AbortSignal, fence: { generation: number; isCurrent: () => boolean }) => Promise<T>;
   resolve: (v: {
     result: T;
     route: InferenceRoute;
@@ -1442,7 +1442,7 @@ export class FleetScheduler {
   schedule<T>(
     request: InferenceRouteRequest,
     holderId: string,
-    run: (route: InferenceRoute, signal: AbortSignal) => Promise<T>,
+    run: (route: InferenceRoute, signal: AbortSignal, fence: { generation: number; isCurrent: () => boolean }) => Promise<T>,
     signal?: AbortSignal,
   ): Promise<{ result: T; route: InferenceRoute; attempts: string[] }> {
     if (request.submitted || request.uncertain)
@@ -1517,6 +1517,7 @@ export class FleetScheduler {
   ): Promise<{
     route: InferenceRoute;
     signal: AbortSignal;
+    generation: number;
     isCurrent: () => boolean;
     release: () => boolean;
     fail: (error: Error, unsubmitted?: boolean, healthy?: boolean) => boolean;
@@ -1528,6 +1529,7 @@ export class FleetScheduler {
     let granted = false;
     let finished = false;
     let leaseSignal: AbortSignal | undefined;
+    let leaseFence: { generation: number; isCurrent: () => boolean } | undefined;
     const grant = new Promise<InferenceRoute>((resolve, reject) => {
       grantRoute = resolve;
       grantError = reject;
@@ -1540,9 +1542,10 @@ export class FleetScheduler {
     const scheduled = this.schedule(
       scheduledRequest,
       holderId,
-      async (route, signal) => {
+      async (route, signal, fence) => {
         granted = true;
         leaseSignal = signal;
+        leaseFence = fence;
         grantRoute(route);
         await held;
       },
@@ -1556,7 +1559,8 @@ export class FleetScheduler {
     return {
       route,
       signal: leaseSignal ?? new AbortController().signal,
-      isCurrent: () => !finished && !(leaseSignal?.aborted ?? false),
+      generation: leaseFence?.generation ?? 0,
+      isCurrent: () => !finished && !(leaseSignal?.aborted ?? false) && (leaseFence?.isCurrent() ?? false),
       release: () => {
         if (finished) return false;
         finished = true;
@@ -1672,7 +1676,7 @@ export class FleetScheduler {
                 leaseController.abort();
               },
             })
-          : { ok: true as const, reservation: { id: "none", holderId: entry.holderId, pools: [], generation: 0, expired: false, isCurrent: () => true, release: () => true, renew: () => false } };
+          : { ok: true as const, reservation: { id: "none", holderId: entry.holderId, pools: [], generation: 0, expired: false, isCurrent: () => true, checkGeneration: (generation: number) => generation === 0, release: () => true, renew: () => false } };
         if (!acquired.ok) {
           entry.exclude.add(routeKey(route));
           if (!this.routeFor(entry)) {
@@ -1734,8 +1738,16 @@ export class FleetScheduler {
         const heartbeat = setInterval(() => acquired.reservation.renew?.(), heartbeatMs);
         heartbeat.unref?.();
         try {
-          const result = await entry.run(route, leaseController.signal);
-          if (leaseExpired || !acquired.reservation.isCurrent()) {
+          const generation = acquired.reservation.generation;
+          const fence = {
+            generation,
+            isCurrent: () => !leaseExpired && acquired.reservation.checkGeneration(generation),
+          };
+          if (!fence.isCurrent()) {
+            throw new Error("Worker lease expired without heartbeat; outcome unknown, never completed.");
+          }
+          const result = await entry.run(route, leaseController.signal, fence);
+          if (!fence.isCurrent()) {
             throw new Error("Worker lease expired without heartbeat; outcome unknown, never completed.");
           }
           this.registry.recordEnd(

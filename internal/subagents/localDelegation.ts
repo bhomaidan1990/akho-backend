@@ -880,6 +880,7 @@ export type DelegationPriority = "interactive" | "background";
 export type LeaseRelease = (() => boolean) & {
   signal: AbortSignal;
   isCurrent: () => boolean;
+  generation: number;
 };
 
 export interface DelegationAdmission {
@@ -976,7 +977,7 @@ export class LocalDelegationGate {
             finish(true);
           },
         })
-      : { ok: true as const, reservation: { id: "none", holderId: "local-delegation", pools: [], generation: 0, expired: false, isCurrent: () => true, release: () => true, renew: () => false } };
+      : { ok: true as const, reservation: { id: "none", holderId: "local-delegation", pools: [], generation: 0, expired: false, isCurrent: () => true, checkGeneration: (generation: number) => generation === 0, release: () => true, renew: () => false } };
     if (!result.ok) return undefined;
     this.active++;
     if (fairnessKey) this.served.set(fairnessKey, (this.served.get(fairnessKey) ?? 0) + 1);
@@ -991,8 +992,9 @@ export class LocalDelegationGate {
     heartbeat.unref?.();
     const release = (() => finish(false)) as LeaseRelease;
     release.signal = leaseController.signal;
+    release.generation = result.reservation.generation;
     release.isCurrent = () =>
-      !released && !leaseController.signal.aborted && result.reservation.isCurrent();
+      !released && !leaseController.signal.aborted && result.reservation.checkGeneration(release.generation);
     return release;
   }
 

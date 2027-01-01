@@ -897,6 +897,8 @@ export function createLocalDelegationSubtaskRunner(deps: {
     };
 
     let delegated: Awaited<ReturnType<typeof executeOnce>> | undefined;
+    let commitFence: (() => boolean) | undefined;
+    let commitRelease: (() => void) | undefined;
     const registryHasSwarm = globalInferenceRegistry.snapshot().endpoints.some(
       (endpoint) => endpoint.kind === "local-swarm" && endpoint.connected && endpoint.healthy && endpoint.fresh,
     );
@@ -913,17 +915,29 @@ export function createLocalDelegationSubtaskRunner(deps: {
         return undefined;
       });
       if (release) {
+        commitFence = () => release.isCurrent();
+        commitRelease = () => { release(); };
         try {
-          const durableState = claimDelegationSubmission(deps.journal, deps.runId, workerId, args.attempt, request.kind, endpoint);
-          delegated = await executeOnce(endpoint, durableState, release.signal);
           if (!release.isCurrent()) {
             delegated = {
               ok: false, text: "",
               reason: "Worker lease expired without heartbeat; outcome unknown, never completed.",
               provenance: "local-swarm-mcp" as const,
-              externalTaskId: delegated.externalTaskId,
+              externalTaskId: undefined,
               state: "interrupted" as const,
             };
+          } else {
+            const durableState = claimDelegationSubmission(deps.journal, deps.runId, workerId, args.attempt, request.kind, endpoint);
+            delegated = await executeOnce(endpoint, durableState, release.signal);
+            if (!release.isCurrent()) {
+              delegated = {
+                ok: false, text: "",
+                reason: "Worker lease expired without heartbeat; outcome unknown, never completed.",
+                provenance: "local-swarm-mcp" as const,
+                externalTaskId: delegated.externalTaskId,
+                state: "interrupted" as const,
+              };
+            }
           }
         } catch {
           delegated = {
@@ -931,8 +945,6 @@ export function createLocalDelegationSubtaskRunner(deps: {
             provenance: "local-swarm-mcp" as const, externalTaskId: undefined,
             state: "failed" as const,
           };
-        } finally {
-          release();
         }
       }
     } else {
@@ -996,6 +1008,17 @@ export function createLocalDelegationSubtaskRunner(deps: {
           continue;
         }
         args.onWorkerSnapshot?.(snapshot("running"));
+        if (!grant.isCurrent()) {
+          grant.release();
+          delegated = {
+            ok: false, text: "",
+            reason: "Worker lease expired without heartbeat; outcome unknown, never completed.",
+            provenance: "local-swarm-mcp" as const,
+            externalTaskId: undefined,
+            state: "interrupted" as const,
+          };
+          break;
+        }
         let durableState: DelegationDurableState;
         try {
           durableState = claimDelegationSubmission(deps.journal, deps.runId, workerId, args.attempt, request.kind, endpoint);
@@ -1037,11 +1060,12 @@ export function createLocalDelegationSubtaskRunner(deps: {
           excludeRoutes.push(routeKey(grant.route));
           continue;
         }
+        commitFence = () => grant.isCurrent();
         if (!result.ok && /no longer trusted|not connected|connection|ECONN|fetch failed/i.test(result.reason)) {
           markLocalSwarmUnhealthy(endpoint.endpointId);
-          grant.fail(new Error(result.reason), false, false);
+          commitRelease = () => { grant.fail(new Error(result.reason), false, false); };
         } else {
-          grant.release();
+          commitRelease = () => { grant.release(); };
         }
         delegated = result;
       }
@@ -1052,6 +1076,15 @@ export function createLocalDelegationSubtaskRunner(deps: {
     }
 
     delegated ??= { ok: false, text: "", reason: "Local delegation did not run.", provenance: "local-swarm-mcp" as const, externalTaskId: undefined, state: "failed" as const };
+    if (commitFence && !commitFence()) {
+      delegated = {
+        ok: false, text: "",
+        reason: "Worker lease expired without heartbeat; outcome unknown, never completed.",
+        provenance: "local-swarm-mcp" as const,
+        externalTaskId: delegated.externalTaskId,
+        state: "interrupted" as const,
+      };
+    }
     const status: WorkerResult["status"] = delegated.ok
       ? "completed"
       : delegated.state === "cancelled"
@@ -1081,6 +1114,7 @@ export function createLocalDelegationSubtaskRunner(deps: {
       summary = `Delegated result was not accepted because Akho journal persistence failed: ${error instanceof Error ? error.message : String(error)}`;
       blockers = [summary];
     }
+    commitRelease?.();
     const result = emptyWorkerResult(effectiveStatus, summary, blockers, {
       source: "local-swarm-mcp",
       attemptId,
