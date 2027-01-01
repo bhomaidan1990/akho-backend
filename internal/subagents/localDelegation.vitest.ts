@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { ReservationManager } from "./admission";
 import {
+  backendNamesFromToolResult,
   classifyDelegationEligibility,
   classifyDelegationRecovery,
   delegationObservation,
@@ -10,6 +11,16 @@ import {
   mapExternalTaskState,
   validateDelegatedResult,
 } from "./localDelegation";
+
+describe("list_backends contract gap-F", () => {
+  it("parses realistic MCP payloads, no invented names", () => {
+    expect(backendNamesFromToolResult({ content: [{ type: "text", text: JSON.stringify({ backends: [{ name: "alpha", model: "m1" }, { backend: "beta-2" }] }) }] })).toEqual(["alpha", "beta-2"]);
+    expect(backendNamesFromToolResult({ structuredContent: { backends: ["gamma"] } })).toEqual(["gamma"]);
+    expect(backendNamesFromToolResult("Available backends:\n- delta (model m)\n- epsilon - ready")).toEqual(["delta", "epsilon"]);
+    expect(backendNamesFromToolResult({ backends: [] })).toEqual([]);
+    expect(backendNamesFromToolResult("no backends configured")).toEqual([]);
+  });
+});
 
 describe("local delegation eligibility", () => {
   it("allows bounded low-judgment kinds only", () => {
