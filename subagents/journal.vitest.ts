@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
-import { describe, expect, test } from "vitest";
+import { describe, expect, it, test } from "vitest";
 
 import {
   classifyOperation,
@@ -976,5 +976,22 @@ describe("attempt identity (issue #45)", () => {
     const replayed = new WorkerJournal(dir).replay(0).events;
     expect(replayed.map((e) => e.attemptId)).toEqual([first.attemptId, repair.attemptId]);
     expect(reconcileJournal(new WorkerJournal(dir))[0].workers[0].attemptId).toBe(first.attemptId);
+  });
+});
+
+describe("LlamaRack request correlation gap-I", () => {
+  it("journals provided request id with run task attempt, missing stays absent", async () => {
+    const { extractInferenceRequestId } = await import("../internal/llm/localInference");
+    expect(extractInferenceRequestId({ headers: { "x-request-id": "req-123" } })).toBe("req-123");
+    expect(extractInferenceRequestId({ body: { id: "chatcmpl-9" } })).toBe("chatcmpl-9");
+    expect(extractInferenceRequestId({ headers: {}, body: {} })).toBeUndefined();
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "journal-req-"));
+    const journal = new WorkerJournal(dir);
+    journal.recordInferenceRequest({ runId: "run-1", taskId: "a", attemptId: "attempt:run-1:a:1", attempt: 1, requestId: "req-123", endpointId: "local" });
+    journal.recordInferenceRequest({ runId: "run-1", taskId: "a", attemptId: "attempt:run-1:a:1", attempt: 1 });
+    const events = new WorkerJournal(dir).readAll().filter((e) => e.type === "inference_request");
+    expect(events).toHaveLength(1);
+    expect(events[0].payload).toMatchObject({ taskId: "a", requestId: "req-123" });
+    expect(events[0].attemptId).toBe("attempt:run-1:a:1");
   });
 });

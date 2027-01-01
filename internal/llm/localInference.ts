@@ -140,3 +140,34 @@ export function normalizeEndpointApiBase(value: string): string | undefined {
     return undefined;
   }
 }
+
+export function extractInferenceRequestId(input: {
+  headers?: Record<string, string | string[] | undefined> | { get(name: string): string | null };
+  body?: unknown;
+}): string | undefined {
+  const clean = (value: unknown): string | undefined => {
+    const text = Array.isArray(value) ? value[0] : value;
+    return typeof text === "string" && text.trim() && text.trim().length <= 200
+      ? text.trim()
+      : undefined;
+  };
+  const headers = input.headers;
+  if (headers && typeof (headers as { get?: unknown }).get === "function") {
+    const get = (headers as { get(name: string): string | null }).get.bind(headers);
+    const found = clean(get("x-request-id") ?? get("x-llamarack-request-id") ?? get("request-id"));
+    if (found) return found;
+  } else if (headers) {
+    const record = headers as Record<string, string | string[] | undefined>;
+    for (const [name, value] of Object.entries(record)) {
+      if (["x-request-id", "x-llamarack-request-id", "request-id"].includes(name.toLowerCase())) {
+        const found = clean(value);
+        if (found) return found;
+      }
+    }
+  }
+  if (input.body && typeof input.body === "object") {
+    const body = input.body as Record<string, unknown>;
+    return clean(body.requestId) ?? clean(body.request_id) ?? clean(body.id);
+  }
+  return undefined;
+}

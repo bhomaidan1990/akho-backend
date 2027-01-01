@@ -76,7 +76,8 @@ export type WorkerEventType =
   | "check_provenance"
   | "workspace_state"
   | "checkpoint"
-  | "dispatch_claim";
+  | "dispatch_claim"
+  | "inference_request";
 
 export interface WorkerEvent {
   v: typeof WORKER_JOURNAL_SCHEMA_VERSION;
@@ -730,6 +731,31 @@ export class WorkerJournal {
    * version, originating check ids, decision reason, and approval
    * reasons, so the replan is replayable after restart.
    */
+  recordInferenceRequest(input: {
+    runId: string;
+    taskId: string;
+    attemptId: string;
+    attempt: number;
+    requestId?: string;
+    endpointId?: string;
+    modelId?: string;
+  }): WorkerEvent | undefined {
+    if (!input.requestId?.trim()) return undefined;
+    return this.append({
+      runId: input.runId,
+      workerId: input.taskId,
+      attemptId: input.attemptId,
+      attempt: input.attempt,
+      type: "inference_request",
+      payload: {
+        taskId: input.taskId,
+        requestId: input.requestId.trim().slice(0, 200),
+        ...(input.endpointId ? { endpointId: input.endpointId } : {}),
+        ...(input.modelId ? { modelId: input.modelId } : {}),
+      },
+    });
+  }
+
   recordPlanVersion(input: {
     runId: string;
     attempt?: number;
@@ -1424,7 +1450,7 @@ export function reconcileJournal(journal: WorkerJournal): ReconciledRun[] {
     ReconciledRun & { checkpoint?: unknown; checkpointEventSeq?: number }
   >();
   for (const event of events) {
-    if (event.type === "dispatch_claim") continue;
+    if (event.type === "dispatch_claim" || event.type === "inference_request") continue;
     const key = `${event.runId}:${event.attempt}`;
     let run = runs.get(key);
     if (!run) {
