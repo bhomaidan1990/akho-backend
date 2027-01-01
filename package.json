@@ -17,7 +17,7 @@
     "test:host": "node --test host/test/*.test.ts host/test/*.test.mjs",
     "test:server": "node --test server/server.test.mjs scripts/check-architecture.test.mjs server/bootstrap/configuration.test.mjs server/transport/http/middleware.test.mjs",
     "contracts": "node scripts/generate-contracts.mjs",
-    "format:check": "prettier --check \"server/**/*.ts\" \"scripts/*.mjs\" \"*.json\" \"*.md\" \".github/**/*.yml\"",
+    "format:check": "prettier --check \"server/**/*.ts\" \"modules/**/*.ts\" \"runtime/**/*.ts\" \"infrastructure/**/*.ts\" \"scripts/*.mjs\" \"*.json\" \"*.md\" \".github/**/*.yml\"",
     "check:architecture": "node scripts/check-architecture.mjs"
   },
   "type": "module",
