@@ -1,4 +1,5 @@
 import { IPC_SCHEMA_VERSION } from "../../shared/contracts/envelope";
+import { CAPABILITY_KINDS } from "../../modules/capabilities/types";
 import { HOST_WARNING } from "../../modules/workspaces/registry";
 
 export const BINARY_TYPES: Record<
@@ -35,6 +36,7 @@ export function capabilities() {
   return {
     schemaVersion: IPC_SCHEMA_VERSION,
     pairing: true,
+    capabilityKinds: CAPABILITY_KINDS,
     websocketSubprotocol: "akho.v1",
     fileRename: true,
     fileDelete: true,

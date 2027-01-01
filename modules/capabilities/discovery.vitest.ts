@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 
-import type { FileType, IDE } from "..";
-import { localPathToUri } from "../util/pathToUri";
-import { getContinueGlobalPath } from "../util/paths";
+import type { FileType, IDE } from "../..";
+import { localPathToUri } from "../../util/pathToUri";
+import { getContinueGlobalPath } from "../../util/paths";
 import { discoverMcpServers, discoverSkills, discoverTools } from "./discovery";
 import { makeCapabilityId } from "./types";
 

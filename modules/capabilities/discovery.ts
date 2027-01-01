@@ -7,13 +7,13 @@
  * permissions, record MCP trust, or replace the underlying loaders;
  * discovery remains separate from invocation/authorization.
  */
-import type { ConfigDependentToolParams, GetTool, IDE, Tool } from "..";
-import { loadMarkdownSkills } from "../config/markdown/loadMarkdownSkills";
-import { MCPManagerSingleton } from "../context/mcp/MCPManagerSingleton";
+import type { ConfigDependentToolParams, GetTool, IDE, Tool } from "../..";
+import { loadMarkdownSkills } from "../../config/markdown/loadMarkdownSkills";
+import { MCPManagerSingleton } from "../../context/mcp/MCPManagerSingleton";
 import {
   getBaseToolDefinitions,
   getConfigDependentToolDefinitions,
-} from "../tools";
+} from "../../tools";
 import { skillCapability, toolCapability } from "./adapters";
 import {
   CapabilityCollision,
