@@ -380,11 +380,19 @@ export class EngineManager {
       this.baseState === "crashed" ||
       this.baseState === "stopping"
     ) {
-      throw new EngineStoppedError(
+      const error = new EngineStoppedError(
         this.baseState === "crashed" ? "engine-crashed" : "engine-stopped",
         this.generation,
         `Engine is ${this.baseState}; message ${msg.messageType} not sent`,
       );
+      // A request tracked after stopInternal already rejected pending
+      // must still terminate, never leak until a later generation.
+      const entry = this.pending.get(msg.messageId);
+      if (entry) {
+        this.pending.delete(msg.messageId);
+        entry.reject(error);
+      }
+      throw error;
     }
     if (this.baseState !== "ready" || !this.child?.stdin?.writable) {
       if (this.queue.length >= this.opts.maxQueuedMessages) {

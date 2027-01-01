@@ -45,6 +45,33 @@ describe("LlamaRack provider", () => {
     expect(llm.completionOptions.maxTokens).toBe(1024);
   });
 
+  it("reads context metadata from /v1/models when the server reports it", async () => {
+    const llm = new LlamaRack({
+      model: "placeholder-not-used",
+      apiBase: "http://llamarack:8000/v1/",
+      apiKey: "test-key",
+    });
+    vi.spyOn(llm, "fetch").mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          data: [
+            { id: "slug-a", context_length: 32768 },
+            { id: "slug-b" },
+          ],
+        }),
+        { status: 200 },
+      ),
+    );
+    await expect(llm.listModels()).resolves.toEqual(["slug-a", "slug-b"]);
+    expect(llm.detectedContextLengths).toEqual({ "slug-a": 32768 });
+    const discovered = new LlamaRack({
+      model: "slug-a",
+      detectedContextLength: 32768,
+    });
+    expect(discovered.loadedContextLength).toBe(32768);
+    expect(discovered.effectiveContextLength).toBe(32768);
+  });
+
   it("discovers Instance slugs from GET /v1/models with bearer auth", async () => {
     const llm = new LlamaRack({
       model: "placeholder-not-used",

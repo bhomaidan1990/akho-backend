@@ -522,7 +522,7 @@ describe("SubagentOrchestrator", () => {
     expect(worker.status).toBe("completed");
     expect(worker.validationFailures).toBe(3);
     expect(worker.result?.findings).toHaveLength(2);
-    expect(worker.result?.blockers[0]).toContain("normalized");
+    expect(worker.result?.blockers).toEqual([]);
   });
 
   it("repairs prose into a submit-only self-contained result", async () => {

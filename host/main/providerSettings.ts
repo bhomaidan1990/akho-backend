@@ -722,7 +722,66 @@ export function harvestCustomModels(
     harvested.push(entry);
   }
   const importedModels = [...keptImported, ...harvested];
-  const next = { ...(appConfig ?? {}), importedModels };
+  // An AUTODETECT entry edited in the runtime file carries the local
+  // instance limits (contextLength, routing). Harvest them into
+  // localModelDetail so regeneration re-emits them instead of an
+  // empty AUTODETECT entry with unknown context evidence.
+  const autodetect = fileModels.find(
+    (raw): raw is Record<string, unknown> =>
+      Boolean(raw) &&
+      typeof raw === "object" &&
+      !Array.isArray(raw) &&
+      (raw as Record<string, unknown>).model === "AUTODETECT" &&
+      ["llamarack", "llama.cpp", "ollama"].includes(
+        String((raw as Record<string, unknown>).provider),
+      ) &&
+      (raw as Record<string, unknown>).origin !== "ssh",
+  );
+  let localModelDetail = appConfig?.localModelDetail;
+  if (autodetect) {
+    const {
+      name: _name,
+      provider: _provider,
+      model: _model,
+      apiBase: _apiBase,
+      apiKey: _apiKey,
+      origin: _origin,
+      originName: _originName,
+      modelOverrides: _modelOverrides,
+      contextLength,
+      roles,
+      capabilities,
+      defaultCompletionOptions,
+      ...extra
+    } = autodetect;
+    const maxTokens = (
+      defaultCompletionOptions as Record<string, unknown> | undefined
+    )?.maxTokens;
+    localModelDetail = {
+      ...(Array.isArray(roles) ? { roles: roles as string[] } : {}),
+      ...(Array.isArray(capabilities)
+        ? { capabilities: capabilities as string[] }
+        : {}),
+      ...(Number.isSafeInteger(contextLength) && (contextLength as number) > 0
+        ? { contextLength: contextLength as number }
+        : {}),
+      ...(Number.isSafeInteger(maxTokens) && (maxTokens as number) > 0
+        ? { maxTokens: maxTokens as number }
+        : {}),
+      ...(Object.keys(extra).length ? { extra } : {}),
+    };
+    if (!Object.keys(localModelDetail).length) {
+      localModelDetail = undefined;
+    }
+  }
+  const next = {
+    ...(appConfig ?? {}),
+    importedModels,
+    ...(localModelDetail ? { localModelDetail } : {}),
+  };
+  if (!localModelDetail) {
+    delete (next as Record<string, unknown>).localModelDetail;
+  }
   return JSON.stringify(next) === JSON.stringify(appConfig ?? {})
     ? appConfig
     : next;

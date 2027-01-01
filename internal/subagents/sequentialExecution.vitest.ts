@@ -117,6 +117,37 @@ describe("checkTypedWorkerResult", () => {
     ).toBe(false);
   });
 
+  it("accepts a self-contained answer with no workspace claim", () => {
+    const task = plan().subtasks[0];
+    expect(
+      checkTypedWorkerResult(
+        {
+          schemaVersion: 1,
+          status: "completed",
+          summary: "Sentiment is positive",
+          findings: [{ claim: "Sentiment is positive", evidence: [] }],
+          filesRead: [],
+          blockers: [],
+        },
+        task,
+      ).ok,
+    ).toBe(true);
+    // A subtask naming files still requires evidence.
+    expect(
+      checkTypedWorkerResult(
+        {
+          schemaVersion: 1,
+          status: "completed",
+          summary: "Sentiment is positive",
+          findings: [{ claim: "Sentiment is positive", evidence: [] }],
+          filesRead: [],
+          blockers: [],
+        },
+        { ...task, files: ["notes/input.txt"] },
+      ).ok,
+    ).toBe(false);
+  });
+
   it("rejects out-of-scope evidence paths", () => {
     const task = plan().subtasks[0];
     for (const path of ["/etc/passwd", "../secret.ts", "https://x.test/a"]) {

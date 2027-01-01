@@ -108,6 +108,12 @@ test("backend server health, auth, workspace files, websocket streamChat", async
       "",
     ].join("\n"),
   );
+  writeFileSync(
+    join(dataDir, "ssh-machines.json"),
+    JSON.stringify([
+      { host: "legacy-box", user: "legacy-user", sshPort: 22, remotePort: 11434 },
+    ]),
+  );
   const fakeBin = join(root, "bin");
   mkdirSync(fakeBin, { recursive: true });
   writeFileSync(
@@ -360,6 +366,16 @@ test("backend server health, auth, workspace files, websocket streamChat", async
         remotePort: 8888,
         provider: "llamarack",
         source: "ssh-config",
+        connected: false,
+        models: [],
+      },
+      {
+        host: "legacy-box",
+        user: "legacy-user",
+        sshPort: 22,
+        remotePort: 8888,
+        provider: "llamarack",
+        source: "saved",
         connected: false,
         models: [],
       },

@@ -168,6 +168,14 @@ export function checkTypedWorkerResult(
       `subtask ${subtask.id}: completed result has no findings, success is unsupported`,
     );
   }
+  // A direct answer with no cited evidence and no files read makes no
+  // workspace claim, so there is nothing to verify against files.
+  // Evidence is still required when the subtask names files or the
+  // result cites any evidence or files.
+  const selfContained =
+    !(subtask.files?.length ?? 0) &&
+    result.filesRead.length === 0 &&
+    result.findings.every((finding) => finding.evidence.length === 0);
   if (result.blockers.length > 0) {
     errors.push(
       `subtask ${subtask.id}: completed result also reports blockers, success claim is inconsistent`,
@@ -186,7 +194,7 @@ export function checkTypedWorkerResult(
         `subtask ${subtask.id}: finding ${index + 1} has empty claim`,
       );
     }
-    if (finding.evidence.length === 0) {
+    if (finding.evidence.length === 0 && !selfContained) {
       errors.push(
         `subtask ${subtask.id}: finding ${index + 1} has no evidence, claim is unsupported`,
       );
@@ -217,7 +225,11 @@ export function checkTypedWorkerResult(
       }
     }
   });
-  if (result.findings.length > 0 && result.filesRead.length === 0) {
+  if (
+    result.findings.length > 0 &&
+    result.filesRead.length === 0 &&
+    !selfContained
+  ) {
     errors.push(
       `subtask ${subtask.id}: findings cite evidence but no files were read, success is unsupported`,
     );

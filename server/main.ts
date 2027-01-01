@@ -482,17 +482,24 @@ export function validateSshMachine(
   const host = String(input?.host ?? "").trim();
   const user = String(input?.user ?? "").trim() || undefined;
   const sshPort = Number(input?.sshPort ?? 22);
-  const provider = sshInferenceProvider(
-    input?.provider ??
-      (legacySaved && input?.remotePort !== undefined ? "ollama" : undefined),
-    env,
-  );
+  const provider = sshInferenceProvider(input?.provider, env);
   const envPort = Number(env.AKHO_SSH_INFERENCE_PORT ?? NaN);
+  // A legacy saved entry without a provider carries the old default
+  // Ollama port, not an explicit Ollama choice. Migrate it to the
+  // generic default provider port; explicit provider or a custom
+  // port is preserved exactly.
+  const legacyDefaultPort =
+    legacySaved &&
+    input?.provider === undefined &&
+    Number(input?.remotePort) === SSH_PROVIDER_DEFAULT_PORTS.ollama &&
+    provider !== "ollama";
   const remotePort = Number(
-    input?.remotePort ??
-      (Number.isInteger(envPort) && envPort > 0
-        ? envPort
-        : SSH_PROVIDER_DEFAULT_PORTS[provider]),
+    legacyDefaultPort
+      ? SSH_PROVIDER_DEFAULT_PORTS[provider]
+      : (input?.remotePort ??
+        (Number.isInteger(envPort) && envPort > 0
+          ? envPort
+          : SSH_PROVIDER_DEFAULT_PORTS[provider])),
   );
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(host)) {
     throw new Error("SSH host must be a hostname or IP address");
@@ -1978,7 +1985,28 @@ export function createBackendServer(options: ServerOptions) {
             );
           }
         });
-        manager.send(msg);
+        try {
+          manager.send(msg);
+        } catch (error) {
+          // Engine stopping or crashed during a restart: the tracked
+          // request already rejected with an error frame above. A
+          // configUpdate here must never crash the backend process.
+          if (!tracked && client.readyState === client.OPEN) {
+            client.send(
+              JSON.stringify({
+                messageType: msg.messageType,
+                messageId: msg.messageId,
+                data: {
+                  done: true,
+                  status: "error",
+                  error: String((error as Error)?.message ?? error),
+                },
+                schemaVersion: IPC_SCHEMA_VERSION,
+                workspaceId: entry.id,
+              }),
+            );
+          }
+        }
       });
       client.on("close", () => {
         set.delete(client);

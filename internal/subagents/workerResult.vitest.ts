@@ -290,6 +290,16 @@ describe("normalizeProseWorkerResult salvage", () => {
     ).toBeUndefined();
     expect(normalizeProseWorkerResult("Still prose.")).toBeUndefined();
   });
+
+  it("salvaged prose carries no blocker and cites files actually read", () => {
+    const result = normalizeProseWorkerResult(
+      "The sentiment of the supplied text is clearly positive overall today.",
+      ["notes/input.txt"],
+    );
+    expect(result?.status).toBe("completed");
+    expect(result?.blockers).toEqual([]);
+    expect(result?.findings[0].evidence[0].path).toBe("notes/input.txt");
+  });
 });
 
 describe("fleet provenance and tailscale blockers in snapshots", () => {

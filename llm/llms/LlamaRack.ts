@@ -42,6 +42,8 @@ function withEnvDefaults(options: LLMOptions): LLMOptions {
 // AKHO_LLAMARACK_URL selects the default endpoint; the inference key
 // arrives only through the secret environment, never from config text.
 class LlamaRack extends OpenAI {
+  detectedContextLengths: Record<string, number> = {};
+  private detectedContextLength?: number;
   static providerName = "llamarack";
   static get defaultOptions(): Partial<LLMOptions> {
     return { apiBase: llamarackApiBaseFromEnv() };
@@ -49,6 +51,41 @@ class LlamaRack extends OpenAI {
 
   constructor(options: LLMOptions) {
     super(withEnvDefaults(options));
+    const detected = options.detectedContextLength;
+    if (Number.isSafeInteger(detected) && (detected as number) > 0) {
+      this.detectedContextLength = detected;
+      if (options.contextLength === undefined) {
+        this._contextLength = detected;
+      }
+    }
+  }
+
+  get loadedContextLength(): number | undefined {
+    return this.detectedContextLength;
+  }
+
+  // The inference key only reaches /v1; instance context metadata is
+  // read from the model list when the server reports it, never from
+  // management credentials, which agents must not receive.
+  async listModels(): Promise<string[]> {
+    const response = await this.fetch(this._getEndpoint("models"), {
+      method: "GET",
+      headers: this._getHeaders(),
+    });
+    const data = await response.json();
+    const models = Array.isArray(data) ? data : (data.data ?? []);
+    this.detectedContextLengths = {};
+    for (const model of models) {
+      const value =
+        model?.context_length ??
+        model?.contextLength ??
+        model?.n_ctx ??
+        model?.max_model_len;
+      if (model?.id && Number.isSafeInteger(value) && value > 0) {
+        this.detectedContextLengths[model.id] = value;
+      }
+    }
+    return models.map((model: any) => model.id);
   }
 
   supportsFim(): boolean {

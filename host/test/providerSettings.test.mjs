@@ -1131,6 +1131,34 @@ test("custom harvest keeps engine edits, removal does not resurrect", async () =
   }
 });
 
+test("harvest keeps AUTODETECT contextLength and routing across regeneration", async () => {
+  const { dir, store } = tempStore();
+  try {
+    const fileText = stringifyYaml({
+      name: "Main Config",
+      version: "1.0.0",
+      schema: "v1",
+      models: [
+        {
+          name: "Autodetect",
+          provider: "llamarack",
+          model: "AUTODETECT",
+          contextLength: 32768,
+          routing: { parallelSlots: 1, contextPerSlot: 32768 },
+        },
+      ],
+    });
+    const harvested = harvestCustomModels(fileText, [], undefined, store);
+    assert.equal(harvested.localModelDetail.contextLength, 32768);
+    const yaml = appConfigYaml([], store, undefined, harvested);
+    assert.match(yaml, /contextLength: 32768/);
+    assert.match(yaml, /contextPerSlot: 32768/);
+    assert.match(yaml, /parallelSlots: 1/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("app config honors a migrated secretRef on a provider", async () => {
   const { dir, store } = tempStore();
   try {

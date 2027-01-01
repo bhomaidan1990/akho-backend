@@ -855,7 +855,7 @@ export class SequentialPlanExecutor {
           outcome = await this.runSubtask({
             subtask: attemptSubtask,
             prompt: repairErrors
-              ? `${prompt}\n\nYour previous typed result was rejected: ${repairErrors.join("; ")}. Repair budget is small: do not redo the full research. Verify only the cited evidence you need, then submit one corrected typed result with verified file and line evidence, or a blocked result naming the blocker.`
+              ? `${prompt}\n\nYour previous typed result was rejected: ${repairErrors.join("; ")}. Repair budget is small: do not redo the full research. Verify only the cited evidence you need, then submit one corrected typed result with verified file and line evidence and an empty blockers array, or a blocked result naming the blocker.`
               : prompt,
             attempt: record.attempt,
             repair: repairErrors ? { errors: repairErrors } : undefined,

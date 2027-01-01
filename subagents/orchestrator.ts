@@ -333,7 +333,7 @@ export function workerMaxOutputTokens(llm: ILLM): number {
 }
 
 const WORKER_REPAIR_TEMPLATE =
-  'Call submit_result only as a tool call, do not print JSON or prose. Argument keys: summary, findings (each with claim and evidence), filesRead, blockers. Write your actual answer in summary and one or two findings. Use evidence only for files actually inspected; empty evidence and filesRead for a self-contained task.';
+  'Call submit_result only as a tool call, do not print JSON or prose. Argument keys: summary, findings (each with claim and evidence), filesRead, blockers. Write your actual answer in summary and one or two findings. Use evidence only for files actually inspected; empty evidence and filesRead for a self-contained task; blockers must be an empty array when the result is completed.';
 
 
 function resultMeetsTaskTerms(taskPrompt: string, result: WorkerResult): boolean {

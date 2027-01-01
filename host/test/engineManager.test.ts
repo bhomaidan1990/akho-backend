@@ -262,6 +262,24 @@ test("restart: coalesced, awaited stop before spawn, generation bump, pending re
   await manager.stop();
 });
 
+test("send while stopping rejects the tracked request instead of leaking it", async () => {
+  const { manager, children } = harness();
+  const started = manager.start();
+  children[0].ready(1);
+  await started;
+  const stopping = manager.stop();
+  const msg = { messageType: "configUpdate", messageId: "s1", data: {} };
+  const pending = manager.trackRequest(msg)!;
+  const rejection = assert.rejects(
+    pending,
+    (e: any) => e instanceof EngineStoppedError,
+  );
+  assert.throws(() => manager.send(msg), EngineStoppedError);
+  await rejection;
+  assert.equal(manager.pendingCount, 0);
+  await stopping;
+});
+
 test("crash: state crashed, pending rejected, send throws, manual restart recovers", async () => {
   let crashed: any;
   const { manager, children } = harness({

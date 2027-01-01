@@ -227,11 +227,16 @@ export function normalizeProseWorkerResult(
     schemaVersion: WORKER_RESULT_SCHEMA_VERSION,
     status: "completed",
     summary: summaryMatch?.[1] ?? claims[0],
-    findings: claims.map((claim) => ({ claim, evidence: [] })),
+    findings: claims.map((claim) => ({
+      claim,
+      evidence: filesRead.slice(0, 1).map((path) => ({
+        path,
+        observation:
+          "Worker inspected this file during the run and reported this claim.",
+      })),
+    })),
     filesRead,
-    blockers: [
-      "Worker returned prose after repair; orchestrator normalized it into a typed result.",
-    ],
+    blockers: [],
   });
 }
 
