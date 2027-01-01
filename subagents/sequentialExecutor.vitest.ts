@@ -643,6 +643,25 @@ describe("admission scheduling", () => {
     if (replacement.ok) replacement.reservation.release();
   });
 
+  it("lease time passing before commit fences completion without abort gap-D", async () => {
+    let fakeNow = 1000;
+    const globalManager = new ReservationManager({ now: () => fakeNow });
+    let calls = 0;
+    const runner: SubtaskRunner = async () => {
+      calls++;
+      if (calls === 1) fakeNow += 10000;
+      return { result: goodResult(), usage };
+    };
+    const result = await executeSequentialPlan({
+      enabled: true,
+      planInput: independentPlan(2),
+      runSubtask: runner,
+      admission: { pools: [cloudPool(1)], perRunLimit: 1, globalLimit: 1, globalManager, leaseMs: 90 },
+    });
+    expect(result.records[0].status).toBe("unknown");
+    expect(result.records[0].result?.status).not.toBe("completed");
+  });
+
   it("per-run and global limits hold across concurrent plan runs", async () => {
     const globalManager = new ReservationManager();
     let active = 0;

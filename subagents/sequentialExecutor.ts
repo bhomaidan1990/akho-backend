@@ -577,7 +577,7 @@ export class SequentialPlanExecutor {
         renew: () => {
           if (!perRun.reservation.renew()) perRun.reservation.release();
         },
-        isCurrent: () => perRun.reservation.isCurrent(),
+        isCurrent: () => perRun.reservation.checkGeneration(perRun.reservation.generation),
       };
     }
     const globalRequirements = [
@@ -611,7 +611,8 @@ export class SequentialPlanExecutor {
         }
       },
       isCurrent: () =>
-        global.reservation.isCurrent() && perRun.reservation.isCurrent(),
+        global.reservation.checkGeneration(global.reservation.generation) &&
+        perRun.reservation.checkGeneration(perRun.reservation.generation),
     };
   }
 
@@ -653,7 +654,7 @@ export class SequentialPlanExecutor {
         this.capacityWaiting.delete(id);
         const stopHeartbeat = this.startLeaseHeartbeat(id, admitted.renew);
         try {
-          await this.executeOne(id, isRetry);
+          await this.executeOne(id, isRetry, admitted.isCurrent);
         } finally {
           stopHeartbeat();
           admitted.release();
@@ -739,7 +740,7 @@ export class SequentialPlanExecutor {
         const stopHeartbeat = this.startLeaseHeartbeat(id, admitted.renew);
         const promise = (async () => {
           try {
-            await this.executeOne(id);
+            await this.executeOne(id, false, admitted.isCurrent);
           } finally {
             stopHeartbeat();
             admitted.release();
@@ -784,7 +785,7 @@ export class SequentialPlanExecutor {
     await Promise.all([...running.values()]);
   }
 
-  private async executeOne(id: string, isRetry = false): Promise<void> {
+  private async executeOne(id: string, isRetry = false, fence?: () => boolean): Promise<void> {
     const subtask = this.plan.subtasks.find((task) => task.id === id);
     const record = this.records.get(id);
     if (!subtask || !record || isTerminalSubtaskStatus(record.status)) {
@@ -899,6 +900,12 @@ export class SequentialPlanExecutor {
         pendingRepair = undefined;
       };
       for (;;) {
+        if (fence && !fence()) {
+          record.status = "unknown";
+          record.decisionReason = "Worker lease expired without heartbeat; outcome unknown, never completed.";
+          record.result = emptyWorkerResult("blocked", record.decisionReason, [record.decisionReason]);
+          break;
+        }
         this.workersStarted++;
         const attemptSubtask = repairErrors
           ? this.repairSubtask(effective)
@@ -941,6 +948,12 @@ export class SequentialPlanExecutor {
               : (record.usage.costUsd ?? 0) + (outcome.usage.costUsd ?? 0),
         };
         this.addUsage(outcome.usage);
+        if (fence && !fence()) {
+          record.status = "unknown";
+          record.decisionReason = "Worker lease expired without heartbeat; outcome unknown, never completed.";
+          record.result = emptyWorkerResult("blocked", record.decisionReason, [record.decisionReason]);
+          break;
+        }
         record.result = outcome.result;
 
         if (controller.signal.aborted) {

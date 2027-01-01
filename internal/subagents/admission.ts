@@ -34,6 +34,7 @@ export interface Reservation {
   expired: boolean;
   priority?: "interactive" | "background";
   isCurrent: () => boolean;
+  checkGeneration: (generation: number) => boolean;
   renew: () => boolean;
   release: () => boolean;
 }
@@ -207,6 +208,10 @@ export class ReservationManager {
         !reservation.expired &&
         (reservation.leaseExpiresAt === undefined ||
           reservation.leaseExpiresAt > this.now()),
+      // Commit and external-submit fence: the generation captured
+      // at grant must still be the live, unexpired reservation.
+      checkGeneration: (generation: number) =>
+        generation === reservation.generation && reservation.isCurrent(),
       renew: () => {
         if (released || reservation.expired || !leaseMs) return false;
         if (

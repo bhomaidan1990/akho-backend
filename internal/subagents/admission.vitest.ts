@@ -65,6 +65,24 @@ describe("ReservationManager", () => {
     expect(manager.tryAcquire("b", [{ poolKey: "p", capacity: 1 }]).ok).toBe(true);
   });
 
+  it("generation check fences stale holder at commit gap-D", () => {
+    let now = 1000;
+    const manager = new ReservationManager({ leaseMs: 100, now: () => now });
+    const a = manager.tryAcquire("a", [{ poolKey: "p", capacity: 1 }]);
+    if (!a.ok) throw new Error("expected acquire");
+    const generation = a.reservation.generation;
+    expect(a.reservation.checkGeneration(generation)).toBe(true);
+    expect(a.reservation.checkGeneration(generation + 1)).toBe(false);
+    now = 1200;
+    expect(a.reservation.checkGeneration(generation)).toBe(false);
+    const b = manager.tryAcquire("b", [{ poolKey: "p", capacity: 1 }]);
+    if (!b.ok) throw new Error("expected replacement");
+    expect(b.reservation.checkGeneration(b.reservation.generation)).toBe(true);
+    expect(a.reservation.checkGeneration(generation)).toBe(false);
+    b.reservation.release();
+    expect(b.reservation.checkGeneration(b.reservation.generation)).toBe(false);
+  });
+
   it("per-reservation lease on global manager, interactive no lease gap-D", () => {
     let now = 1000;
     const manager = new ReservationManager({ now: () => now });
