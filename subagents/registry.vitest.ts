@@ -26,6 +26,20 @@ function snapshot(status: string): WorkerRunSnapshot {
 }
 
 describe("AsyncRunRegistry (issue 442)", () => {
+  test("durable idempotency claim survives restart gap-C", () => {
+    const events: any[] = [];
+    const journal = { append: (e: any) => { events.push(e); return e; }, readAll: () => events.map((e) => ({ ...e, payload: e.payload })) };
+    let starts = 0;
+    const start = () => { starts++; return new Promise<WorkerRunSnapshot>(() => undefined); };
+    const first = new AsyncRunRegistry({ journal: journal as never }).launch({ idempotencyKey: "s:t", workerIds: ["w1"], start, cancelWorker: () => true });
+    expect(events[0].type).toBe("dispatch_claim");
+    const restarted = new AsyncRunRegistry({ journal: journal as never });
+    const dup = restarted.launch({ idempotencyKey: "s:t", workerIds: ["w1"], start, cancelWorker: () => true });
+    expect(dup.duplicate).toBe(true);
+    expect(dup.runRef).toBe(first.runRef);
+    expect(starts).toBe(1);
+  });
+
   test("launch returns refs immediately without waiting for workers", async () => {
     const registry = new AsyncRunRegistry();
     let resolveRun: (s: WorkerRunSnapshot) => void = () => undefined;

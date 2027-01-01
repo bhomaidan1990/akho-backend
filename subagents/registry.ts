@@ -7,7 +7,8 @@ import {
   TERMINAL_WORKER_STATUSES,
 } from "../internal/subagents/workerResult";
 
-import type { ReconciledRun } from "./journal";
+import type { ReconciledRun, WorkerEvent } from "./journal";
+import { WorkerJournal } from "./journal";
 
 /**
  * Async first-class worker registry (issue #442, Phase C slice).
@@ -81,12 +82,27 @@ export class AsyncRunRegistry {
   private readonly byRef = new Map<string, RegistryEntry>();
   private readonly byRunId = new Map<string, RegistryEntry>();
   private readonly maxTerminalRuns: number;
+  private readonly journal?: Pick<WorkerJournal, "append" | "readAll">;
 
-  constructor(options?: { maxTerminalRuns?: number }) {
+  constructor(options?: {
+    maxTerminalRuns?: number;
+    journal?: Pick<WorkerJournal, "append" | "readAll">;
+  }) {
     this.maxTerminalRuns = Math.max(
       1,
       Math.floor(options?.maxTerminalRuns ?? 50) || 50,
     );
+    this.journal = options?.journal;
+  }
+
+  private durableClaim(idempotencyKey: string): WorkerEvent | undefined {
+    return this.journal
+      ?.readAll()
+      .find(
+        (event) =>
+          event.type === "dispatch_claim" &&
+          event.payload.idempotencyKey === idempotencyKey,
+      );
   }
 
   lookupByKey(
@@ -115,6 +131,43 @@ export class AsyncRunRegistry {
       const existing = this.byKey.get(input.idempotencyKey);
       if (existing) {
         return { ...cloneRef(existing.ref), duplicate: true };
+      }
+      const claim = this.durableClaim(input.idempotencyKey);
+      if (claim) {
+        const workerIds = Array.isArray(claim.payload.workerIds)
+          ? claim.payload.workerIds.filter((w): w is string => typeof w === "string")
+          : input.workerIds;
+        const snapshot: WorkerRunSnapshot = {
+          runId: claim.runId,
+          createdAt: claim.ts,
+          workers: workerIds.map((workerId) => ({
+            workerId,
+            attemptId: deriveAttemptId(claim.runId, workerId, claim.attempt),
+            attempt: claim.attempt,
+            title: workerId,
+            status: "unknown" as never,
+            modelTitle: "unknown (restored)",
+            modelLocation: "unknown",
+            elapsedMs: 0,
+            tokensUsed: 0,
+            contextTokens: 0,
+            toolsAllowed: [],
+            toolsCalled: [],
+            validationFailures: 0,
+          })),
+        };
+        const ref = this.restore({
+          runRef: typeof claim.payload.runRef === "string" ? claim.payload.runRef : claim.runId,
+          runId: claim.runId,
+          attempt: claim.attempt,
+          snapshot,
+        });
+        const entry = this.byRef.get(ref.runRef);
+        if (entry) {
+          entry.idempotencyKey = input.idempotencyKey;
+          this.byKey.set(input.idempotencyKey, entry);
+        }
+        return { ...ref, duplicate: true };
       }
     }
     const ref: AsyncRunRef = {
@@ -152,6 +205,20 @@ export class AsyncRunRegistry {
     }
     let started: Promise<WorkerRunSnapshot>;
     try {
+      if (input.idempotencyKey && this.journal) {
+        this.journal.append({
+          runId: ref.runRef,
+          attempt: ref.attempt,
+          type: "dispatch_claim",
+          payload: {
+            idempotencyKey: input.idempotencyKey,
+            runRef: ref.runRef,
+            workerIds: ref.workerIds,
+            parentRunRef: ref.parentRunRef,
+            parentSessionId: ref.parentSessionId,
+          },
+        });
+      }
       started = input.start(cloneRef(ref));
     } catch (error) {
       // Startup failed before execution began: remove the
@@ -599,4 +666,6 @@ export class AsyncRunRegistry {
 }
 
 /** Process-wide registry for delegate tools. */
-export const asyncRunRegistry = new AsyncRunRegistry();
+export const asyncRunRegistry = new AsyncRunRegistry({
+  journal: new WorkerJournal(),
+});
