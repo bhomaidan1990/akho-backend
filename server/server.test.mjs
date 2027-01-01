@@ -530,6 +530,22 @@ test("backend server health, auth, workspace files, websocket streamChat", async
       body: JSON.stringify({ ...keyBox, disconnect: true }),
     });
     assert.equal((await keyDisconnected.json()).connected, false);
+    const sshLogs = await (
+      await fetch(`${base}/api/logs`, { headers: auth })
+    ).json();
+    assert.ok(
+      sshLogs.logs.includes(
+        "ssh connect requested host=key-box user=key-user provider=llamarack remotePort=8888",
+      ),
+    );
+    assert.ok(
+      sshLogs.logs.includes(
+        "ssh connect succeeded host=key-box provider=llamarack models=fleet-x",
+      ),
+    );
+    assert.ok(
+      sshLogs.logs.includes("ssh disconnect requested host=key-box"),
+    );
     const missingFolder = await fetch(
       `${base}/api/folders?path=${encodeURIComponent(join(root, "no-such-folder"))}`,
       { headers: auth },

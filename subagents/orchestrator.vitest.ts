@@ -534,6 +534,34 @@ describe("SubagentOrchestrator", () => {
     ]);
   });
 
+  it("gathers packet evidence for GUI Plan wording: with file evidence, cite exact evidence", async () => {
+    const executed: string[] = [];
+    const { orchestrator } = makeOrchestrator(
+      [{ text: "Frontend review pending file evidence. No files inspected yet." }, submitTurn],
+      {
+        executeTool: async (name) => {
+          executed.push(name);
+          if (name === "file_glob_search") return "backend/tools/callTool.ts";
+          if (name === "read_file_range") return "export function callTool() {}";
+          return "tool output";
+        },
+      },
+    );
+    const snapshot = await orchestrator.startRun([
+      {
+        title: "Review frontend with file evidence",
+        prompt:
+          "Review frontend with file evidence. Investigate only this slice. Cite exact evidence, severity, and a prioritized recommendation. Acceptance criteria: Exact evidence cited or explicit blocker recorded",
+      },
+    ]);
+    expect(executed).toContain("read_file_range");
+    expect(snapshot.workers[0].toolsCalled).toContain("read_file_range");
+    expect(snapshot.workers[0].result?.filesRead).toEqual([
+      "backend/tools/callTool.ts",
+    ]);
+    expect(snapshot.workers[0].status).toBe("completed");
+  });
+
   it("blocks evidence-required results when the packet cannot gather evidence", async () => {
     const guessed: Turn = {
       tool: "submit_result",

@@ -1388,6 +1388,9 @@ export function createBackendServer(options: ServerOptions) {
           });
         }
         const key = sshMachineKey(machine);
+        toolLog(
+          `ssh ${body?.disconnect ? "disconnect" : "connect"} requested host=${machine.host} user=${machine.user ?? ""} provider=${machine.provider} remotePort=${machine.remotePort}`,
+        );
         if (body?.save) saveSshMachine(machine);
         if (body?.disconnect) {
           sshTunnels.get(key)?.child.kill();
@@ -1565,6 +1568,9 @@ export function createBackendServer(options: ServerOptions) {
             ? recordTailscaleApprovalBlocker(machine, approvalUrl)
             : undefined;
           if (!blocker) clearFleetBlocker(machine);
+          toolLog(
+            `ssh connect failed host=${machine.host} provider=${machine.provider} state=${state}`,
+          );
           // Expected connect outcomes are structured 200 results, not
           // HTTP errors: a 502 only adds console noise in the browser.
           return sendJson(res, 200, {
@@ -1582,6 +1588,9 @@ export function createBackendServer(options: ServerOptions) {
         sshLastResult.delete(key);
         clearFleetBlocker(machine);
         sshTunnels.set(key, { child, localPort, models, machine });
+        toolLog(
+          `ssh connect succeeded host=${machine.host} provider=${machine.provider} models=${models.join(",")}`,
+        );
         for (const model of models) {
           try {
             addCustomProviderModel({
