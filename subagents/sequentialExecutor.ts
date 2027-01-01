@@ -41,6 +41,7 @@ import {
   DEFAULT_WORKER_LEASE_MS,
 } from "../internal/subagents/admission";
 import type { CapacitySnapshot } from "../internal/subagents/capacityTelemetry";
+import type { WorkerJournal } from "./journal";
 
 import {
   registerOrchestrator,
@@ -1045,6 +1046,8 @@ export async function executeSequentialPlan(args: {
   initialRepairHistory?: RepairHistoryEntry[];
   onRepairHistory?: (entry: RepairHistoryEntry) => void;
   admission?: AdmissionOptions;
+  runId?: string;
+  planVersion?: number;
 }): Promise<SequentialExecutionResult> {
   if (!args.enabled) {
     return {
@@ -1076,6 +1079,8 @@ export async function executeSequentialPlan(args: {
     initialRepairHistory: args.initialRepairHistory,
     onRepairHistory: args.onRepairHistory,
     admission: args.admission,
+    runId: args.runId,
+    planVersion: args.planVersion,
   });
   args.onExecutor?.(executor);
   const synthesis = await executor.run(args.parentSignal);
@@ -1194,4 +1199,149 @@ export function createPhaseASubtaskRunner(deps: {
       unregister();
     }
   };
+}
+
+export interface PlanExecutionSnapshot {
+  runId: string;
+  planVersion: number;
+  duplicate: boolean;
+  settled: boolean;
+  records: SubtaskExecutionRecord[];
+  repairTurns: number;
+  timeline: Array<{ seq: number; type: string; workerId?: string; attemptId?: string; ts: number }>;
+}
+
+export class PlanExecutionService {
+  private readonly runs = new Map<string, { snapshot: PlanExecutionSnapshot; promise: Promise<SequentialExecutionResult> }>();
+  private readonly byKey = new Map<string, string>();
+
+  constructor(private readonly deps: { journal?: WorkerJournal } = {}) {}
+
+  submit(args: {
+    planInput: unknown;
+    runSubtask: SubtaskRunner;
+    idempotencyKey: string;
+    runId: string;
+    planVersion?: number;
+    admission?: AdmissionOptions;
+    onState?: (records: SubtaskExecutionRecord[]) => void;
+  }): { runId: string; duplicate: boolean; promise: Promise<SequentialExecutionResult> } {
+    const planVersion = args.planVersion ?? 1;
+    const existingRunId = this.byKey.get(args.idempotencyKey);
+    if (existingRunId && this.runs.has(existingRunId)) {
+      return { runId: existingRunId, duplicate: true, promise: this.runs.get(existingRunId)!.promise };
+    }
+    const claim = this.deps.journal?.readAll().find(
+      (event) => event.type === "dispatch_claim" && event.payload.idempotencyKey === args.idempotencyKey && event.payload.planExecution === true,
+    );
+    if (claim) {
+      const snapshot = this.restoredSnapshot(claim.runId, planVersion);
+      const promise = Promise.resolve<SequentialExecutionResult>({
+        mode: "decomposed",
+        notice: "Duplicate plan submission returned existing backend run, no redispatch.",
+        workersStarted: 0,
+        records: snapshot.records,
+        repairHistory: snapshot.records.flatMap((r) => r.repairHistory ?? []),
+      });
+      this.runs.set(claim.runId, { snapshot, promise });
+      this.byKey.set(args.idempotencyKey, claim.runId);
+      return { runId: claim.runId, duplicate: true, promise };
+    }
+    this.deps.journal?.append({
+      runId: args.runId,
+      attempt: 1,
+      type: "dispatch_claim",
+      payload: { idempotencyKey: args.idempotencyKey, planExecution: true, planVersion, runRef: args.runId },
+    });
+    const validation = validateDecompositionPlan(args.planInput);
+    if (validation.ok) {
+      this.deps.journal?.recordPlanVersion({
+        runId: args.runId,
+        attempt: 1,
+        planVersion,
+        planHash: validation.planHash,
+        subtaskIds: validation.plan.subtasks.map((t) => t.id),
+        plan: validation.plan,
+      });
+    }
+    const initialRepairHistory = (this.deps.journal?.readAll() ?? [])
+      .filter((event) => event.runId === args.runId && event.type === "repair_history")
+      .map((event) => event.payload.entry)
+      .filter((entry): entry is RepairHistoryEntry => !!entry && typeof entry === "object");
+    const snapshot: PlanExecutionSnapshot = {
+      runId: args.runId,
+      planVersion,
+      duplicate: false,
+      settled: false,
+      records: [],
+      repairTurns: initialRepairHistory.length,
+      timeline: [],
+    };
+    const promise = executeSequentialPlan({
+      enabled: true,
+      planInput: args.planInput,
+      runSubtask: args.runSubtask,
+      admission: args.admission,
+      runId: args.runId,
+      planVersion,
+      initialRepairHistory,
+      onRepairHistory: (entry) => {
+        try { this.deps.journal?.recordRepairHistory({ runId: args.runId, entry }); } catch { /* journal health surfaces elsewhere */ }
+      },
+      onState: (records) => {
+        snapshot.records = structuredClone(records);
+        snapshot.repairTurns = records.reduce((sum, r) => sum + r.repairTurns, 0);
+        args.onState?.(records);
+      },
+    }).then((result) => {
+      snapshot.records = structuredClone(result.records);
+      snapshot.settled = true;
+      snapshot.repairTurns = result.records.reduce((sum, r) => sum + r.repairTurns, 0);
+      return result;
+    });
+    this.runs.set(args.runId, { snapshot, promise });
+    this.byKey.set(args.idempotencyKey, args.runId);
+    return { runId: args.runId, duplicate: false, promise };
+  }
+
+  snapshot(runId: string): PlanExecutionSnapshot | undefined {
+    const entry = this.runs.get(runId);
+    const base = entry?.snapshot ?? this.restoredSnapshot(runId, 1);
+    if (!entry && base.timeline.length === 0) return undefined;
+    return {
+      ...structuredClone(base),
+      timeline: (this.deps.journal?.readAll() ?? [])
+        .filter((event) => event.runId === runId)
+        .map((event) => ({ seq: event.seq, type: event.type, workerId: event.workerId, attemptId: event.attemptId, ts: event.ts })),
+    };
+  }
+
+  private restoredSnapshot(runId: string, planVersion: number): PlanExecutionSnapshot {
+    const events = (this.deps.journal?.readAll() ?? []).filter((event) => event.runId === runId);
+    const planEvent = [...events].reverse().find((event) => event.type === "plan_version");
+    const subtaskIds = Array.isArray(planEvent?.payload.subtaskIds)
+      ? planEvent.payload.subtaskIds.filter((id): id is string => typeof id === "string")
+      : [];
+    const repairHistory = events
+      .filter((event) => event.type === "repair_history")
+      .map((event) => event.payload.entry)
+      .filter((entry): entry is RepairHistoryEntry => !!entry && typeof entry === "object");
+    return {
+      runId,
+      planVersion: typeof planEvent?.payload.planVersion === "number" ? planEvent.payload.planVersion : planVersion,
+      duplicate: true,
+      settled: true,
+      records: subtaskIds.map((id) => ({
+        id,
+        objective: id,
+        status: "unknown" as const,
+        attempt: 1,
+        usage: { ...ZERO_USAGE },
+        repairTurns: repairHistory.filter((e) => e.subtaskId === id).length,
+        repairHistory: repairHistory.filter((e) => e.subtaskId === id),
+      })),
+      repairTurns: repairHistory.length,
+      timeline: events.map((event) => ({ seq: event.seq, type: event.type, workerId: event.workerId, attemptId: event.attemptId, ts: event.ts })),
+    };
+  }
 }
