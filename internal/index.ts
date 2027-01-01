@@ -20,6 +20,7 @@ import type {
   McpSessionRecoverySetting,
 } from "./context/mcp/mcpSessionRecovery";
 import type { ResolvedMcpToolModalities } from "./context/mcp/mcpToolModalities";
+import type { DiscoveredModelIdentity } from "./llm/modelSelection";
 
 export type { McpSessionRecoveryMetadata, McpSessionRecoverySetting };
 export type { ResolvedMcpToolModalities };
@@ -703,6 +704,7 @@ export interface LLMOptions {
   model: string;
 
   title?: string;
+  modelIdentity?: DiscoveredModelIdentity;
   uniqueId?: string;
   baseAgentSystemMessage?: string;
   basePlanSystemMessage?: string;

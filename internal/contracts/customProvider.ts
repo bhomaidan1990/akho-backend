@@ -1,3 +1,7 @@
+import type { DiscoveredModelIdentity } from "../llm/modelSelection";
+
+export type { DiscoveredModelIdentity };
+
 export type CustomProviderErrorKind =
   | "auth"
   | "not_found"
@@ -25,6 +29,7 @@ export interface CustomProviderTestInput {
 export interface CustomProviderTestResult {
   ok: boolean;
   models: string[];
+  modelIdentities?: DiscoveredModelIdentity[];
   provider?: string;
   apiBase?: string;
   hasKey?: boolean;
@@ -56,6 +61,7 @@ export interface AddCustomProviderModelInput {
   provider?: "openai" | "ollama" | "llamarack" | "llama.cpp";
   origin?: "local" | "ssh" | "remote" | "cloud";
   originName?: string;
+  modelIdentity?: DiscoveredModelIdentity;
 }
 
 export interface AddCustomProviderModelResult {
@@ -92,6 +98,9 @@ export interface CustomProviderModelInfo extends CustomProviderIdentity {
   originName?: string;
   hasKey: boolean;
   plaintextKey?: boolean;
+  identityId?: string;
+  displayName?: string;
+  legacyAliases?: string[];
 }
 
 export interface UpdateCustomProviderModelInput {

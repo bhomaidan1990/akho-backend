@@ -21,6 +21,8 @@ export interface InferenceDevice {
 }
 export interface InferenceModel {
   id: string;
+  identityId?: string;
+  displayName?: string;
   selectionId?: string;
   instanceId?: string;
   contextTokens?: number;
@@ -1822,6 +1824,7 @@ export const globalFleetScheduler = new FleetScheduler();
 export interface ProviderModelSnapshotInput {
   model: string;
   title?: string;
+  modelIdentity?: { id: string; displayName?: string };
   providerName: string;
   apiBase?: string;
   origin?: string;
@@ -1941,6 +1944,8 @@ export function snapshotProviderModels(
     ) {
       endpoint.models.push({
         id: model.model,
+        identityId: model.modelIdentity?.id,
+        displayName: model.modelIdentity?.displayName ?? model.title,
         selectionId: selectionIdFor(model),
         instanceId: model.instanceId ?? model.routing?.instanceId,
         contextTokens: model.knownContextLength,

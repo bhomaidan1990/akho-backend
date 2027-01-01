@@ -1117,6 +1117,7 @@ export interface WorkerFleetProvenance {
   deviceId?: string;
   instanceId?: string;
   modelId: string;
+  modelIdentityId?: string;
   modelTitle: string;
   task: string;
   status: WorkerStatus;
@@ -1136,6 +1137,7 @@ export function workerFleetProvenance(args: {
   deviceId?: string;
   instanceId?: string;
   modelId?: string;
+  modelIdentityId?: string;
   modelTitle?: string;
   result?: WorkerResult;
   waitingReason?: string;
@@ -1170,6 +1172,7 @@ export function workerFleetProvenance(args: {
       ? { instanceId: bounded(args.instanceId, 200) }
       : {}),
     modelId,
+    ...(bounded(args.modelIdentityId, 512) ? { modelIdentityId: bounded(args.modelIdentityId, 512) } : {}),
     modelTitle,
     task,
     status: args.status,

@@ -45,6 +45,7 @@ import {
   LLAMARACK_SECRET_NAME,
   LLAMARACK_SECRET_REF,
 } from "../internal/llm/localInference";
+import { deriveModelIdentities, type DiscoveredModelIdentity } from "../internal/llm/modelSelection";
 import {
   clearFleetBlocker,
   readFleetBlockers,
@@ -1562,6 +1563,7 @@ export function createBackendServer(options: ServerOptions) {
           stderr = (stderr + String(chunk)).slice(-2000);
         });
         let models: string[] | undefined;
+        let modelIdentities: DiscoveredModelIdentity[] = [];
         const modelContextLengths = new Map<string, number>();
         let approvalUrl: string | undefined;
         let probeStatus: number | undefined;
@@ -1591,30 +1593,27 @@ export function createBackendServer(options: ServerOptions) {
                 models?: { name?: string }[];
                 data?: { id?: string }[];
               };
-              const entries =
+              const rawEntries =
                 machine.provider === "ollama"
                   ? (payload.models ?? []).map((model: any) => ({
+                      ...model,
                       id: model.name,
-                      contextLength:
-                        model.context_length ?? model.contextLength,
                     }))
-                  : (payload.data ?? []).map((model: any) => ({
-                      id: model.id,
-                      contextLength:
-                        model.context_length ??
-                        model.contextLength ??
-                        model.max_model_len,
-                    }));
-              models = entries
-                .map((entry) => entry.id)
-                .filter((name): name is string => Boolean(name));
-              for (const entry of entries) {
-                if (
-                  entry.id &&
-                  typeof entry.contextLength === "number" &&
-                  entry.contextLength > 0
-                ) {
-                  modelContextLengths.set(entry.id, entry.contextLength);
+                  : (payload.data ?? []);
+              modelIdentities = deriveModelIdentities(rawEntries, {
+                provider: machine.provider,
+                origin: "ssh",
+                originName: machine.host,
+              });
+              models = modelIdentities
+                .filter((identity) => identity.publishable)
+                .map((identity) => identity.upstreamId);
+              for (const identity of modelIdentities) {
+                if (identity.metadata.contextLength) {
+                  modelContextLengths.set(
+                    identity.upstreamId,
+                    identity.metadata.contextLength,
+                  );
                 }
               }
             }
@@ -1685,10 +1684,32 @@ export function createBackendServer(options: ServerOptions) {
         toolLog(
           `ssh connect succeeded host=${machine.host} provider=${machine.provider} models=${models.join(",")}`,
         );
-        for (const model of models) {
+        const registrations = modelIdentities.filter((i) => i.publishable);
+        if (!registrations.length) {
           try {
             addCustomProviderModel({
-              name: `${model} (${machine.host})`,
+              name: machine.host,
+              apiBase: sshInferenceUrl(machine, localPort),
+              model: "AUTODETECT",
+              provider: machine.provider as
+                | "openai"
+                | "ollama"
+                | "llamarack"
+                | "llama.cpp",
+              origin: "ssh",
+              originName: machine.host,
+              ...(secretName && inferenceKey
+                ? { secretName, secretRef: secretRefForName(secretName) }
+                : {}),
+            });
+          } catch {}
+        }
+        for (const identity of registrations) {
+          const model = identity.upstreamId;
+          try {
+            addCustomProviderModel({
+              name: identity.displayName ?? model,
+              modelIdentity: identity,
               apiBase: sshInferenceUrl(machine, localPort),
               model,
               provider: machine.provider as

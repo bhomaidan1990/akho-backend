@@ -1140,6 +1140,7 @@ export class SubagentOrchestrator {
         deviceId: worker.fleet.deviceId,
         instanceId: worker.fleet.instanceId,
         modelId: worker.fleet.modelId,
+        modelIdentityId: worker.fleet.modelIdentityId,
         modelTitle: worker.fleet.modelTitle,
         result: worker.result,
         waitingReason: worker.waitingReason,
@@ -1416,7 +1417,8 @@ export class SubagentOrchestrator {
               llm.routing?.deviceIds?.[0] ?? llm.routing?.devices?.[0]?.id,
             instanceId: llm.routing?.instanceId,
             modelId: llm.model,
-            modelTitle: llm.title ?? llm.model,
+            modelIdentityId: llm.modelIdentity?.id,
+            modelTitle: llm.modelIdentity?.displayName ?? llm.title ?? llm.model,
             context: fleetContextForModel({
               llm,
               workerId,

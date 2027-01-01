@@ -200,6 +200,7 @@ const baseModelFields = {
   // loopback tunnel endpoint is not misclassified as a local model.
   origin: z.enum(["local", "ssh", "remote", "cloud"]).optional(),
   originName: z.string().max(120).optional(),
+  legacyModelIds: z.array(z.string().max(200)).max(16).optional(),
   // Listed but not usable (for example a disconnected SSH server).
   // Never probed or autodetected while unavailable.
   unavailable: z.boolean().optional(),

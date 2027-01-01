@@ -13,6 +13,13 @@ import {
   normalizeEndpointApiBase,
   resolveLocalInferenceRoute,
 } from "../internal/llm/localInference";
+import {
+  deriveModelIdentities,
+  isPlaceholderModelAlias,
+  stableModelIdentityId,
+  type DiscoveredModelIdentity,
+  type ModelIdentityContext,
+} from "../internal/llm/modelSelection";
 import type {
   CustomProviderError,
   CustomProviderTestInput,
@@ -147,17 +154,36 @@ export function classifyFetchError(error: unknown): CustomProviderError {
 }
 
 /** Parse an OpenAI-compatible GET /v1/models payload into model ids. */
-export function parseModelsResponse(payload: unknown): string[] {
+export function parseModelIdentities(
+  payload: unknown,
+  context: ModelIdentityContext = {},
+): DiscoveredModelIdentity[] {
   const list = (payload as any)?.data ?? (payload as any)?.models ?? payload;
-  if (!Array.isArray(list)) {
-    return [];
-  }
-  const ids = list
-    .map((entry: any) =>
-      typeof entry === "string" ? entry : (entry?.id ?? entry?.name),
-    )
-    .filter((id: unknown): id is string => typeof id === "string" && !!id);
-  return [...new Set(ids)].sort((a, b) => a.localeCompare(b));
+  if (!Array.isArray(list)) return [];
+  const entries = list.map((entry: any) =>
+    typeof entry === "string" ? { id: entry } : entry,
+  );
+  const seen = new Set<string>();
+  return deriveModelIdentities(entries, context)
+    .filter((identity) => {
+      if (seen.has(identity.upstreamId)) return false;
+      seen.add(identity.upstreamId);
+      return true;
+    })
+    .sort((a, b) => a.upstreamId.localeCompare(b.upstreamId));
+}
+
+export function parseModelsResponse(payload: unknown): string[] {
+  return parseModelIdentities(payload)
+    .filter((identity) => identity.publishable)
+    .map((identity) => identity.upstreamId);
+}
+
+function placeholderName(name: string, model: string): boolean {
+  return (
+    isPlaceholderModelAlias(name) ||
+    name.trim().toLowerCase().startsWith(model.trim().toLowerCase() + " (")
+  );
 }
 
 function redact(text: string, secret?: string): string {
@@ -238,7 +264,16 @@ export async function testCustomProviderConnection(
         },
       };
     }
-    return { ok: true, models: parseModelsResponse(payload), ...meta };
+    const modelIdentities = parseModelIdentities(payload, {
+      provider: route.provider,
+      origin: input.origin,
+    });
+    return {
+      ok: true,
+      models: modelIdentities.filter((i) => i.publishable).map((i) => i.upstreamId),
+      modelIdentities,
+      ...meta,
+    };
   } catch (error) {
     return { ok: false, models: [], ...meta, error: classifyFetchError(error) };
   } finally {
@@ -264,7 +299,10 @@ export function addCustomProviderModel(
 ): AddCustomProviderModelResult {
   const route = resolveLocalInferenceRoute(input, process.env);
   const requestedName =
-    input.name.trim() || input.model.trim() || route.provider;
+    input.modelIdentity?.displayName?.trim() ||
+    input.name.trim() ||
+    input.model.trim() ||
+    route.provider;
   let apiBase: string;
   try {
     apiBase = normalizeApiBase(route.apiBase ?? input.apiBase);
@@ -289,6 +327,20 @@ export function addCustomProviderModel(
       provider: route.provider,
       apiBase,
       error: "Model id is required",
+    };
+  }
+  if (
+    isPlaceholderModelAlias(model) &&
+    placeholderName(requestedName, model)
+  ) {
+    return {
+      added: false,
+      name: requestedName,
+      hasKey: false,
+      provider: route.provider,
+      apiBase,
+      error:
+        "Placeholder model alias has no live model metadata. Rediscover after the inference service reports a meaningful model identity.",
     };
   }
 
@@ -361,6 +413,17 @@ export function addCustomProviderModel(
           },
         }
       : {}),
+    ...(input.modelIdentity?.legacyAliases?.length
+      ? {
+          legacyModelIds: [
+            ...new Set(
+              input.modelIdentity.legacyAliases.filter(
+                (alias) => alias !== model && !alias.includes(":"),
+              ),
+            ),
+          ].slice(0, 16),
+        }
+      : {}),
     roles: ["chat", "edit", "apply"],
   };
 
@@ -369,8 +432,25 @@ export function addCustomProviderModel(
   const yamlPath = getAppConfigPath();
   const doc = YAML.parseDocument(fs.readFileSync(yamlPath, "utf8"));
   const existing: any[] = doc.toJSON()?.models ?? [];
+  const placeholderCandidates = existing
+    .filter(
+      (m) =>
+        isPlaceholderModelAlias(m?.model) &&
+        (input.modelIdentity?.legacyAliases?.includes(m.model) ||
+          (input.origin === "ssh" &&
+            m?.origin === "ssh" &&
+            String(m?.originName ?? "") === String(modelEntry.originName ?? "")) ||
+          sameApiBase(m?.apiBase, apiBase)),
+    )
+    .sort((a, b) => String(a.model).localeCompare(String(b.model)));
+  const chosenPlaceholder =
+    placeholderCandidates.find((m) =>
+      input.modelIdentity?.legacyAliases?.includes(m.model),
+    ) ?? placeholderCandidates[0];
+  const migratesPlaceholder = (m: any) => m === chosenPlaceholder;
   const duplicate = existing.find(
     (m) =>
+      !migratesPlaceholder(m) &&
       m?.provider === modelEntry.provider &&
       m?.model === modelEntry.model &&
       m?.apiBase === apiBase,
@@ -393,6 +473,7 @@ export function addCustomProviderModel(
   // older registration shape (for example provider openai with a
   // /v1 base, which never read Ollama model metadata).
   const isStale = (m: any) =>
+    migratesPlaceholder(m) ||
     (input.origin === "ssh" &&
       m?.origin === "ssh" &&
       m?.model === modelEntry.model &&
@@ -404,6 +485,18 @@ export function addCustomProviderModel(
       m?.apiBase !== apiBase &&
       (m?.name === requestedName || m?.model === modelEntry.model));
   const kept = existing.filter((m) => !isStale(m));
+  const migrated = existing.find((m) => migratesPlaceholder(m));
+  if (migrated) {
+    if (!modelEntry.contextLength && migrated.contextLength) {
+      modelEntry.contextLength = migrated.contextLength;
+    }
+    if (Array.isArray(migrated.roles) && migrated.roles.length) {
+      modelEntry.roles = migrated.roles;
+    }
+    if (!modelEntry.apiKey && migrated.apiKey) {
+      modelEntry.apiKey = migrated.apiKey;
+    }
+  }
   for (let i = existing.length - 1; i >= 0; i--) {
     if (isStale(existing[i])) doc.deleteIn(["models", i]);
   }
@@ -477,7 +570,9 @@ function matchesIdentity(entry: any, identity: CustomProviderIdentity) {
   if (!isCustomEntry(entry)) return false;
   const route = entryRoute(entry);
   return (
-    entryName(entry) === identity.name &&
+    (entryName(entry) === identity.name ||
+      (isPlaceholderModelAlias(entry.model) &&
+        placeholderName(entryName(entry), entry.model))) &&
     entry.model === identity.model &&
     (sameApiBase(entry.apiBase, identity.apiBase) ||
       (route.apiBase ? sameApiBase(route.apiBase, identity.apiBase) : false))
@@ -488,8 +583,26 @@ function toInfo(entry: any): CustomProviderModelInfo {
   const apiKey = typeof entry.apiKey === "string" ? entry.apiKey.trim() : "";
   const route = entryRoute(entry);
   const origin = route.localDefault ? "local" : entry.origin;
+  const storedName = entryName(entry);
+  const unidentified =
+    isPlaceholderModelAlias(entry.model) &&
+    placeholderName(storedName, entry.model);
+  const displayName = unidentified
+    ? "Unidentified model" + (entry.originName ? " (" + entry.originName + ")" : "")
+    : storedName;
   return {
-    name: entryName(entry),
+    name: displayName,
+    displayName,
+    identityId: stableModelIdentityId(entry.model, {
+      provider: route.provider,
+      origin: origin ?? entry.origin,
+      originName: entry.originName,
+    }),
+    legacyAliases: [
+      entry.model,
+      storedName,
+      ...(Array.isArray(entry.legacyModelIds) ? entry.legacyModelIds : []),
+    ],
     model: entry.model,
     apiBase: route.apiBase ?? entry.apiBase,
     provider: route.provider,

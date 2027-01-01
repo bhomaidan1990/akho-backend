@@ -1,4 +1,4 @@
-import { modelSelectionKey } from "../internal/llm/modelSelection";
+import { isPlaceholderModelAlias, modelMatchesSelection, modelSelectionKey } from "../internal/llm/modelSelection";
 import {
   isLegacyProvider,
   isPreferredProvider,
@@ -16,6 +16,26 @@ import {
   GlobalContext,
   GlobalContextModelSelections,
 } from "../util/GlobalContext";
+
+function placeholderOrdinalMatch(models: ILLM[], selection: string): ILLM | undefined {
+  const alias = selection.replace(/^ssh:[^:]+:/, "").replace(/ \(.+\)$/, "");
+  if (!isPlaceholderModelAlias(alias)) return undefined;
+  const suffix = alias.split(/[-_ ]/).pop() ?? "";
+  const ordinal = /^\d+$/.test(suffix)
+    ? Number(suffix)
+    : suffix.toLowerCase().charCodeAt(0) - 96;
+  if (!(ordinal >= 1)) return undefined;
+  const host = selection.startsWith("ssh:") ? selection.split(":")[1] : undefined;
+  return models.find((model) => {
+    if (host && model.originName !== host) return false;
+    const identity = (model as { modelIdentity?: { metadata?: { slot?: string }; displayName?: string } }).modelIdentity;
+    const text = [identity?.metadata?.slot, identity?.displayName, model.title, model.model]
+      .filter(Boolean)
+      .join(" ");
+    const replica = /(?:replica\s*|[-_]r)(\d+)\b/i.exec(text);
+    return replica ? Number(replica[1]) === ordinal : false;
+  });
+}
 
 export function rectifySelectedModelsFromGlobalContext(
   continueConfig: ContinueConfig,
@@ -53,13 +73,15 @@ export function rectifySelectedModelsFromGlobalContext(
         (m) => m.title === currentSelection || m.title === cleanedSelection,
       );
       const match =
-        models.find((m) => modelSelectionKey(m) === currentSelection) ??
+        models.find((m) => modelMatchesSelection(m as never, currentSelection)) ??
+        models.find((m) => modelMatchesSelection(m as never, cleanedSelection)) ??
         // Legacy selections stored only a display title. When local
         // and SSH copies share that title, never bind the ambiguous
         // title to an unavailable copy while an available copy exists.
         // Explicit ssh: keys above keep pinned SSH semantics.
         titleMatches.find((m) => !m.unavailable) ??
-        titleMatches[0];
+        titleMatches[0] ??
+        placeholderOrdinalMatch(models, currentSelection);
       if (match) {
         newModel = match;
       } else if (
@@ -142,8 +164,8 @@ export function withChatModel(
 ): ContinueConfig {
   const selected = config.selectedModelByRole.chat;
   if (!key || (selected && modelSelectionKey(selected) === key)) return config;
-  const chat = config.modelsByRole.chat.find(
-    (model) => modelSelectionKey(model) === key,
+  const chat = config.modelsByRole.chat.find((model) =>
+    modelMatchesSelection(model as never, key),
   );
   if (!chat) {
     throw new Error(`The model "${key}" is no longer configured.`);

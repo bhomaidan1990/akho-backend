@@ -130,7 +130,7 @@ test("backend server health, auth, workspace files, websocket streamChat", async
       "  require('node:http').createServer((req, res) => {",
       "    res.setHeader('content-type', 'application/json');",
       "    if (req.headers.authorization !== 'Bearer test-remote-key') { res.statusCode = 401; return res.end(JSON.stringify({ error: { code: 'invalid_api_key' } })); }",
-      "    res.end(JSON.stringify({ data: [{ id: 'fleet-x' }] }));",
+      "    res.end(JSON.stringify({ data: [{ id: 'example-1-2b-instruct-q4-k-m-ctx32768-p1-cuda0-r1' }] }));",
       "  }).listen(port, '127.0.0.1');",
       "} else {",
       "  console.error('ssh: connect to host gpu-box port 2222: Connection timed out');",
@@ -539,7 +539,7 @@ test("backend server health, auth, workspace files, websocket streamChat", async
     const keyConnectedBody = await keyConnected.json();
     assert.equal(keyConnectedBody.ok, true);
     assert.equal(keyConnectedBody.connected, true);
-    assert.deepEqual(keyConnectedBody.models, ["fleet-x"]);
+    assert.deepEqual(keyConnectedBody.models, ["example-1-2b-instruct-q4-k-m-ctx32768-p1-cuda0-r1"]);
     const keyDisconnected = await fetch(`${base}/api/ssh/connect`, {
       method: "POST",
       headers: auth,
@@ -556,7 +556,7 @@ test("backend server health, auth, workspace files, websocket streamChat", async
     );
     assert.ok(
       sshLogs.logs.includes(
-        "ssh connect succeeded host=key-box provider=llamarack models=fleet-x",
+        "ssh connect succeeded host=key-box provider=llamarack models=example-1-2b-instruct-q4-k-m-ctx32768-p1-cuda0-r1",
       ),
     );
     assert.ok(

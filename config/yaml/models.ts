@@ -5,6 +5,11 @@ import {
   LLAMARACK_SECRET_NAME,
   resolveLocalInferenceRoute,
 } from "../../internal/llm/localInference";
+import {
+  deriveModelIdentities,
+  isPlaceholderModelAlias,
+  type DiscoveredModelIdentity,
+} from "../../internal/llm/modelSelection";
 import { BaseLLM } from "../../llm";
 import { LLMClasses } from "../../llm/llms";
 
@@ -83,6 +88,7 @@ async function modelConfigToBaseLLM({
   config,
   isFromAutoDetect,
   detectedContextLength,
+  modelIdentity,
 }: {
   model: ModelConfig;
   uniqueId: string;
@@ -90,6 +96,7 @@ async function modelConfigToBaseLLM({
   config: ContinueConfig;
   isFromAutoDetect?: boolean;
   detectedContextLength?: number;
+  modelIdentity?: DiscoveredModelIdentity;
 }): Promise<BaseLLM | undefined> {
   const route = resolveLocalInferenceRoute(
     { provider: model.provider, apiBase: model.apiBase, origin: model.origin },
@@ -149,7 +156,8 @@ async function modelConfigToBaseLLM({
     },
     logger: llmLogger,
     uniqueId,
-    title: model.name,
+    title: modelIdentity?.displayName ?? model.name,
+    modelIdentity,
     template: model.promptTemplates?.chat,
     promptTemplates: model.promptTemplates,
     baseAgentSystemMessage: model.chatOptions?.baseAgentSystemMessage,
@@ -263,10 +271,21 @@ async function autodetectModels({
 }): Promise<BaseLLM[]> {
   try {
     const modelNames = await llm.listModels();
+    const detectedIdentities = (
+      llm as { detectedIdentities?: Record<string, DiscoveredModelIdentity> }
+    ).detectedIdentities;
+    const identities =
+      detectedIdentities ??
+      Object.fromEntries(
+        deriveModelIdentities(
+          modelNames.map((id) => ({ id })),
+          { provider: model.provider, origin: model.origin, originName: model.originName },
+        ).map((identity) => [identity.upstreamId, identity]),
+      );
     const detectedModels = await Promise.all(
       modelNames.map(async (modelName) => {
         // To ensure there are no infinite loops
-        if (modelName === AUTODETECT) {
+        if (modelName === AUTODETECT || identities[modelName]?.publishable === false) {
           return undefined;
         }
         const reported = (
@@ -297,12 +316,21 @@ async function autodetectModels({
               : {}),
             modelOverrides: undefined,
             model: modelName,
-            // Clean model name only: SSH is shown by the yellow icon
-            // and grouping from origin metadata, never in the name.
-            name: modelName,
+            name: identities[modelName]?.displayName ?? modelName,
+            routing: {
+              ...model.routing,
+              ...(identities[modelName]?.metadata.instanceId
+                ? { instanceId: identities[modelName].metadata.instanceId }
+                : {}),
+              ...(identities[modelName]?.metadata.device
+                ? { deviceIds: [identities[modelName].metadata.device] }
+                : {}),
+            },
             capabilities: model.capabilities ?? detectedCapabilities(reported),
           },
-          detectedContextLength,
+          detectedContextLength:
+            detectedContextLength ?? identities[modelName]?.metadata.contextLength,
+          modelIdentity: identities[modelName],
           uniqueId,
           llmLogger,
           config,
@@ -364,11 +392,20 @@ export async function llmsFromModelConfig({
   llmLogger: ILLMLogger;
   config: ContinueConfig;
 }): Promise<BaseLLM[]> {
+  const explicitIdentity =
+    model.model !== AUTODETECT &&
+    (model.legacyModelIds?.length || isPlaceholderModelAlias(model.model))
+      ? deriveModelIdentities(
+          [{ id: model.model, name: model.name, legacy_ids: model.legacyModelIds }],
+          { provider: model.provider, origin: model.origin, originName: model.originName },
+        )[0]
+      : undefined;
   const baseLlm = await modelConfigToBaseLLM({
     model,
     uniqueId,
     llmLogger,
     config,
+    modelIdentity: explicitIdentity?.publishable ? explicitIdentity : undefined,
   });
   if (!baseLlm) {
     return [];
@@ -377,6 +414,14 @@ export async function llmsFromModelConfig({
   if (model.unavailable) {
     // A disconnected machine is not a model. Publish zero models;
     // the picker renders the machine with a Connect action instead.
+    return [];
+  }
+  if (
+    model.model !== AUTODETECT &&
+    isPlaceholderModelAlias(model.model) &&
+    (isPlaceholderModelAlias(model.name) ||
+      model.name.trim().toLowerCase().startsWith(model.model.trim().toLowerCase()))
+  ) {
     return [];
   }
   if (model.model === AUTODETECT) {

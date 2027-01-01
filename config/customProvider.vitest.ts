@@ -314,32 +314,55 @@ describe("addCustomProviderModel (app-config.yaml write)", () => {
     }
   });
 
-  it("registers SSH LlamaRack models with tool capability and routing", async () => {
+  it("registers SSH LlamaRack identity and migrates placeholder config", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "continue-custom-"));
     const prev = process.env.CONTINUE_GLOBAL_DIR;
     process.env.CONTINUE_GLOBAL_DIR = dir;
     try {
       fs.writeFileSync(
         path.join(dir, "app-config.yaml"),
-        "name: test\nmodels: []\n",
+        ["name: test", "models:", "  - name: fleet-a (gpu-box)", "    provider: llamarack", "    model: fleet-a", "    apiBase: http://127.0.0.1:18250/v1", "    origin: ssh", "    originName: gpu-box", "    contextLength: 16384", "    roles: [chat]", ""].join(String.fromCharCode(10)),
       );
       vi.resetModules();
       const mod = await import("./customProvider");
+      const refused = mod.addCustomProviderModel({
+        name: "fleet-b (gpu-box)",
+        apiBase: "http://127.0.0.1:18250/v1",
+        model: "fleet-b",
+        provider: "llamarack",
+        origin: "ssh",
+        originName: "gpu-box",
+      });
+      expect(refused.added).toBe(false);
+      expect(mod.listCustomProviderModels()[0].name).not.toContain("fleet-a");
       const result = mod.addCustomProviderModel({
         name: "fleet-a (gpu-box)",
         apiBase: "http://127.0.0.1:18250/v1",
-        model: "fleet-a",
+        model: "example-1-2b-cuda0-32k",
         provider: "llamarack",
         origin: "ssh",
         originName: "gpu-box",
         contextLength: 32768,
-      });
+        modelIdentity: {
+          id: "model:v1:llamarack:ssh:gpu-box:example-1-2b-cuda0-32k",
+          upstreamId: "example-1-2b-cuda0-32k",
+          displayName: "Example 1.2B Instruct Q4_K_M CUDA0 32K",
+          publishable: true,
+          legacyAliases: ["fleet-a", "fleet-a (gpu-box)", "ssh:gpu-box:fleet-a"],
+          metadata: { contextLength: 32768, device: "CUDA0" },
+        },
+      } as any);
       expect(result.added).toBe(true);
       const yaml = fs.readFileSync(path.join(dir, "app-config.yaml"), "utf8");
       expect(yaml).toContain("provider: llamarack");
       expect(yaml).toContain("tool_use");
       expect(yaml).toContain("parallelSlots: 1");
       expect(yaml).toContain("contextPerSlot: 32768");
+      expect(yaml).toContain("Example 1.2B Instruct Q4_K_M CUDA0 32K");
+      expect(yaml).not.toContain("name: fleet-a");
+      expect(yaml).toContain("legacyModelIds");
+      expect(mod.listCustomProviderModels()).toHaveLength(1);
+      expect(mod.listCustomProviderModels()[0].legacyAliases).toContain("fleet-a");
     } finally {
       if (prev === undefined) delete process.env.CONTINUE_GLOBAL_DIR;
       else process.env.CONTINUE_GLOBAL_DIR = prev;
@@ -525,14 +548,14 @@ describe("list/update/remove custom providers (Phase 3 slice 3A)", () => {
     await withConfig(yaml, (mod) => {
       const list = mod.listCustomProviderModels();
       expect(list).toEqual([
-        {
+        expect.objectContaining({
           name: "Local Box",
           model: "llama-test",
           apiBase: "http://localhost:11434/v1",
           provider: "openai",
           contextLength: 32768,
           hasKey: true,
-        },
+        }),
       ]);
       expect(JSON.stringify(list)).not.toContain(secretName);
       expect(JSON.stringify(list)).not.toContain("secrets.");

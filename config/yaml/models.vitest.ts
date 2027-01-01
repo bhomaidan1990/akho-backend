@@ -775,4 +775,18 @@ describe("llmsFromModelConfig requestOptions merging", () => {
     expect(llm.capabilities?.tools).toBe(false);
     expect(llm.capabilities?.uploadImage).toBe(false);
   });
+  it("explicit placeholder alias publishes zero, autodetect carries stable identity", async () => {
+    const placeholder = await llmsFromModelConfig({
+      model: { name: "fleet-a (gpu-box)", provider: "llamarack", model: "fleet-a", origin: "ssh", originName: "gpu-box" } as ModelConfig,
+      uniqueId: "test-id", llmLogger: mockLLMLogger, config: mockConfig,
+    });
+    expect(placeholder).toEqual([]);
+    const [detected] = await llmsFromModelConfig({
+      model: { name: "gpu-box", provider: "llamarack", model: "AUTODETECT", origin: "ssh", originName: "gpu-box" } as ModelConfig,
+      uniqueId: "test-id", llmLogger: mockLLMLogger, config: mockConfig,
+    });
+    expect(detected.title).toBe("local-model");
+    expect((detected as any).modelIdentity.id).toContain("model:v1:llamarack:ssh:gpu-box:local-model");
+    expect((detected as any).modelIdentity.legacyAliases).toContain("ssh:gpu-box:local-model");
+  });
 });

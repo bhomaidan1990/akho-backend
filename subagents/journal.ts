@@ -1213,6 +1213,7 @@ function parseFleet(value: unknown): WorkerFleetProvenance | undefined {
     deviceId: typeof raw.deviceId === "string" ? raw.deviceId : undefined,
     instanceId: typeof raw.instanceId === "string" ? raw.instanceId : undefined,
     modelId: raw.modelId,
+    modelIdentityId: typeof raw.modelIdentityId === "string" ? raw.modelIdentityId : undefined,
     modelTitle: typeof raw.modelTitle === "string" ? raw.modelTitle : undefined,
     context: normalizeWorkerFleetContext(raw.context as never),
   });

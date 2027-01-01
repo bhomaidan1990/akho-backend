@@ -6,6 +6,10 @@ import {
   resolveLocalInferenceRoute,
 } from "../../internal/llm/localInference";
 
+import {
+  deriveModelIdentities,
+  type DiscoveredModelIdentity,
+} from "../../internal/llm/modelSelection";
 import OpenAI from "./OpenAI.js";
 
 export { LLAMARACK_SECRET_NAME };
@@ -50,6 +54,7 @@ function withEnvDefaults(options: LLMOptions): LLMOptions {
 class LlamaRack extends OpenAI {
   detectedContextLengths: Record<string, number> = {};
   detectedCapabilities: Record<string, string[]> = {};
+  detectedIdentities: Record<string, DiscoveredModelIdentity> = {};
   private detectedContextLength?: number;
   static providerName = "llamarack";
   static get defaultOptions(): Partial<LLMOptions> {
@@ -81,6 +86,14 @@ class LlamaRack extends OpenAI {
     });
     const data = await response.json();
     const models = Array.isArray(data) ? data : (data.data ?? []);
+    const identities = deriveModelIdentities(models, {
+      provider: "llamarack",
+      origin: this.origin ?? "local",
+      originName: this.originName,
+    });
+    this.detectedIdentities = Object.fromEntries(
+      identities.map((identity) => [identity.upstreamId, identity]),
+    );
     this.detectedContextLengths = {};
     this.detectedCapabilities = {};
     for (const model of models) {
@@ -115,7 +128,7 @@ class LlamaRack extends OpenAI {
         this.detectedContextLengths[model.id] = value;
       }
     }
-    return models.map((model: any) => model.id);
+    return identities.filter((i) => i.publishable).map((i) => i.upstreamId);
   }
 
   supportsFim(): boolean {

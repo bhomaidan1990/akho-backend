@@ -6,6 +6,7 @@ import {
   normalizeEndpointApiBase,
   resolveLocalInferenceRoute,
 } from "../../internal/llm/localInference.ts";
+import { isPlaceholderModelAlias } from "../../internal/llm/modelSelection.ts";
 import { loopbackPort, validateSsh } from "./ollamaSsh.ts";
 import { SecretStore, secretRef } from "./secretStore.ts";
 
@@ -668,7 +669,11 @@ export function appConfigYaml(
       continue;
     }
     const names = [...provider.models, ...Object.keys(discovered ?? {})].filter(
-      (model, i, all) => model !== "AUTODETECT" && all.indexOf(model) === i,
+      (model, i, all) =>
+        model !== "AUTODETECT" &&
+        all.indexOf(model) === i &&
+        (!isPlaceholderModelAlias(model) ||
+          Boolean(provider.modelDetails?.[model]?.name)),
     );
     if (!names.length) {
       models.push({ name: label, model: "AUTODETECT", ...common });

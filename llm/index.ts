@@ -83,7 +83,7 @@ import {
   providerEndpointId,
   routePools,
 } from "../internal/subagents/multiMachineInference";
-import { modelSelectionKey } from "../internal/llm/modelSelection";
+import { modelSelectionKey, type DiscoveredModelIdentity } from "../internal/llm/modelSelection";
 
 export class LLMError extends Error {
   constructor(
@@ -163,6 +163,7 @@ export abstract class BaseLLM implements ILLM {
   model: string;
 
   title?: string;
+  modelIdentity?: DiscoveredModelIdentity;
   baseChatSystemMessage?: string;
   basePlanSystemMessage?: string;
   baseAgentSystemMessage?: string;
@@ -246,6 +247,7 @@ export abstract class BaseLLM implements ILLM {
     this.template = templateType;
 
     this.title = options.title;
+    this.modelIdentity = options.modelIdentity;
     this.uniqueId = options.uniqueId ?? "None";
     this.baseAgentSystemMessage = options.baseAgentSystemMessage;
     this.basePlanSystemMessage = options.basePlanSystemMessage;

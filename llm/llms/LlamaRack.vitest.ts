@@ -112,4 +112,41 @@ describe("LlamaRack provider", () => {
     expect(String(url)).toBe("http://llamarack:8000/v1/models");
     expect(JSON.stringify(init?.headers)).toContain("test-key");
   });
+  it("does not publish placeholder aliases without live model metadata", async () => {
+    const llm = new LlamaRack({ model: "AUTODETECT", apiBase: "http://rack:8000/v1/" });
+    vi.spyOn(llm, "fetch").mockResolvedValue(new Response(JSON.stringify({ data: [{ id: "fleet-a", owned_by: "llamarack" }, { id: "fleet-b", owned_by: "llamarack" }] }), { status: 200 }));
+    await expect(llm.listModels()).resolves.toEqual([]);
+    expect((llm as any).detectedIdentities["fleet-a"].publishable).toBe(false);
+  });
+
+  it("derives meaningful distinct display identity from live metadata", async () => {
+    const llm = new LlamaRack({ model: "AUTODETECT", apiBase: "http://rack:8000/v1/", origin: "ssh", originName: "gpu-box" } as any);
+    const meta = { name: "Example 1.2B Instruct Q4_K_M", gguf_path: "Example-1.2B-Instruct-Q4_K_M.gguf", architecture: "example", quantization: "Q4_K_M", context_length: 32768, gpu_devices: "CUDA0", parallel: 1 };
+    vi.spyOn(llm, "fetch").mockResolvedValue(new Response(JSON.stringify({ data: [
+      { id: "fleet-a", ...meta, instance_id: "11111111-1111-1111-1111-111111111111" },
+      { id: "fleet-b", ...meta, instance_id: "22222222-2222-2222-2222-222222222222" },
+    ] }), { status: 200 }));
+    await expect(llm.listModels()).resolves.toEqual(["fleet-a", "fleet-b"]);
+    const a=(llm as any).detectedIdentities["fleet-a"], b=(llm as any).detectedIdentities["fleet-b"];
+    expect(a.displayName).toContain("Example 1.2B Instruct Q4_K_M");
+    expect(a.displayName).not.toContain("fleet-a");
+    expect(a.displayName).not.toBe(b.displayName);
+    expect(a.id).not.toBe(b.id);
+    expect(a.upstreamId).toBe("fleet-a");
+    expect(a.legacyAliases).toContain("ssh:gpu-box:fleet-a");
+  });
+  it("derives replica display from renamed meaningful slugs", async () => {
+    const llm = new LlamaRack({ model: "AUTODETECT", apiBase: "http://rack:8000/v1/", origin: "ssh", originName: "gpu-box" } as any);
+    vi.spyOn(llm, "fetch").mockResolvedValue(new Response(JSON.stringify({ data: [
+      { id: "lfm2-5-1-2b-instruct-q4-k-m-ctx32768-p1-cuda0-r1", owned_by: "llamarack" },
+      { id: "lfm2-5-1-2b-instruct-q4-k-m-ctx32768-p1-cuda0-r2", owned_by: "llamarack" },
+    ] }), { status: 200 }));
+    await expect(llm.listModels()).resolves.toHaveLength(2);
+    const identities = Object.values((llm as any).detectedIdentities) as any[];
+    expect(identities.map((i) => i.displayName)).toEqual([
+      "LFM2.5 1.2B Instruct Q4_K_M CUDA0 32K parallel 1 replica 1",
+      "LFM2.5 1.2B Instruct Q4_K_M CUDA0 32K parallel 1 replica 2",
+    ]);
+    expect(identities[0].metadata).toMatchObject({ contextLength: 32768, device: "CUDA0", slot: "replica 1", quantization: "Q4_K_M" });
+  });
 });
