@@ -252,14 +252,18 @@ export async function saveProviderSettings(
   }
   const ssh =
     input.ssh &&
-    validateSsh({
-      ...input.ssh,
-      provider:
-        input.ssh.provider ??
-        (["ollama", "llamarack", "llama.cpp"].includes(input.provider)
-          ? (input.provider as "ollama" | "llamarack" | "llama.cpp")
-          : undefined),
-    });
+    validateSsh(
+      input.ssh.mode === "managed"
+        ? {
+            ...input.ssh,
+            provider:
+              input.ssh.provider ??
+              (["ollama", "llamarack", "llama.cpp"].includes(input.provider)
+                ? (input.provider as "ollama" | "llamarack" | "llama.cpp")
+                : undefined),
+          }
+        : input.ssh,
+    );
   // SSH model names come only from live discovery after connect.
   // Never persist a caller-supplied SSH model list.
   const models = ssh
