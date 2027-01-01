@@ -543,10 +543,17 @@ export function appConfigYaml(
   );
   const models: Record<string, unknown>[] = [];
   if (!hasPreferred) {
+    const llamarackUrl = (process.env.AKHO_LLAMARACK_URL ?? "").trim();
+    const llamarackKeyName = "LLAMARACK_INFERENCE_API_KEY";
+    const hasLlamarackKey =
+      store.hasKey(llamarackKeyName) ||
+      Boolean(process.env[llamarackKeyName]?.trim());
     models.push({
       name: "LlamaRack",
       provider: "llamarack",
       model: "AUTODETECT",
+      ...(llamarackUrl ? { apiBase: llamarackUrl } : {}),
+      ...(hasLlamarackKey ? { apiKey: secretRef(llamarackKeyName) } : {}),
       ...detailLines(appConfig?.localModelDetail, undefined),
     });
   }

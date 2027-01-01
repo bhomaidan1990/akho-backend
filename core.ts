@@ -21,6 +21,7 @@ import { countTokens } from "./llm/countTokens";
 import Lemonade from "./llm/llms/Lemonade";
 import { fetchModels } from "./llm/fetchModels";
 import Ollama from "./llm/llms/Ollama";
+import LlamaRack from "./llm/llms/LlamaRack";
 import { isSecurityConcern } from "./indexing/ignore";
 import { modelSupportsNextEdit } from "./llm/autodetect";
 import { EditAggregator } from "./nextEdit/context/aggregateEdits";
@@ -2403,7 +2404,10 @@ export class Core {
       if (model) {
         return await model.listModels();
       } else {
-        if (msg.data.title === "Ollama") {
+        if (msg.data.title === "LlamaRack") {
+          const models = await new LlamaRack({ model: "" }).listModels();
+          return models;
+        } else if (msg.data.title === "Ollama") {
           const models = await new Ollama({ model: "" }).listModels();
           return models;
         } else if (msg.data.title === "Lemonade") {
@@ -2414,7 +2418,7 @@ export class Core {
         }
       }
     } catch (e) {
-      console.debug(`Error listing Ollama models: ${e}`);
+      console.debug(`Error listing local models: ${e}`);
       return undefined;
     }
   }
@@ -2429,7 +2433,7 @@ export class Core {
     switch (mode) {
       case OnboardingModes.LOCAL:
         editConfigYamlCallback = (config: ConfigYaml) =>
-          setupLocalConfig(config, localModels);
+          setupLocalConfig(config, localModels, provider);
         break;
 
       case OnboardingModes.API_KEY:

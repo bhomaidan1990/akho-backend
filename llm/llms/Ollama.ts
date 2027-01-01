@@ -192,12 +192,12 @@ interface OllamaTool {
   };
 }
 
-function defaultOllamaApiBase() {
-  const host = process.env.OLLAMA_URL ?? process.env.OLLAMA_HOST;
-  if (!host) {
-    return "http://localhost:11434/";
-  }
-  return `${/^https?:\/\//.test(host) ? "" : "http://"}${host.replace(/\/$/, "")}/`;
+export function ollamaApiBaseFromEnv(
+  env: Record<string, string | undefined> = process.env,
+): string | undefined {
+  const host = (env.OLLAMA_URL ?? env.OLLAMA_HOST ?? "").trim();
+  if (!host) return undefined;
+  return `${/^https?:\/\//.test(host) ? "" : "http://"}${host.replace(/\/+$/, "")}/`;
 }
 
 /**
@@ -312,7 +312,7 @@ type OllamaLoadedModel = {
 class Ollama extends BaseLLM implements ModelInstaller {
   static providerName = "ollama";
   static defaultOptions: Partial<LLMOptions> = {
-    apiBase: defaultOllamaApiBase(),
+    apiBase: ollamaApiBaseFromEnv(),
     maxEmbeddingBatchSize: 64,
   };
 
@@ -340,7 +340,11 @@ class Ollama extends BaseLLM implements ModelInstaller {
   private readonly windows = new Map<string, ChatContextWindow>();
 
   constructor(options: LLMOptions) {
-    super(options);
+    super(
+      options.apiBase?.trim()
+        ? options
+        : { ...options, apiBase: ollamaApiBaseFromEnv() },
+    );
     this.configuredLimit = options.contextLength;
     // Discovery reports the trained maximum. It bounds growth, it is
     // never presented or allocated as the effective window.
@@ -459,8 +463,7 @@ class Ollama extends BaseLLM implements ModelInstaller {
               this.apiBase +
               " unreachable (" +
               (e?.code ?? e?.message ?? e) +
-              ") — is Ollama running, or the SSH tunnel up? " +
-              "ssh -N -L 11435:localhost:11434 ai-pc@ai-pc",
+              "). Check the explicitly configured Ollama endpoint or SSH tunnel.",
           );
         }
       });
@@ -994,6 +997,11 @@ class Ollama extends BaseLLM implements ModelInstaller {
 
   private getEndpoint(endpoint: string): URL {
     let base = this.apiBase;
+    if (!base) {
+      throw new Error(
+        "Ollama is legacy explicit only: set apiBase in config or OLLAMA_URL in the environment. No default Ollama endpoint is assumed.",
+      );
+    }
     if (process.env.IS_BINARY) {
       base = base?.replace("localhost", "127.0.0.1");
     }
@@ -1859,7 +1867,7 @@ class Ollama extends BaseLLM implements ModelInstaller {
     if (this.apiKey) {
       headers.Authorization = `Bearer ${this.apiKey}`;
     }
-    const resp = await this.fetch(new URL("api/embed", this.apiBase), {
+    const resp = await this.fetch(this.getEndpoint("api/embed"), {
       method: "POST",
       body: JSON.stringify({
         model: this.model,

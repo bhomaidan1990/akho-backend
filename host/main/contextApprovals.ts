@@ -60,7 +60,7 @@ function identity(request: Growth, ollamaUrl: string, providers: Provider[]) {
     )
       return;
     target = ["ssh", provider.id, ssh.host, ssh.sshPort, ssh.remotePort];
-    destination = `SSH ${ssh.host}${ssh.sshPort ? `:${ssh.sshPort}` : ""}, remote Ollama port ${ssh.remotePort}`;
+    destination = `SSH ${ssh.host}${ssh.sshPort ? `:${ssh.sshPort}` : ""}, remote inference port ${ssh.remotePort}`;
   } else if (!provider && base !== endpoint(ollamaUrl)) return;
   const key = createHash("sha256")
     .update(JSON.stringify(["ollama", target, model, digest]))

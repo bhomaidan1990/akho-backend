@@ -3,7 +3,7 @@ import Ollama from "./Ollama";
 
 describe("Ollama autodetect context", () => {
   it("detects trained context from model_info without num_ctx", async () => {
-    const llm = new Ollama({ model: "AUTODETECT" } as any);
+    const llm = new Ollama({ model: "AUTODETECT", apiBase: "http://127.0.0.1:11434/" } as any);
     (llm as any).fetch = async (url: string) => ({
       ok: true,
       json: async () =>
@@ -319,7 +319,7 @@ describe("Ollama known context length", () => {
   });
 
   it("rediscovery replaces stale names and changed context metadata", async () => {
-    const llm = new Ollama({ model: "AUTODETECT" } as any);
+    const llm = new Ollama({ model: "AUTODETECT", apiBase: "http://127.0.0.1:11434/" } as any);
     let generation = 0;
     (llm as any).fetch = async (url: string, init?: any) => ({
       ok: true,

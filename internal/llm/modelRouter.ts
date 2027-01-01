@@ -586,11 +586,19 @@ export function routeModel(input: RoutingInput): RoutingDecision {
   }
 
   if (!input.enabled) {
-    // Legacy compatibility path: flag-off preserves existing default
-    // behavior and intentionally does not validate capabilities, cloud
-    // approval, or stale explicit/pinned references. Strict checks apply
-    // only when routing is enabled.
-    const model = byId(input.defaultModelId) ?? [...input.models].sort((a, b) => (a.providerRank ?? 1) - (b.providerRank ?? 1))[0];
+    // Flag-off keeps the existing default, except legacy providers:
+    // when a preferred provider is configured, a legacy default is
+    // not routed silently. Explicit/pinned legacy above still wins,
+    // and allowLegacyFallback opts back in.
+    const preferredPresent = input.models.some((m) => m.providerRank === 0);
+    const legacyBlocked = (m: RoutableModel) =>
+      preferredPresent && m.providerRank === 2 && !r.allowLegacyFallback;
+    const named = byId(input.defaultModelId);
+    const model =
+      (named && !legacyBlocked(named) ? named : undefined) ??
+      [...input.models]
+        .filter((m) => !legacyBlocked(m))
+        .sort((a, b) => (a.providerRank ?? 1) - (b.providerRank ?? 1))[0];
     return model
       ? finish(
           {

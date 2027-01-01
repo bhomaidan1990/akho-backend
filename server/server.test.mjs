@@ -357,7 +357,8 @@ test("backend server health, auth, workspace files, websocket streamChat", async
       {
         host: "gpu-box",
         sshPort: 22,
-        remotePort: 11434,
+        remotePort: 8888,
+        provider: "llamarack",
         source: "ssh-config",
         connected: false,
         models: [],
@@ -376,6 +377,7 @@ test("backend server health, auth, workspace files, websocket streamChat", async
         host: "gpu-box",
         user: "gpu-user",
         sshPort: 2222,
+        provider: "ollama",
         remotePort: 11435,
         save: true,
         disconnect: true,
@@ -392,6 +394,7 @@ test("backend server health, auth, workspace files, websocket streamChat", async
           entry.user === "gpu-user" &&
           entry.sshPort === 2222 &&
           entry.remotePort === 11435 &&
+          entry.provider === "ollama" &&
           entry.source === "saved" &&
           entry.connected === false &&
           entry.models.length === 0,
@@ -404,6 +407,7 @@ test("backend server health, auth, workspace files, websocket streamChat", async
         host: "gpu-box",
         user: "gpu-user",
         sshPort: 2222,
+        provider: "ollama",
         remotePort: 11435,
       }),
     });

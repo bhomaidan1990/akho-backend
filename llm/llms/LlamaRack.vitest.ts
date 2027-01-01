@@ -1,6 +1,8 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-import LlamaRack from "./LlamaRack";
+import LlamaRack, { llamarackApiBaseFromEnv } from "./LlamaRack";
+
+afterEach(() => vi.unstubAllEnvs());
 
 describe("LlamaRack provider", () => {
   it("registers as llamarack with the private-network default apiBase", () => {
@@ -9,6 +11,26 @@ describe("LlamaRack provider", () => {
       "http://llamarack:8000/v1/",
     );
     expect(new LlamaRack({ model: "slug" }).supportsFim()).toBe(false);
+  });
+
+  it("consumes AKHO_LLAMARACK_URL and scopes the secret-env key to it", () => {
+    expect(llamarackApiBaseFromEnv({})).toBe("http://llamarack:8000/v1/");
+    expect(
+      llamarackApiBaseFromEnv({ AKHO_LLAMARACK_URL: "http://rack:9000" }),
+    ).toBe("http://rack:9000/v1/");
+    expect(
+      llamarackApiBaseFromEnv({ AKHO_LLAMARACK_URL: "rack:9000/v1" }),
+    ).toBe("http://rack:9000/v1/");
+    vi.stubEnv("AKHO_LLAMARACK_URL", "http://rack:9000");
+    vi.stubEnv("LLAMARACK_INFERENCE_API_KEY", "env-secret");
+    const llm = new LlamaRack({ model: "slug" });
+    expect(llm.apiBase).toBe("http://rack:9000/v1/");
+    expect(llm.apiKey).toBe("env-secret");
+    const other = new LlamaRack({
+      model: "slug",
+      apiBase: "http://elsewhere:8000/v1/",
+    });
+    expect(other.apiKey).toBeUndefined();
   });
 
   it("uses routing contextPerSlot as the effective request context", () => {

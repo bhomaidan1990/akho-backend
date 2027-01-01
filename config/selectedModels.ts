@@ -93,7 +93,7 @@ export function rectifySelectedModelsFromGlobalContext(
         isPreferredProvider(m.providerName),
       );
       const pool =
-        role === "chat" && preferredPresent && !preferredAvailable && !allowLegacy
+        preferredPresent && !preferredAvailable && !allowLegacy
           ? available.filter(
               (m) =>
                 !isLegacyProvider(m.providerName) &&
@@ -103,9 +103,7 @@ export function rectifySelectedModelsFromGlobalContext(
       newModel =
         pool[0] ??
         models.find((m) => isPreferredProvider(m.providerName)) ??
-        (preferredPresent && role === "chat" && !allowLegacy
-          ? null
-          : models[0]);
+        (preferredPresent && !allowLegacy ? null : models[0]);
     }
 
     if (

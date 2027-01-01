@@ -1,6 +1,7 @@
 import type { ConfigYaml } from "./yaml-schema/browser";
 
-export const LOCAL_ONBOARDING_PROVIDER_TITLE = "Ollama";
+export const LOCAL_ONBOARDING_PROVIDER_TITLE = "LlamaRack";
+export const DEFAULT_LOCAL_ONBOARDING_PROVIDER = "llamarack";
 
 /**
  * Discovered local model names selected by the user during
@@ -12,6 +13,8 @@ export interface LocalOnboardingModels {
   chat?: string;
   autocomplete?: string;
   embed?: string;
+  provider?: string;
+  legacy?: boolean;
 }
 
 type OnboardingModel = NonNullable<ConfigYaml["models"]>[number];
@@ -99,12 +102,22 @@ const GEMINI_ONBOARDING_MODELS = (apiKey: string): OnboardingModel[] => [
 export function setupLocalConfig(
   config: ConfigYaml,
   localModels?: LocalOnboardingModels,
+  provider?: string,
 ): ConfigYaml {
+  const requested = (localModels?.provider ?? provider ?? "")
+    .trim()
+    .toLowerCase();
+  const localProvider =
+    localModels?.legacy === true || requested === "ollama"
+      ? "ollama"
+      : requested === "llama.cpp" || requested === "llamacpp"
+        ? "llama.cpp"
+        : DEFAULT_LOCAL_ONBOARDING_PROVIDER;
   const selected: OnboardingModel[] = [];
   if (localModels?.chat) {
     selected.push({
       name: localModels.chat,
-      provider: "ollama",
+      provider: localProvider,
       model: localModels.chat,
       roles: ["chat", "edit", "apply"],
     });
@@ -112,7 +125,7 @@ export function setupLocalConfig(
   if (localModels?.autocomplete) {
     selected.push({
       name: localModels.autocomplete,
-      provider: "ollama",
+      provider: localProvider,
       model: localModels.autocomplete,
       roles: ["autocomplete"],
     });
@@ -120,7 +133,7 @@ export function setupLocalConfig(
   if (localModels?.embed) {
     selected.push({
       name: localModels.embed,
-      provider: "ollama",
+      provider: localProvider,
       model: localModels.embed,
       roles: ["embed"],
     });
@@ -128,8 +141,8 @@ export function setupLocalConfig(
   if (selected.length === 0) {
     // No selection yet: discover whatever the local server reports.
     selected.push({
-      name: LOCAL_ONBOARDING_PROVIDER_TITLE,
-      provider: "ollama",
+      name: localProvider === "ollama" ? "Ollama" : LOCAL_ONBOARDING_PROVIDER_TITLE,
+      provider: localProvider,
       model: "AUTODETECT",
       roles: ["chat", "edit", "apply", "autocomplete", "embed"],
     });
@@ -138,7 +151,7 @@ export function setupLocalConfig(
     (model) =>
       !(
         "provider" in model &&
-        model.provider === "ollama" &&
+        model.provider === localProvider &&
         selected.some(
           (entry) => "model" in entry && entry.model === model.model,
         )

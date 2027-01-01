@@ -96,6 +96,7 @@ export type SshConnection =
       remotePort: number;
       localPort?: number;
       autoConnect: boolean;
+      provider?: "llamarack" | "llama.cpp" | "ollama";
       startOllama?: boolean;
       parallelSlots?: number;
       maxLoadedModels?: number;

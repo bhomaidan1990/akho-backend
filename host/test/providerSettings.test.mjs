@@ -1416,7 +1416,7 @@ test("Ollama probe timeout is offline, distinct from SSH auth failure", async (t
   );
   t.after(() => tunnel.stop());
   const status = await waitForStatus(tunnel, (s) => s.state === "offline");
-  assert.match(status.detail, /No Ollama response/);
+  assert.match(status.detail, /No inference response/);
 });
 
 test("default route is LlamaRack autodetect, Ollama only when explicitly configured", () => {
@@ -1426,4 +1426,32 @@ test("default route is LlamaRack autodetect, Ollama only when explicitly configu
   assert.deepEqual(models.filter((m) => m.provider === "llamarack").map((m) => m.model), ["AUTODETECT"]);
   const explicit = parseYaml(appConfigYaml([{ id: "o1", provider: "ollama", title: "Legacy", models: [], apiBase: "http://127.0.0.1:11434" }], store)).models;
   assert.equal(explicit.some((m) => m.provider === "ollama"), true);
+});
+
+test("default LlamaRack entry consumes AKHO_LLAMARACK_URL and secret reference only", () => {
+  const { store } = tempStore(true);
+  const prevUrl = process.env.AKHO_LLAMARACK_URL;
+  const prevKey = process.env.LLAMARACK_INFERENCE_API_KEY;
+  process.env.AKHO_LLAMARACK_URL = "http://rack:9000/v1/";
+  process.env.LLAMARACK_INFERENCE_API_KEY = "env-secret-value";
+  try {
+    const yaml = appConfigYaml([], store);
+    const models = parseYaml(yaml).models;
+    assert.equal(models[0].provider, "llamarack");
+    assert.equal(models[0].apiBase, "http://rack:9000/v1/");
+    assert.equal(models[0].apiKey, "${{ secrets.LLAMARACK_INFERENCE_API_KEY }}");
+    assert.ok(!yaml.includes("env-secret-value"));
+  } finally {
+    if (prevUrl === undefined) delete process.env.AKHO_LLAMARACK_URL;
+    else process.env.AKHO_LLAMARACK_URL = prevUrl;
+    if (prevKey === undefined) delete process.env.LLAMARACK_INFERENCE_API_KEY;
+    else process.env.LLAMARACK_INFERENCE_API_KEY = prevKey;
+  }
+});
+
+test("validateSsh generic provider, startOllama only for legacy", () => {
+  const gpu = { mode: "managed", host: "gpu-box", remotePort: 8888, autoConnect: false };
+  assert.equal(validateSsh({ ...gpu, provider: "llamarack", startOllama: true }).startOllama, false);
+  assert.equal(validateSsh({ ...gpu, provider: "ollama", startOllama: true }).startOllama, true);
+  assert.throws(() => validateSsh({ ...gpu, provider: "bogus" }), /provider must be/);
 });

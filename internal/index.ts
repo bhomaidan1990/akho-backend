@@ -2273,6 +2273,8 @@ export interface CompleteOnboardingPayload {
     chat?: string;
     autocomplete?: string;
     embed?: string;
+    provider?: string;
+    legacy?: boolean;
   };
 }
 

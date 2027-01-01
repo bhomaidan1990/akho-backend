@@ -1,0 +1,27 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import Ollama, { ollamaApiBaseFromEnv } from "./Ollama";
+
+afterEach(() => vi.unstubAllEnvs());
+
+describe("Ollama legacy explicit endpoint", () => {
+  it("has no implicit localhost default when env is absent", async () => {
+    vi.stubEnv("OLLAMA_URL", "");
+    vi.stubEnv("OLLAMA_HOST", "");
+    expect(ollamaApiBaseFromEnv({})).toBeUndefined();
+    const llm = new Ollama({ model: "m" });
+    expect(llm.apiBase).toBeUndefined();
+    await expect(llm.listModels()).rejects.toThrow(/legacy explicit only/);
+  });
+
+  it("uses explicit env or config endpoint only", () => {
+    expect(ollamaApiBaseFromEnv({ OLLAMA_URL: "host:1234" })).toBe(
+      "http://host:1234/",
+    );
+    vi.stubEnv("OLLAMA_URL", "http://legacy:9999");
+    expect(new Ollama({ model: "m" }).apiBase).toBe("http://legacy:9999/");
+    expect(
+      new Ollama({ model: "m", apiBase: "http://explicit:7777" }).apiBase,
+    ).toBe("http://explicit:7777/");
+  });
+});
