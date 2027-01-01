@@ -41,7 +41,7 @@ import {
   DEFAULT_WORKER_LEASE_MS,
 } from "../internal/subagents/admission";
 import type { CapacitySnapshot } from "../internal/subagents/capacityTelemetry";
-import type { WorkerJournal } from "./journal";
+import { WorkerJournal } from "./journal";
 
 import {
   registerOrchestrator,
@@ -1224,6 +1224,9 @@ export class PlanExecutionService {
     runId: string;
     planVersion?: number;
     admission?: AdmissionOptions;
+    limits?: DecompositionBudgetLimits;
+    parentSignal?: AbortSignal;
+    onRepairHistory?: (entry: RepairHistoryEntry) => void;
     onState?: (records: SubtaskExecutionRecord[]) => void;
   }): { runId: string; duplicate: boolean; promise: Promise<SequentialExecutionResult> } {
     const planVersion = args.planVersion ?? 1;
@@ -1282,11 +1285,14 @@ export class PlanExecutionService {
       planInput: args.planInput,
       runSubtask: args.runSubtask,
       admission: args.admission,
+      limits: args.limits,
+      parentSignal: args.parentSignal,
       runId: args.runId,
       planVersion,
       initialRepairHistory,
       onRepairHistory: (entry) => {
         try { this.deps.journal?.recordRepairHistory({ runId: args.runId, entry }); } catch { /* journal health surfaces elsewhere */ }
+        args.onRepairHistory?.(entry);
       },
       onState: (records) => {
         snapshot.records = structuredClone(records);
@@ -1345,3 +1351,5 @@ export class PlanExecutionService {
     };
   }
 }
+
+export const planExecutionService = new PlanExecutionService({ journal: new WorkerJournal() });
