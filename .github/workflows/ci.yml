@@ -29,7 +29,7 @@ jobs:
       - run: node scripts/check-plugin-pin.mjs && node --test scripts/check-plugin-pin.test.mjs
       - run: test "$(git -C .ci/akho-plugins rev-parse HEAD)" = "455e63da2443849fd49534bededbeaf64a18641a"
       - run: npm run test:host
-      - run: npx vitest run tools/readSkillCatalog.vitest.ts memory/contextAssembly.vitest.ts
+      - run: npx vitest run tools/readSkillCatalog.vitest.ts modules/context/assembly.vitest.ts
         env:
           AKHO_PLUGINS_DIR: ${{ github.workspace }}/.ci/akho-plugins
       - run: npm run test:server
