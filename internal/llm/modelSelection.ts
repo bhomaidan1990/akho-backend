@@ -317,7 +317,7 @@ export function migrateSlugOnlyRecord(
   if (record.endpointId && record.instanceId) {
     return { ...record, stableId: stableRecordKey(record.endpointId, record.instanceId), identityState: "stable" };
   }
-  const match = identities.find((i) => i.upstreamId === record.slug && i.metadata.instanceId);
+  const match = identities.find((i) => (i.upstreamId === record.slug || i.legacyAliases.includes(record.slug ?? "")) && i.metadata.instanceId);
   if (match?.metadata.instanceId) {
     return { ...record, endpointId, instanceId: match.metadata.instanceId, stableId: stableRecordKey(endpointId, match.metadata.instanceId), identityState: "migrated" };
   }

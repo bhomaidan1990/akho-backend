@@ -417,7 +417,8 @@ export async function llmsFromModelConfig({
     model.origin !== "ssh" && isGenericLocalProviderName(model.name);
   const explicitIdentity =
     model.model !== AUTODETECT &&
-    (model.legacyModelIds?.length ||
+    (model.routing?.instanceId ||
+      model.legacyModelIds?.length ||
       isPlaceholderModelAlias(model.model) ||
       genericLocalName)
       ? deriveModelIdentities(
@@ -425,6 +426,9 @@ export async function llmsFromModelConfig({
             {
               id: model.model,
               ...(genericLocalName ? {} : { name: model.name }),
+              ...(model.routing?.instanceId
+                ? { instance_uuid: model.routing.instanceId }
+                : {}),
               legacy_ids: [
                 ...(model.legacyModelIds ?? []),
                 ...(genericLocalName ? [model.name] : []),

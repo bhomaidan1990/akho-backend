@@ -136,7 +136,7 @@ test("backend server health, auth, workspace files, websocket streamChat", async
       "  require('node:http').createServer((req, res) => {",
       "    res.setHeader('content-type', 'application/json');",
       "    if (req.headers.authorization !== 'Bearer test-remote-key') { res.statusCode = 401; return res.end(JSON.stringify({ error: { code: 'invalid_api_key' } })); }",
-      "    res.end(JSON.stringify({ data: [{ id: 'example-1-2b-instruct-q4-k-m-ctx32768-p1-cuda0-r1' }, { id: 'example-1-2b-instruct-q4-k-m-ctx32768-p1-cuda0-r2' }] }));",
+      "    res.end(JSON.stringify({ data: [{ id: 'example-1-2b-instruct-q4-k-m-ctx32768-p1-cuda0-r1', instance_uuid: 'uuid-r1', display_name: 'Example One', context_length: 32768 }, { id: 'example-1-2b-instruct-q4-k-m-ctx32768-p1-cuda0-r2', instance_uuid: 'uuid-r2', display_name: 'Example Two', context_length: 32768 }, { id: 'fleet-a' }] }));",
       "  }).listen(port, '127.0.0.1');",
       "} else {",
       "  console.error('ssh: connect to host gpu-box port 2222: Connection timed out');",
@@ -577,7 +577,10 @@ test("backend server health, auth, workspace files, websocket streamChat", async
     assert.equal(keyConnectedBody.connected, true);
     assert.deepEqual(keyConnectedBody.models, ["example-1-2b-instruct-q4-k-m-ctx32768-p1-cuda0-r1", "example-1-2b-instruct-q4-k-m-ctx32768-p1-cuda0-r2"]);
     assert.equal(keyConnectedBody.state, "connected");
-    assert.deepEqual(keyConnectedBody.modelIdentities.map((m) => m.displayName), ["Example 1.2B Instruct Q4_K_M CUDA0 32K parallel 1 replica 1", "Example 1.2B Instruct Q4_K_M CUDA0 32K parallel 1 replica 2"]);
+    assert.deepEqual(keyConnectedBody.modelIdentities.map((m) => m.displayName), ["Example One", "Example Two"]);
+    assert.deepEqual(keyConnectedBody.modelIdentities.map((m) => m.id), ["model:v2:key-box:uuid-r1", "model:v2:key-box:uuid-r2"]);
+    assert.deepEqual(keyConnectedBody.modelIdentities.map((m) => m.metadata.instanceId), ["uuid-r1", "uuid-r2"]);
+    assert.ok(!keyConnectedBody.models.includes("fleet-a"));
     const keyAgain = await (await fetch(`${base}/api/ssh/connect`, { method: "POST", headers: auth, body: JSON.stringify(keyBox) })).json();
     assert.equal(keyAgain.connected, true);
     assert.deepEqual(keyAgain.models, keyConnectedBody.models);
@@ -631,8 +634,8 @@ test("backend server health, auth, workspace files, websocket streamChat", async
     assert.equal(slashBody.connected, true);
     assert.equal(slashBody.id, "key-box");
     assert.equal(slashBody.label, "key-box");
-    assert.ok(slashBody.detail.includes("replica 1"));
-    assert.ok(slashBody.detail.includes("replica 2"));
+    assert.ok(slashBody.detail.includes("Example One"));
+    assert.ok(slashBody.detail.includes("Example Two"));
     assert.deepEqual(
       Object.keys(slashBody.modelInfo).sort(),
       [...keyConnectedBody.models].sort(),
@@ -646,7 +649,7 @@ test("backend server health, auth, workspace files, websocket streamChat", async
         (entry) =>
           entry.host === "key-box" &&
           entry.connected === true &&
-          entry.detail.includes("replica 2"),
+          entry.detail.includes("Example Two"),
       ),
     );
     const slashStatus = await (
@@ -657,7 +660,7 @@ test("backend server health, auth, workspace files, websocket streamChat", async
     );
     assert.equal(slashHost.id, "key-box");
     assert.equal(slashHost.displayName, "key-box");
-    assert.ok(slashHost.detail.includes("replica 1"));
+    assert.ok(slashHost.detail.includes("Example One"));
     assert.equal(
       slashHost.modelInfo[keyConnectedBody.models[1]].displayName,
       keyConnectedBody.modelIdentities[1].displayName,

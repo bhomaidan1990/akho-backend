@@ -156,6 +156,22 @@ describe("MultiMachineInferenceRegistry", () => {
     expect(route?.instanceId).toBe("uuid-b");
     expect(route?.reason).toContain("instance uuid-b");
   });
+  it("spreads across instances when instance capacity is unknown, no pileup", () => {
+    const r = new MultiMachineInferenceRegistry();
+    r.upsert({ ...ep("host", 2, 10, 32768), capacity: 4, models: [
+      { id: "m", instanceId: "uuid-a", contextTokens: 32768, active: 2 },
+      { id: "m", instanceId: "uuid-b", contextTokens: 32768, active: 0 },
+    ] } as never);
+    expect(r.route({ priority: "background", idempotent: true, minContextTokens: 32768 }, now)?.instanceId).toBe("uuid-b");
+  });
+  it("snapshot carries Instance UUID from model identity metadata", () => {
+    const r = new MultiMachineInferenceRegistry();
+    snapshotProviderModels([{ model: "new-slug", title: "Model One", providerName: "llamarack", apiBase: "http://127.0.0.1:8888/v1", origin: "ssh", originName: "gpu-box", knownContextLength: 32768, modelIdentity: { id: "model:v2:gpu-box:uuid-1", displayName: "Model One", metadata: { instanceId: "uuid-1" } } } as never], r, now, (m: any) => m.modelIdentity.id);
+    const route = r.route({ priority: "background", idempotent: true, minContextTokens: 32768 }, now);
+    expect(route?.instanceId).toBe("uuid-1");
+    expect(route?.model.id).toBe("new-slug");
+    expect(r.route({ priority: "background", idempotent: true, modelId: "old-slug" }, now)).toBeUndefined();
+  });
   it("filters context and stale endpoints", () => {
     const r = new MultiMachineInferenceRegistry();
     r.upsert(ep("small", 0, 1, 4096));

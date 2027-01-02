@@ -371,6 +371,57 @@ describe("addCustomProviderModel (app-config.yaml write)", () => {
     }
   });
 
+  it("rename by endpoint plus Instance UUID replaces old slug and migrates slug-only entry", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "continue-custom-"));
+    const prev = process.env.CONTINUE_GLOBAL_DIR;
+    process.env.CONTINUE_GLOBAL_DIR = dir;
+    try {
+      fs.writeFileSync(path.join(dir, "app-config.yaml"), [
+        "name: test", "models:",
+        "  - name: Model One", "    provider: llamarack", "    model: old-slug",
+        "    apiBase: http://127.0.0.1:18250/v1", "    origin: ssh", "    originName: gpu-box",
+        "    roles: [chat]", "",
+      ].join(String.fromCharCode(10)));
+      vi.resetModules();
+      const mod = await import("./customProvider");
+      const identity = (slug: string) => ({
+        id: "model:v2:gpu-box:uuid-1", upstreamId: slug, displayName: "Model One",
+        publishable: true, legacyAliases: [slug, "old-slug"],
+        metadata: { instanceId: "uuid-1", contextLength: 32768 },
+      });
+      const renamed = mod.addCustomProviderModel({
+        name: "Model One (gpu-box)", apiBase: "http://127.0.0.1:18251/v1",
+        model: "new-slug", provider: "llamarack", origin: "ssh", originName: "gpu-box",
+        contextLength: 32768, modelIdentity: identity("new-slug"),
+      } as any);
+      expect(renamed.added).toBe(true);
+      let listed = mod.listCustomProviderModels();
+      expect(listed).toHaveLength(1);
+      expect(listed[0].model).toBe("new-slug");
+      expect(listed[0].identityId).toBe("model:v2:gpu-box:uuid-1");
+      expect(listed[0].legacyAliases).toContain("old-slug");
+      const yaml = fs.readFileSync(path.join(dir, "app-config.yaml"), "utf8");
+      expect(yaml).toContain("instanceId: uuid-1");
+      expect(yaml).not.toContain("model: old-slug");
+      const again = mod.addCustomProviderModel({
+        name: "Model One (gpu-box)", apiBase: "http://127.0.0.1:18252/v1",
+        model: "newer-slug", provider: "llamarack", origin: "ssh", originName: "gpu-box",
+        contextLength: 32768, modelIdentity: identity("newer-slug"),
+      } as any);
+      expect(again.added).toBe(true);
+      listed = mod.listCustomProviderModels();
+      expect(listed).toHaveLength(1);
+      expect(listed[0].model).toBe("newer-slug");
+      expect(listed[0].identityId).toBe("model:v2:gpu-box:uuid-1");
+      expect(listed[0].legacyAliases).toContain("new-slug");
+    } finally {
+      if (prev === undefined) delete process.env.CONTINUE_GLOBAL_DIR;
+      else process.env.CONTINUE_GLOBAL_DIR = prev;
+      vi.resetModules();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("purges stored SSH model names, keeping local models", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "continue-custom-"));
     const prev = process.env.CONTINUE_GLOBAL_DIR;

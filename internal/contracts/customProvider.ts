@@ -22,6 +22,7 @@ export interface CustomProviderTestInput {
   apiKey?: string;
   provider?: "openai" | "ollama" | "llamarack" | "llama.cpp";
   origin?: "local" | "ssh" | "remote" | "cloud";
+  originName?: string;
   secretName?: string;
   secretRef?: string;
 }
