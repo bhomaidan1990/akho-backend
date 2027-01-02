@@ -123,10 +123,13 @@ function normalizeProvenance(
     ["repository", raw.repository, 200],
     ["commit", raw.commit, 64],
     ["path", raw.path, 500],
+    ["quote", raw.quote, 1_000],
   ];
   for (const [key, value] of fields) {
     const safe = safeProvenanceText(value, key === "commit" ? 64 : key === "path" ? 500 : 200);
-    if (safe) Object.assign(provenance, { [key]: safe });
+    if (safe && (key !== "quote" || !detectSecret(safe))) {
+      Object.assign(provenance, { [key]: safe });
+    }
   }
   for (const key of ["startLine", "endLine"] as const) {
     const line = raw[key];
