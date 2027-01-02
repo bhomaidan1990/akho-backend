@@ -1280,6 +1280,13 @@ async function delegatePlanImpl(
       },
       args.prompt,
       args.subtask.budget.contextTokens,
+      undefined,
+      [
+        args.subtask.objective,
+        args.subtask.context ?? "",
+        ...(args.subtask.files ?? []),
+        ...args.subtask.acceptanceCriteria,
+      ].join("\n"),
     );
     return delegatedRunner({ ...args, prompt });
   };

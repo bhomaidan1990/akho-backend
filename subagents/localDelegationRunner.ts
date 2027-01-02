@@ -513,7 +513,11 @@ export function localDelegationRequestForSubtask(
     kind: subtask.localDelegation.kind,
     prompt: [
       subtask.objective,
-      subtask.context ?? prompt,
+      subtask.context
+        ? prompt.includes("\n\nTask-scoped retrieval results")
+          ? `${subtask.context}\n\n${prompt.slice(prompt.indexOf("Task-scoped retrieval results"))}`
+          : subtask.context
+        : prompt,
       `Acceptance: ${subtask.acceptanceCriteria.join("; ")}`,
       ...(subtask.localDelegation.expectedFormat === "json"
         ? [

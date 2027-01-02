@@ -257,8 +257,9 @@ async function repositoryEvidence(
   ]);
 
   const repository = repositoryValue?.trim();
+  const branch = branchValue.trim();
   const revision = revisionValue[0]?.trim() ?? "";
-  if (!repository || !/^[a-f0-9]{40}$/i.test(revision)) return undefined;
+  if (!repository || !branch || branch === "NONE" || !/^[a-f0-9]{40}$/i.test(revision)) return undefined;
 
   const groups = items
     .flatMap((item) => evidenceGroups(item, directory))
@@ -292,7 +293,7 @@ async function repositoryEvidence(
 
   return {
     repository,
-    branch: branchValue.trim() || "detached",
+    branch,
     commit: revision.toLowerCase(),
     groups: verifiedGroups,
     hashes,
@@ -304,6 +305,7 @@ export async function prefetchTaskEvidence(
   prompt: string,
   contextTokens: number,
   retrieve: ContextRetriever = retrieveContextItemsFromEmbeddings,
+  querySource: string = prompt,
 ): Promise<string> {
   const availableChars = Math.min(
     MAX_EVIDENCE_CHARS,
@@ -311,7 +313,7 @@ export async function prefetchTaskEvidence(
   );
   if (availableChars < 500) return prompt;
 
-  const query = buildTaskEvidenceQuery(prompt);
+  const query = buildTaskEvidenceQuery(querySource);
   if (!query) return prompt;
 
   const directories = await withTimeout(
@@ -344,7 +346,8 @@ export async function prefetchTaskEvidence(
         `[${++rank}] ${citation}`,
         `retrieval=akho-indexed-context; rank=${rank}; working-tree-sha256=${digest}`,
       ].join("\n");
-      const section = `${header}\n```text\n${group.snippet}\n````;
+      const fence = "`".repeat(Math.max(3, ...[...group.snippet.matchAll(/`+/g)].map((m) => m[0].length + 1)));
+      const section = `${header}\n${fence}text\n${group.snippet}\n${fence}`;
       if (used + section.length + 2 > availableChars) {
         rank--;
         break;
