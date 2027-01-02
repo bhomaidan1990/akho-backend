@@ -96,6 +96,43 @@ describe("walkDir functions", () => {
       );
     });
 
+    it("restricts indexing to explicitly included files and directory prefixes", async () => {
+      addToTestDir([
+        "src/",
+        ["src/allowed.ts", "allowed"],
+        "src/nested/",
+        ["src/nested/allowed.ts", "allowed nested"],
+        ["src/nested/private.ts", "not allowed"],
+        "docs/",
+        ["docs/readme.md", "allowed exact file"],
+        ["docs/internal.md", "not allowed"],
+        ["outside.ts", "not allowed"],
+      ]);
+
+      const root = (await testIde.getWorkspaceDirs())[0];
+      const files = await walkDir(root, testIde, {
+        returnRelativeUrisPaths: true,
+        includePaths: ["src/nested", "docs/readme.md"],
+      });
+
+      expect(files.sort()).toEqual(
+        ["docs/readme.md", "src/nested/allowed.ts", "src/nested/private.ts"].sort(),
+      );
+      expect(files).not.toContain("src/allowed.ts");
+      expect(files).not.toContain("docs/internal.md");
+      expect(files).not.toContain("outside.ts");
+    });
+
+    it.each(["../secrets", "/etc/passwd", "src/../../secrets"])(
+      "rejects unsafe include path %s",
+      async (includePath) => {
+        const root = (await testIde.getWorkspaceDirs())[0];
+        await expect(
+          walkDir(root, testIde, { includePaths: [includePath] }),
+        ).rejects.toThrow(/safe root-relative paths/i);
+      },
+    );
+
     it("should respect .gitignore", async () => {
       addToTestDir([
         ["src/file1.ts", "content1"],
