@@ -30,18 +30,39 @@ function validateCases(cases) {
         );
       }
     }
+    for (const field of ["prefetchPaths", "xerjPaths"]) {
+      if (
+        item[field] !== undefined &&
+        (!Array.isArray(item[field]) ||
+          item[field].some((value) => typeof value !== "string"))
+      ) {
+        throw new Error(
+          "Case " + (index + 1) + " has an invalid " + field + ".",
+        );
+      }
+    }
     if (item.expectedPaths.length === 0) {
       throw new Error("Case " + (index + 1) + " has no expectedPaths.");
     }
     if (item.taskType !== undefined && typeof item.taskType !== "string") {
       throw new Error("Case " + (index + 1) + " has an invalid taskType.");
     }
-    for (const field of ["baselineTaskSuccess", "listwiseTaskSuccess"]) {
+    for (const field of [
+      "baselineTaskSuccess",
+      "listwiseTaskSuccess",
+      "prefetchTaskSuccess",
+      "xerjTaskSuccess",
+    ]) {
       if (item[field] !== undefined && typeof item[field] !== "boolean") {
         throw new Error("Case " + (index + 1) + " has an invalid " + field + ".");
       }
     }
-    for (const field of ["baselineMetrics", "candidateMetrics"]) {
+    for (const field of [
+      "baselineMetrics",
+      "candidateMetrics",
+      "prefetchMetrics",
+      "xerjMetrics",
+    ]) {
       const metrics = item[field];
       if (metrics === undefined) {
         continue;
@@ -104,12 +125,12 @@ function summarizeTaskSuccess(cases, field) {
   };
 }
 
-function summarizeRunMetrics(cases) {
+function summarizeRunMetrics(cases, candidateField = "candidateMetrics") {
   return Object.fromEntries(
     RUN_METRIC_FIELDS.map((metric) => {
       const paired = cases.flatMap((item) => {
         const baseline = item.baselineMetrics?.[metric];
-        const candidate = item.candidateMetrics?.[metric];
+        const candidate = item[candidateField]?.[metric];
         return typeof baseline === "number" && typeof candidate === "number"
           ? [{ baseline, candidate }]
           : [];
@@ -140,6 +161,45 @@ function summarizeRunMetrics(cases) {
       ];
     }),
   );
+}
+
+function compareAlternative(cases, pathsField, successField, metricsField, k) {
+  const evaluatedCases = cases.filter((item) =>
+    Array.isArray(item[pathsField]),
+  );
+  if (evaluatedCases.length === 0) return null;
+
+  const baseline = summarize(evaluatedCases, "baselinePaths", k);
+  const candidate = summarize(evaluatedCases, pathsField, k);
+  const pairedTaskCases = evaluatedCases.filter(
+    (item) =>
+      typeof item.baselineTaskSuccess === "boolean" &&
+      typeof item[successField] === "boolean",
+  );
+  const baselineTaskSuccess = summarizeTaskSuccess(
+    pairedTaskCases,
+    "baselineTaskSuccess",
+  );
+  const candidateTaskSuccess = summarizeTaskSuccess(
+    pairedTaskCases,
+    successField,
+  );
+
+  return {
+    queries: evaluatedCases.length,
+    baseline,
+    candidate,
+    delta: delta(baseline, candidate),
+    downstreamTaskSuccess: {
+      baseline: baselineTaskSuccess,
+      candidate: candidateTaskSuccess,
+      deltaRate:
+        baselineTaskSuccess.rate === null || candidateTaskSuccess.rate === null
+          ? null
+          : candidateTaskSuccess.rate - baselineTaskSuccess.rate,
+    },
+    runMetrics: summarizeRunMetrics(evaluatedCases, metricsField),
+  };
 }
 
 function delta(baseline, listwise) {
@@ -176,11 +236,39 @@ export function evaluateRetrievalCases(cases, k = 15) {
           listwise: groupListwise,
           delta: delta(groupBaseline, groupListwise),
           runMetrics: summarizeRunMetrics(group),
+          prefetch: compareAlternative(
+            group,
+            "prefetchPaths",
+            "prefetchTaskSuccess",
+            "prefetchMetrics",
+            k,
+          ),
+          xerj: compareAlternative(
+            group,
+            "xerjPaths",
+            "xerjTaskSuccess",
+            "xerjMetrics",
+            k,
+          ),
         },
       ];
     }),
   );
 
+  const prefetch = compareAlternative(
+    cases,
+    "prefetchPaths",
+    "prefetchTaskSuccess",
+    "prefetchMetrics",
+    k,
+  );
+  const xerj = compareAlternative(
+    cases,
+    "xerjPaths",
+    "xerjTaskSuccess",
+    "xerjMetrics",
+    k,
+  );
   const pairedTaskCases = cases.filter(
     (item) =>
       typeof item.baselineTaskSuccess === "boolean" &&
@@ -202,6 +290,8 @@ export function evaluateRetrievalCases(cases, k = 15) {
     listwise,
     delta: delta(baseline, listwise),
     perTaskType,
+    prefetch,
+    xerj,
     downstreamTaskSuccess: {
       baseline: baselineTaskSuccess,
       listwise: listwiseTaskSuccess,
@@ -221,7 +311,8 @@ async function main() {
   if (!inputPath) {
     throw new Error(
       "Usage: node evaluate.mjs <benchmark.jsonl> [k]\n" +
-        "Each line must contain query, expectedPaths, baselinePaths, and selectedPaths.",
+        "Each line must contain query, expectedPaths, baselinePaths, and selectedPaths; " +
+        "optional prefetchPaths and xerjPaths compare proactive prefetch and XERJ.",
     );
   }
 
@@ -325,6 +416,103 @@ async function main() {
             downstream.listwise.evaluated +
             ")"),
     );
+  }
+
+  for (const [label, key, comparison] of [
+    ["Prefetch", "prefetch", result.prefetch],
+    ["XERJ", "xerj", result.xerj],
+  ]) {
+    if (!comparison) continue;
+    console.log("");
+    console.log(
+      label +
+        " versus current Akho retrieval (" +
+        comparison.queries +
+        " paired tasks):",
+    );
+    console.log("| Metric | Baseline | Candidate | Delta |");
+    console.log("| --- | ---: | ---: | ---: |");
+    for (const [name, field] of [
+      ["Hit@K", "hitRate"],
+      ["Recall@K", "recall"],
+      ["MRR@K", "mrr"],
+    ]) {
+      console.log(
+        "| " +
+          name +
+          " | " +
+          percent(comparison.baseline[field]) +
+          " | " +
+          percent(comparison.candidate[field]) +
+          " | " +
+          (comparison.delta[field] >= 0 ? "+" : "") +
+          percent(comparison.delta[field]) +
+          " |",
+      );
+    }
+    console.log("By task type:");
+    for (const [taskType, metrics] of Object.entries(result.perTaskType)) {
+      const byType = metrics[key];
+      if (!byType) continue;
+      console.log(
+        "- " +
+          taskType +
+          ": Hit@K " +
+          byType.baseline.hits +
+          "/" +
+          byType.queries +
+          " → " +
+          byType.candidate.hits +
+          "/" +
+          byType.queries +
+          "; ΔMRR " +
+          (byType.delta.mrr >= 0 ? "+" : "") +
+          byType.delta.mrr.toFixed(3),
+      );
+    }
+    const outcomes = comparison.downstreamTaskSuccess;
+    if (
+      outcomes.baseline.rate !== null ||
+      outcomes.candidate.rate !== null
+    ) {
+      console.log(
+        "Paired code-generation success: baseline " +
+          (outcomes.baseline.rate === null
+            ? "n/a"
+            : percent(outcomes.baseline.rate)) +
+          "; " +
+          label.toLowerCase() +
+          " " +
+          (outcomes.candidate.rate === null
+            ? "n/a"
+            : percent(outcomes.candidate.rate)),
+      );
+    }
+    const pairedMetrics = Object.entries(comparison.runMetrics).filter(
+      ([, metrics]) => metrics.evaluated > 0,
+    );
+    if (pairedMetrics.length > 0) {
+      console.log("Paired operational metrics (negative delta is better):");
+      console.log("| Metric | Baseline mean | Candidate mean | Delta | Runs |");
+      console.log("| --- | ---: | ---: | ---: | ---: |");
+      for (const [name, metrics] of pairedMetrics) {
+        const digits = name === "billedUsd" ? 6 : 2;
+        console.log(
+          "| " +
+            name +
+            " | " +
+            metrics.baselineMean.toFixed(digits) +
+            " | " +
+            metrics.candidateMean.toFixed(digits) +
+            " | " +
+            (metrics.deltaMean >= 0 ? "+" : "") +
+            metrics.deltaMean.toFixed(digits) +
+            " | " +
+            metrics.evaluated +
+            " |",
+        );
+      }
+    }
   }
 
   const operationalMetrics = Object.entries(result.runMetrics).filter(
