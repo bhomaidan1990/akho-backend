@@ -136,7 +136,6 @@ export interface PlaintextSecretInfo {
 }
 
 export interface SettingsInfo {
-  ollamaUrl: string;
   configPath: string;
   canStoreKeys: boolean;
   providers: ProviderInfo[];
@@ -303,10 +302,8 @@ export interface Desktop {
   openRecent(path: string): Promise<void>;
   recent(): Promise<{ path: string; name: string; exists: boolean }[]>;
   forgetRecent(path: string): Promise<void>;
-  ollamaStatus(url?: string): Promise<{ url: string; models: string[] | null }>;
   settings(): Promise<SettingsInfo>;
   toggleTheme(): Promise<void>;
-  setOllama(url: string): Promise<void>;
   saveProvider(
     provider: unknown,
   ): Promise<{ hasKey: boolean; persisted: boolean; warning?: string }>;

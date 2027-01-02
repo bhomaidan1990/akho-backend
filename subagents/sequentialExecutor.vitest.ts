@@ -1007,4 +1007,21 @@ describe("per-task model resource admission", () => {
     // assignment on retry and does not ask the router to reselect.
     expect(preparationCalls).toBe(2);
   });
+  it("passes a live fence to each subtask and invalidates it after the outcome gap-B", async () => {
+    const validation = validateDecompositionPlan(planInput());
+    if (!validation.ok) throw new Error("plan invalid");
+    const fences: Array<(() => boolean) | undefined> = [];
+    const liveDuring: boolean[] = [];
+    const runner: SubtaskRunner = async ({ fence }) => {
+      fences.push(fence);
+      liveDuring.push(fence?.() === true);
+      return { result: goodResult(), usage };
+    };
+    const executor = new SequentialPlanExecutor({ plan: validation.plan, order: validation.order, runSubtask: runner, runId: "run-fence" });
+    await executor.run();
+    expect(fences.length).toBeGreaterThan(0);
+    expect(liveDuring.every(Boolean)).toBe(true);
+    expect(fences.every((fence) => fence?.() === false)).toBe(true);
+  });
+
 });

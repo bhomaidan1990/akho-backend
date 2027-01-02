@@ -94,7 +94,9 @@ export function capacitySnapshotForModel(
       ? Math.min(64, deviceSlots.reduce((sum, slots) => sum + slots, 0))
       : undefined);
   const parallelSettings =
-    options.ollamaParallelSettings ?? readOllamaParallelSettings();
+    llm.providerName === "ollama"
+      ? (options.ollamaParallelSettings ?? readOllamaParallelSettings())
+      : {};
   const scopeKeys = [
     origin === "local" ? "local" : undefined,
     origin === "ssh" ? llm.originName : undefined,

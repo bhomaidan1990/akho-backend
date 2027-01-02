@@ -722,3 +722,53 @@ test("host alias root maps to the registered workspace root", () => {
     WorkspaceFsPolicyError,
   );
 });
+
+test("agent actor is read-only on managed plans, human actor can delete", () => {
+  mkdirSync(path.join(ws, ".continue/plans/plan-1"), { recursive: true });
+  writeFileSync(path.join(ws, ".continue/plans/plan-1/PLAN.md"), "# Plan\n");
+  symlinkSync(
+    path.join(ws, ".continue/plans/plan-1"),
+    path.join(ws, "plan-link"),
+    "junction",
+  );
+  const agent = createWorkspaceFsPolicy({
+    workspaceRoot: ws,
+    actor: "agent",
+    onDeny: () => {},
+  });
+  assert.equal(
+    agent.authorize(".continue/plans/plan-1/PLAN.md", "read"),
+    path.join(ws, ".continue/plans/plan-1/PLAN.md"),
+  );
+  for (const intent of ["write", "delete"] as const) {
+    assert.throws(
+      () => agent.authorize(".continue/plans/plan-1/PLAN.md", intent),
+      /managed PLAN\.md is read-only for agents/,
+    );
+    assert.throws(
+      () => agent.authorize(".continue/plans/plan-2/PLAN.md", intent),
+      /managed PLAN\.md is read-only for agents/,
+    );
+    assert.throws(
+      () => agent.authorize("plan-link/PLAN.md", intent),
+      /managed PLAN\.md is read-only for agents/,
+    );
+    assert.throws(
+      () => agent.authorize(".continue/plans/.gitignore", intent),
+      /managed PLAN\.md is read-only for agents/,
+    );
+  }
+  const human = createWorkspaceFsPolicy({
+    workspaceRoot: ws,
+    actor: "human",
+    onDeny: () => {},
+  });
+  assert.equal(
+    human.authorize(".continue/plans/plan-1/PLAN.md", "delete"),
+    path.join(ws, ".continue/plans/plan-1/PLAN.md"),
+  );
+  assert.throws(
+    () => human.authorize("../outside/secret.txt", "delete"),
+    WorkspaceFsPolicyError,
+  );
+});

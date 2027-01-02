@@ -20,9 +20,9 @@ API). The default local inference route is LlamaRack/llama.cpp
 discovery. Set `AKHO_LLAMARACK_URL` to point the default LlamaRack
 route at a specific endpoint; its key comes from the
 `LLAMARACK_INFERENCE_API_KEY` secret reference, never config text.
-Ollama is legacy explicit only: set `OLLAMA_URL` or configure
-an Ollama provider in Settings to use it; no Ollama route is injected
-by default and no default Ollama endpoint is assumed. Compose mounts the host filesystem at `/host`
+Ollama is legacy explicit only: set `OLLAMA_URL` in the compose `.env`
+file or configure an Ollama provider in Settings to use it; no Ollama
+route is injected by default and no default Ollama endpoint is assumed. Compose mounts the host filesystem at `/host`
 (`AKHO_HOST_MOUNT`, default `/`) and the SSH config read-only. Warning:
 opening a folder makes it writable by the agent wherever your OS user
 permissions allow, including system folders and SSH keys under your home.

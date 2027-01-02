@@ -22,6 +22,8 @@ export type ToIdeFromWebviewOrCoreProtocol = {
   getIdeInfo: [undefined, IdeInfo];
   getWorkspaceDirs: [undefined, string[]];
   writeFile: [{ path: string; contents: string }, void];
+  writeManagedPlanFile: [{ path: string; contents: string }, void];
+  deleteManagedPlanFile: [{ path: string }, void];
   removeFile: [{ path: string }, void];
   showVirtualFile: [{ name: string; content: string }, void];
   openFile: [{ path: string }, void];
