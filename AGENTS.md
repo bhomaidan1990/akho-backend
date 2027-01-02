@@ -12,7 +12,7 @@ Default branch is `devel`, protected, PR required. Regenerate contracts with
 
 ## Plugin packages
 
-Use Agent Plugins 1.1.0 for MCP integrations: root `plugin.json` and `mcp.json`, with standard `skills/<name>/SKILL.md` when included. Backend settings use `com.akho.backend` extensions, legacy `com.akho.desktop` extensions are read for compatibility, credentials stay in the secret store, and schemas are validated locally, never fetched at runtime. The pinned akho-plugins package is consumed in Docker; hooks are not executed by default.
+Use Agent Plugins 1.1.0 for MCP integrations: root `plugin.json` and `mcp.json`, with standard `skills/<name>/SKILL.md` when included. Backend settings use `com.akho.backend` extensions, legacy `com.akho.desktop` extensions are read for compatibility, credentials stay in the secret store, and schemas are validated locally, never fetched at runtime. The pinned akho-plugins package is consumed in Docker; hooks are not executed by default. Skills live only in akho-plugins, never as fixture or demo skills in this repo.
 
 ## Skill gate
 
@@ -41,3 +41,33 @@ Use Agent Plugins 1.1.0 for MCP integrations: root `plugin.json` and `mcp.json`,
 - Partial work: Refs #N plus "Issue stays open because:" with a real reason, and a progress comment on the issue. Truly issueless: "No issue:" plus reason. A bare #N mention is not a link and closes nothing. After opening the PR, verify with `gh pr view <number> --json closingIssuesReferences`, empty means fix the body before asking for review.
 - Sub-issues each get their own PR with Closes, the parent stays open until they close or the owner directs otherwise, and a merged PR leaves its issue closed by autoclose or explicitly commented why it stays open. Bot PRs are exempt from the Diff discipline and Issue link fields.
 - Failure that created this section, 2026-12-27: the linking rule lived only in one agent memory, other agents merged PRs with Refs or bare mentions, and solved issues stayed open with no Development link.
+
+## Architecture ownership (umbrella #65)
+
+Modular monolith, phased migration, no microservices. Target owners:
+bootstrap and transport in `server/`, agents in `core.ts` and `edit/`,
+orchestration in `subagents/` and `scheduler/`, capabilities in
+`capabilities/`, `tools/`, and `commands/`, inference in `llm/` and
+`models/`, workspaces in `indexing/`, `tree-sitter/`, and host workspace
+services, context in `context/`, `memory/`, and `compression/`, runtime
+and infrastructure in `host/` and `data/`, shared in `internal/`, `util/`,
+and `utils/`, contracts in `contracts/` and `protocol/`. Legacy Continue
+areas `autocomplete/`, `nextEdit/`, `promptFiles/`, and `continueServer/`
+stay until the #80 audit proves removal safe. Full inventory, import hubs,
+circular groups, and baseline results are recorded on issue #66. Baseline
+2027-01-01 at devel 5dd0116: tsc PASS, build PASS, test:server one
+pre-existing gh auth message assertion failure.
+
+## Dependency boundaries (#67)
+
+New architecture code lives in `server/bootstrap/`, `server/transport/`,
+`modules/`, `runtime/`, and `infrastructure/`. It must not import legacy
+Continue areas. Transport delegates through application services and must
+not import agent core, tool execution, or the orchestrator directly.
+Cross-module access goes through public interfaces, dependencies flow
+transport to modules to infrastructure, never back into transport.
+`npm run check:architecture` enforces the mechanical rules in CI: no docs
+folder, no backend SKILL.md outside the tracked fixture removal, no legacy
+imports from architecture modules, no direct transport to core imports.
+Existing circular groups from #66 are removed in #80, new cycles in
+architecture modules are a review blocker.

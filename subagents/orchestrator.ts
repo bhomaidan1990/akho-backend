@@ -814,9 +814,14 @@ function numberPacketContent(output: string, maxChars: number): string {
     .slice(0, 80)
     .map((line, index) => `${index + 1}: ${line.slice(0, 240)}`)
     .join("\n");
-  return numbered.length > maxChars
-    ? `${numbered.slice(0, maxChars)}\n[packet truncated]`
-    : numbered;
+  if (numbered.length <= maxChars) return numbered;
+  const whole = numbered
+    .split("\n")
+    .filter((line, index, lines) =>
+      lines.slice(0, index + 1).join("\n").length <= maxChars,
+    )
+    .join("\n");
+  return `${whole}\n[packet truncated]`;
 }
 
 interface CollectedTurn {
@@ -1790,6 +1795,12 @@ export class SubagentOrchestrator {
     let submitOnlyAnnounced = false;
     const filesRead = new Set<string>();
     const accessedPaths = new Set<string>();
+    const inspectedRanges = new Map<string, [number, number][]>();
+    const recordInspected = (path: string, start: number, end: number) => {
+      const ranges = inspectedRanges.get(path) ?? [];
+      ranges.push([start, end]);
+      inspectedRanges.set(path, ranges);
+    };
     let evidenceToolCalls = 0;
     const executedCalls = new Set<string>();
     const evidenceRequired = requiresFileEvidence(state.task.prompt);
@@ -1901,8 +1912,31 @@ export class SubagentOrchestrator {
             typeof args.dirPath === "string" ? args.dirPath : undefined;
           if (filepath) {
             accessedPaths.add(filepath);
-            if (name.startsWith("read_file")) {
+            if (name === "read_file") {
               filesRead.add(filepath);
+              recordInspected(filepath, 1, Number.POSITIVE_INFINITY);
+            } else if (name === "read_file_range") {
+              filesRead.add(filepath);
+              const start = args.startLine;
+              const end = args.endLine;
+              if (
+                Number.isInteger(start) &&
+                Number.isInteger(end) &&
+                (start as number) >= 1 &&
+                (end as number) >= (start as number)
+              ) {
+                recordInspected(filepath, start as number, end as number);
+              }
+            }
+          }
+          if (name === "grep_search") {
+            for (const match of output.matchAll(
+              /^(.+?)[:-](\d+)[:-] /gm,
+            )) {
+              const line = Number(match[2]);
+              if (Number.isInteger(line) && line >= 1) {
+                recordInspected(match[1].trim(), line, line);
+              }
             }
           }
           if (dirPath) {
@@ -2011,6 +2045,13 @@ export class SubagentOrchestrator {
           return false;
         }
         const body = numberPacketContent(output, Math.min(1900, remaining));
+        const shownLines = body
+          .split("\n")
+          .map((line) => /^\d+:/.exec(line)?.[0])
+          .filter(Boolean).length;
+        if (useRange && shownLines > 0) {
+          inspectedRanges.set(filepath, [[1, shownLines]]);
+        }
         const section = `File: ${filepath}${useRange ? " (lines 1-70)" : ""}\n${body}`;
         sections.push(section);
         packetFiles.push(filepath);
@@ -2368,6 +2409,7 @@ export class SubagentOrchestrator {
               parsed.result,
               accessedPaths,
               filesRead,
+              inspectedRanges,
               evidenceToolCalls,
               evidenceCitationRepairAttempted,
             );
@@ -2433,6 +2475,7 @@ export class SubagentOrchestrator {
                 normalized,
                 accessedPaths,
                 filesRead,
+                inspectedRanges,
                 evidenceToolCalls,
                 evidenceCitationRepairAttempted,
               );
@@ -2519,6 +2562,7 @@ export class SubagentOrchestrator {
               parsed.result,
               accessedPaths,
               filesRead,
+              inspectedRanges,
               evidenceToolCalls,
               evidenceCitationRepairAttempted,
             );
@@ -2570,6 +2614,7 @@ export class SubagentOrchestrator {
                 normalized,
                 accessedPaths,
                 filesRead,
+                inspectedRanges,
                 evidenceToolCalls,
                 evidenceCitationRepairAttempted,
               );
@@ -2722,6 +2767,7 @@ export class SubagentOrchestrator {
     result: WorkerResult,
     accessedPaths: Set<string>,
     filesRead: Set<string>,
+    inspectedRanges: Map<string, [number, number][]>,
     evidenceToolCalls = accessedPaths.size,
     citationRepairAttempted = false,
   ): Promise<WorkerResult> {
@@ -2738,7 +2784,9 @@ export class SubagentOrchestrator {
         .replace(/\\/g, "/")
         .replace(/^\.\//, "")
         .replace(/\/$/, "");
-    const accessed = [...accessedPaths].map(normalize);
+    const accessed = [...inspectedRanges.entries()].map(
+      ([path, ranges]) => ({ path: normalize(path), ranges }),
+    );
     let unverified = 0;
     let totalEvidence = 0;
     for (const finding of result.findings) {
@@ -2746,14 +2794,19 @@ export class SubagentOrchestrator {
         totalEvidence++;
         const cited = normalize(evidence.path);
         const wasAccessed = accessed.some(
-          (path) =>
-            path === cited ||
-            (cited.startsWith("/") &&
-              !path.startsWith("/") &&
-              cited.endsWith(`/${path}`)) ||
-            (path.startsWith("/") &&
-              !cited.startsWith("/") &&
-              path.endsWith(`/${cited}`)),
+          ({ path, ranges }) =>
+            (path === cited ||
+              (cited.startsWith("/") &&
+                !path.startsWith("/") &&
+                cited.endsWith(`/${path}`)) ||
+              (path.startsWith("/") &&
+                !cited.startsWith("/") &&
+                path.endsWith(`/${cited}`))) &&
+            (evidence.line === undefined ||
+              ranges.some(
+                ([start, end]) =>
+                  evidence.line! >= start && evidence.line! <= end,
+              )),
         );
         let lineOk = true;
         if (wasAccessed && this.deps.verifyEvidenceFile) {
