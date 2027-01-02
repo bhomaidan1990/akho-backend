@@ -780,12 +780,7 @@ export class WorkerJournal {
   }): WorkerEvent | undefined {
     const requestId = input.requestId?.trim().slice(0, 200);
     if (!requestId) return undefined;
-    const duplicate = this.readAll().some((event) =>
-      event.type === "inference_request" && event.runId === input.runId &&
-      event.workerId === input.taskId && event.attemptId === input.attemptId &&
-      event.payload.requestId === requestId);
-    if (duplicate) return undefined;
-    return this.append({
+    const result = this.appendIfAbsent({
       runId: input.runId,
       workerId: input.taskId,
       attemptId: input.attemptId,
@@ -797,7 +792,11 @@ export class WorkerJournal {
         ...(input.endpointId ? { endpointId: input.endpointId } : {}),
         ...(input.modelId ? { modelId: input.modelId } : {}),
       },
-    });
+    }, (events) => events.some((event) =>
+      event.type === "inference_request" && event.runId === input.runId &&
+      event.workerId === input.taskId && event.attemptId === input.attemptId &&
+      event.payload.requestId === requestId));
+    return result.appended ? result.event : undefined;
   }
 
   recordPlanVersion(input: {

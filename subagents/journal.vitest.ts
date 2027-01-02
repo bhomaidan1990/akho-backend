@@ -1010,10 +1010,13 @@ describe("LlamaRack request correlation gap-I", () => {
     expect(extractInferenceRequestId({ headers: { "x-request-id": "req-123" } })).toBe("req-123");
     expect(extractInferenceRequestId({ body: { id: "chatcmpl-9" } })).toBe("chatcmpl-9");
     expect(extractInferenceRequestId({ headers: {}, body: {} })).toBeUndefined();
+    expect(extractInferenceRequestId({ body: { id: "generic-object-id" } })).toBeUndefined();
+    expect(extractInferenceRequestId({ body: { request_id: "req-body" } })).toBe("req-body");
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "journal-req-"));
     const journal = new WorkerJournal(dir);
     journal.recordInferenceRequest({ runId: "run-1", taskId: "a", attemptId: "attempt:run-1:a:1", attempt: 1, requestId: "req-123", endpointId: "local" });
     journal.recordInferenceRequest({ runId: "run-1", taskId: "a", attemptId: "attempt:run-1:a:1", attempt: 1 });
+    journal.recordInferenceRequest({ runId: "run-1", taskId: "a", attemptId: "attempt:run-1:a:1", attempt: 1, requestId: "req-123", endpointId: "local" });
     const events = new WorkerJournal(dir).readAll().filter((e) => e.type === "inference_request");
     expect(events).toHaveLength(1);
     expect(events[0].payload).toMatchObject({ taskId: "a", requestId: "req-123" });

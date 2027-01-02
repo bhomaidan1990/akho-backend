@@ -168,7 +168,8 @@ export function extractInferenceRequestId(input: {
   }
   if (input.body && typeof input.body === "object") {
     const body = input.body as Record<string, unknown>;
-    return clean(body.requestId) ?? clean(body.request_id) ?? clean(body.id);
+    const bodyId = clean(body.id);
+    return clean(body.requestId) ?? clean(body.request_id) ?? (bodyId?.startsWith("chatcmpl-") ? bodyId : undefined);
   }
   return undefined;
 }
