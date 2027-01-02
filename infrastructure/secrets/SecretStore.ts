@@ -160,8 +160,9 @@ export class SecretStoreFile implements SecretStore {
     let text: string;
     try {
       text = readFileSync(this.file, "utf8");
-    } catch {
-      return {};
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return {};
+      throw error;
     }
     try {
       const parsed = JSON.parse(text);
