@@ -7,6 +7,8 @@ export class AgentLifecycle {
 
   start(component: LifecycleComponent | undefined): void {
     if (!component) return;
-    void Promise.resolve(component.start()).catch(this.onError);
+    void Promise.resolve()
+      .then(() => component.start())
+      .catch(this.onError);
   }
 }

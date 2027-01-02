@@ -11,13 +11,19 @@ export async function executeTool<T>(
   run: () => Promise<T> | T,
   observe?: (event: ToolExecutionEvent) => void,
 ): Promise<T> {
-  observe?.({ toolName, stage: "start" });
+  const emit = (event: ToolExecutionEvent) => {
+    try {
+      const observed = observe?.(event) as unknown;
+      if (observed instanceof Promise) observed.catch(() => {});
+    } catch {}
+  };
+  emit({ toolName, stage: "start" });
   try {
     const value = await dispatchTool(run);
-    observe?.({ toolName, stage: "result" });
+    emit({ toolName, stage: "result" });
     return value;
   } catch (error) {
-    observe?.({
+    emit({
       toolName,
       stage: "error",
       detail: error instanceof Error ? error.message : String(error),
