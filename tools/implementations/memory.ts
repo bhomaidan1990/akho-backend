@@ -132,10 +132,20 @@ async function semanticMemoryMatches(
         if (!vector || vector.length !== target.length) {
           return { fact, score: -Infinity };
         }
-        const score = vector.reduce(
+        const dot = vector.reduce(
           (sum, value, dimension) => sum + value * target[dimension],
           0,
         );
+        const targetNorm = Math.sqrt(
+          target.reduce((sum, value) => sum + value * value, 0),
+        );
+        const vectorNorm = Math.sqrt(
+          vector.reduce((sum, value) => sum + value * value, 0),
+        );
+        const score =
+          targetNorm > 0 && vectorNorm > 0
+            ? dot / (targetNorm * vectorNorm)
+            : -Infinity;
         return { fact, score };
       })
       .filter(({ score }) => score >= 0.25)
