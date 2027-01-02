@@ -51,7 +51,7 @@ async function startEngine(workspaceDir: string) {
     import("../../engine"),
     import("../../internal/protocol/messenger/reverseMessageIde"),
     import("./applyEdits"),
-    import("../../runtime/engine/IpcMessenger"),
+    import("../../runtime/engine/IpcMessenger.ts"),
     import("./NodeIde"),
     import("../../shared/contracts/workspaceId"),
   ]);
