@@ -50,7 +50,7 @@ export const recallMemoryTool: Tool = {
   function: {
     name: BuiltInToolNames.RecallMemory,
     description:
-      "Recall local facts with evidence status, provenance and temporal validity. Defaults to workspace plus personal memory; set a scope to inspect exactly one workspace, project, personal, agent:<id>, task:<id>, or legacy scope. asOf returns facts valid at that ISO-8601 time. Model-proposed suggestions are not recallable until user acceptance.",
+      "Recall local facts with evidence status, provenance and temporal validity. Defaults to workspace plus personal memory; set a scope to inspect exactly one workspace, project, personal/user, agent:<id>, task:<id>, or legacy scope. asOf returns facts valid at that ISO-8601 time. Model-proposed suggestions are not recallable until user acceptance.",
     parameters: {
       type: "object",
       required: [],
@@ -61,7 +61,7 @@ export const recallMemoryTool: Tool = {
         },
         scope: {
           type: "string",
-          pattern: "^(workspace|project|personal|legacy|agent:[A-Za-z0-9][A-Za-z0-9._-]{0,79}|task:[A-Za-z0-9][A-Za-z0-9._-]{0,79})$",
+          pattern: "^(workspace|project|personal|user|legacy|agent:[A-Za-z0-9][A-Za-z0-9._-]{0,79}|task:[A-Za-z0-9][A-Za-z0-9._-]{0,79})$",
           description: "Optional isolated memory scope. The legacy scope is read-only.",
         },
         asOf: {
