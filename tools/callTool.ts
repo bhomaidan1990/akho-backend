@@ -146,6 +146,7 @@ import { delegateStatusImpl } from "./implementations/delegateStatus";
 import { readJson } from "../util/safeFetch";
 import { resolveToolOutputCompressionSettings } from "../compression/settings";
 import { coerceArgsToSchema, parseToolCallArgs } from "./parseArgs";
+import { computerControlConsentFailure } from "./computerControlConsent";
 
 import {
   decodeMCPToolUri,
@@ -2276,6 +2277,22 @@ export async function callTool(
   toolCall: ToolCall,
   extras: ToolExtras,
 ): ReturnType<typeof callToolInner> {
+  let args: Record<string, unknown> | undefined;
+  try {
+    const parsed = JSON.parse(toolCall.function.arguments || "{}");
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      args = parsed;
+    }
+  } catch {}
+  const consentFailure = computerControlConsentFailure({
+    sessionId: extras.sessionId,
+    toolName: tool.function.name,
+    uri: tool.uri,
+    args,
+  });
+  if (consentFailure) {
+    return { contextItems: [], errorMessage: consentFailure };
+  }
   return executeTool(
     tool.function.name,
     () => callToolInner(tool, toolCall, extras),

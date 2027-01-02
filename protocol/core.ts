@@ -4,6 +4,10 @@ import type {
   BrowserAuditAppendInput,
   DurableBrowserAuditEntry,
 } from "../internal/contracts/audit";
+import type {
+  ComputerControlConsentRequest,
+  ComputerControlConsentResult,
+} from "../tools/computerControlConsent";
 
 export {
   OnboardingModes,
@@ -16,6 +20,10 @@ export type BackendProtocol = {
   // in main; it is not part of the webview-to-core protocol.
   "secrets/setEnv": [{ name: string; value: string }, void];
   "browser/audit": [BrowserAuditAppendInput, DurableBrowserAuditEntry];
+  "computer-control/consent": [
+    ComputerControlConsentRequest,
+    ComputerControlConsentResult,
+  ];
   "files/smallEdit": [{ actions: RangeInFileWithNextEditInfo[] }, void];
 };
 

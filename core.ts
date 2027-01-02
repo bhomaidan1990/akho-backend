@@ -31,6 +31,10 @@ import { createConfigExecutor, createMockExecutor } from "./scheduler/runner";
 import { SchedulerStore } from "./scheduler/store";
 import { withGuiPlanAutoFleet } from "./tools/implementations/delegateResearch";
 import { callTool } from "./tools/callTool";
+import {
+  computerControlConsentStore,
+  isComputerControlTool,
+} from "./tools/computerControlConsent";
 import { toolAbortRegistry } from "./tools/toolAbortRegistry";
 import { reconcileJournal, WorkerJournal } from "./subagents/journal";
 import {
@@ -1751,6 +1755,19 @@ export class Core {
       if (msg.data.id) {
         await this.configHandler.setSelectedProfileId(msg.data.id);
       }
+    });
+
+    on("computer-control/consent", async ({ data }) => {
+      const { config } = await this.configHandler.loadConfig();
+      const capabilityAdvertised = Boolean(
+        config?.tools.some((tool) =>
+          isComputerControlTool({
+            toolName: tool.function.name,
+            uri: tool.uri,
+          }),
+        ),
+      );
+      return computerControlConsentStore.handle(data, capabilityAdvertised);
     });
 
     on("tools/call", async ({ data }) => this.handleToolCall(data));
