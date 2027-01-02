@@ -13,6 +13,8 @@ test("current Dockerfile and CI plugin pins agree", () => {
     validatePluginPins(
       readFileSync("Dockerfile", "utf8"),
       readFileSync(".github/workflows/ci.yml", "utf8"),
+      { version: "0.1.1" },
+      { version: "0.1.1" },
     ),
     [],
   );
@@ -73,5 +75,20 @@ test("missing, invalid, and incompatible plugin version pins fail", () => {
   assert.match(
     validatePluginPins(docker + "ARG AKHO_PLUGINS_VERSION=0.2.0\n", ci).join(),
     /incompatible plugin version pins/,
+  );
+});
+
+test("missing plugin manifests fail", () => {
+  assert.match(
+    validatePluginPins(docker, ci).join(),
+    /missing plugin plugin\.json/,
+  );
+  assert.match(
+    validatePluginPins(docker, ci, { version: "0.1.1" }).join(),
+    /missing plugin registry\.json/,
+  );
+  assert.match(
+    validatePluginPins(docker, ci, undefined, { version: "0.1.1" }).join(),
+    /missing plugin plugin\.json/,
   );
 });

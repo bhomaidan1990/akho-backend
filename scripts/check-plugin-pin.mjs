@@ -41,7 +41,10 @@ export function validatePluginPins(dockerfile, ci, pluginManifest, registry) {
     ["plugin.json", pluginManifest],
     ["registry.json", registry],
   ]) {
-    if (manifest === undefined) continue;
+    if (manifest === undefined) {
+      errors.push(`missing plugin ${label}`);
+      continue;
+    }
     let parsed;
     try {
       parsed = typeof manifest === "string" ? JSON.parse(manifest) : manifest;
