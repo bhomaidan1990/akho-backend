@@ -12,11 +12,11 @@ async function startGateway() {
   const requestClients = new Map();
   const sent = [];
   const options = {
-      token: "test-token",
-      allowedOrigins: ["http://127.0.0.1:8090"],
-      host: "127.0.0.1",
-      port: 0,
-    };
+    token: "test-token",
+    allowedOrigins: ["http://127.0.0.1:8090"],
+    host: "127.0.0.1",
+    port: 0,
+  };
   const wss = createWebSocketGateway({
     server,
     options,
@@ -45,11 +45,11 @@ async function startGateway() {
   return { server, wss, clients, sent, port: options.port };
 }
 
-function connect(port, headers) {
+function connect(port, headers, protocols = "akho.v1") {
   return new Promise((resolve) => {
     const ws = new WebSocket(
       `ws://127.0.0.1:${port}/ws?workspace=ws1`,
-      "akho.v1",
+      protocols,
       {
         headers,
       },
@@ -101,6 +101,42 @@ test("gateway accepts authorized client, forwards message, cleans up on close", 
     ws.close();
     await new Promise((resolve) => setTimeout(resolve, 100));
     assert.equal(clients.get("ws1").size, 0);
+  } finally {
+    for (const client of wss.clients) client.terminate();
+    wss.close();
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test("gateway accepts browser subprotocol auth and rejects wrong token", async () => {
+  const { server, wss, clients, port } = await startGateway();
+  try {
+    const bearer =
+      "akho.bearer." + Buffer.from("test-token").toString("base64url");
+    const good = await connect(port, { origin: "http://127.0.0.1:8090" }, [
+      "akho.v1",
+      bearer,
+    ]);
+    assert.equal(good.opened, true);
+    assert.equal(good.ws.protocol, "akho.v1");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(good.messages[0].messageType, "akho/hello");
+    assert.equal(clients.get("ws1").size, 1);
+    good.ws.close();
+    const wrong =
+      "akho.bearer." + Buffer.from("wrong-token").toString("base64url");
+    const bad = await connect(port, { origin: "http://127.0.0.1:8090" }, [
+      "akho.v1",
+      wrong,
+    ]);
+    assert.equal(bad.opened, false);
+    const duplicate = await connect(port, { origin: "http://127.0.0.1:8090" }, [
+      "akho.v1",
+      bearer,
+      wrong,
+    ]);
+    assert.equal(duplicate.opened, false);
   } finally {
     for (const client of wss.clients) client.terminate();
     wss.close();

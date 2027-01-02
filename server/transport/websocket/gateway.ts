@@ -18,7 +18,16 @@ export function wsProtocols(req: IncomingMessage): string[] {
 
 export function authorizedWs(req: IncomingMessage, token: string): boolean {
   const header = req.headers.authorization ?? "";
-  return header.startsWith("Bearer ") && secretEqual(header.slice(7), token);
+  if (header.startsWith("Bearer ") && secretEqual(header.slice(7), token)) {
+    return true;
+  }
+  const bearers = wsProtocols(req).filter((protocol) =>
+    protocol.startsWith("akho.bearer."),
+  );
+  if (bearers.length !== 1) return false;
+  const encoded = bearers[0].slice("akho.bearer.".length);
+  if (!/^[A-Za-z0-9_-]+$/.test(encoded)) return false;
+  return secretEqual(Buffer.from(encoded, "base64url").toString("utf8"), token);
 }
 
 export interface GatewayWorkspace {
