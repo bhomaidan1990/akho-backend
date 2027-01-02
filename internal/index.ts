@@ -1888,7 +1888,7 @@ export interface PinnedReferenceCorpusConfig {
   commit: string;
   /** SPDX identifier or human-readable license label for attribution. */
   license: string;
-  /** Optional root-relative directory allowlist; omitted means the whole checkout. */
+  /** Optional root-relative directory allowlist, each entry must end in a slash; omitted means the whole checkout. */
   includePaths?: string[];
   /** Remote refresh is deliberately not automatic. */
   refreshPolicy?: "manual";
