@@ -172,4 +172,78 @@ describe("retrieval benchmark evaluator", () => {
     expect(result.downstreamTaskSuccess.listwise.rate).toBeNull();
     expect(result.downstreamTaskSuccess.deltaRate).toBeNull();
   });
+  it("compares task-scoped prefetch and optional XERJ as independent arms", () => {
+    const result = evaluateRetrievalCases([
+      {
+        query: "private worker lease implementation",
+        taskType: "feature",
+        expectedPaths: ["src/lease.ts"],
+        baselinePaths: ["src/lease.ts"],
+        selectedPaths: ["src/other.ts"],
+        prefetchPaths: ["src/lease.ts"],
+        baselineTaskSuccess: true,
+        listwiseTaskSuccess: false,
+        prefetchTaskSuccess: true,
+        baselineMetrics: { inputTokens: 100, latencyMs: 200 },
+        candidateMetrics: { inputTokens: 120 },
+        prefetchMetrics: { inputTokens: 90, latencyMs: 240 },
+      },
+      {
+        query: "repair worker heartbeat recovery",
+        taskType: "feature",
+        expectedPaths: ["src/heartbeat.ts"],
+        baselinePaths: ["src/heartbeat.ts"],
+        selectedPaths: ["src/heartbeat.ts"],
+        prefetchPaths: ["src/unrelated.ts"],
+        baselineTaskSuccess: true,
+        prefetchTaskSuccess: false,
+        baselineMetrics: { inputTokens: 80 },
+      },
+      {
+        query: "known utility API negative control",
+        taskType: "bugfix",
+        expectedPaths: ["src/utility.ts"],
+        baselinePaths: ["src/utility.ts"],
+        selectedPaths: ["src/utility.ts"],
+      },
+    ]);
+
+    expect(result.prefetch.queries).toBe(2);
+    expect(result.prefetch.baseline.hits).toBe(2);
+    expect(result.prefetch.candidate.hits).toBe(1);
+    expect(result.prefetch.delta.hitRate).toBe(-0.5);
+    expect(result.prefetch.downstreamTaskSuccess.baseline.rate).toBe(1);
+    expect(result.prefetch.downstreamTaskSuccess.candidate.rate).toBe(0.5);
+    expect(result.prefetch.runMetrics.inputTokens).toMatchObject({
+      evaluated: 1,
+      baselineMean: 100,
+      candidateMean: 90,
+      deltaMean: -10,
+    });
+    expect(result.perTaskType.feature.prefetch.queries).toBe(2);
+    expect(result.perTaskType.bugfix.prefetch).toBeNull();
+    expect(result.xerj).toBeNull();
+    expect(result.listwise.hits).toBe(2);
+  });
+
+  it("validates optional prefetch and XERJ result arms", () => {
+    const base = {
+      query: "validate optional arms",
+      expectedPaths: ["src/a.ts"],
+      baselinePaths: [],
+      selectedPaths: [],
+    };
+    expect(() =>
+      evaluateRetrievalCases([{ ...base, prefetchPaths: "src/a.ts" }]),
+    ).toThrow(/invalid prefetchPaths/);
+    expect(() =>
+      evaluateRetrievalCases([
+        { ...base, xerjMetrics: { cpuTime: 1 }, xerjPaths: [] },
+      ]),
+    ).toThrow(/invalid xerjMetrics.cpuTime/);
+    expect(() =>
+      evaluateRetrievalCases([{ ...base, prefetchTaskSuccess: "yes" }]),
+    ).toThrow(/invalid prefetchTaskSuccess/);
+  });
+
 });
