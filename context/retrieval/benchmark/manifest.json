@@ -1,0 +1,236 @@
+{
+  "schema": "akho.retrieval-benchmark/1",
+  "status": "manifest-only, paired runs NOT RUN, verdict pending",
+  "arms": [
+    "baseline",
+    "prefetch",
+    "xerj-optional"
+  ],
+  "tasks": [
+    {
+      "id": "t01",
+      "taskType": "unfamiliar-api",
+      "query": "How does retrieval select chunks?",
+      "repo": "bhomaidan1990/akho-backend",
+      "commit": "3613e9de383f7461f93b5e3337f0039df25857b3",
+      "modelConfig": "record exact model and decoding at run time, identical across arms",
+      "expectedPaths": [
+        "context/retrieval/retrieval.ts"
+      ],
+      "acceptanceTests": [
+        "focused vitest for touched module",
+        "tsc:check"
+      ]
+    },
+    {
+      "id": "t02",
+      "taskType": "unfamiliar-api",
+      "query": "How is task evidence bounded?",
+      "repo": "bhomaidan1990/akho-backend",
+      "commit": "3613e9de383f7461f93b5e3337f0039df25857b3",
+      "modelConfig": "record exact model and decoding at run time, identical across arms",
+      "expectedPaths": [
+        "context/retrieval/taskEvidence.ts"
+      ],
+      "acceptanceTests": [
+        "focused vitest for touched module",
+        "tsc:check"
+      ]
+    },
+    {
+      "id": "t03",
+      "taskType": "cross-repo",
+      "query": "Which tool definitions are advertised?",
+      "repo": "bhomaidan1990/akho-backend",
+      "commit": "3613e9de383f7461f93b5e3337f0039df25857b3",
+      "modelConfig": "record exact model and decoding at run time, identical across arms",
+      "expectedPaths": [
+        "tools/index.ts"
+      ],
+      "acceptanceTests": [
+        "focused vitest for touched module",
+        "tsc:check"
+      ]
+    },
+    {
+      "id": "t04",
+      "taskType": "cross-repo",
+      "query": "How are built-in tool names defined?",
+      "repo": "bhomaidan1990/akho-backend",
+      "commit": "3613e9de383f7461f93b5e3337f0039df25857b3",
+      "modelConfig": "record exact model and decoding at run time, identical across arms",
+      "expectedPaths": [
+        "internal/tools/builtIn.ts"
+      ],
+      "acceptanceTests": [
+        "focused vitest for touched module",
+        "tsc:check"
+      ]
+    },
+    {
+      "id": "t05",
+      "taskType": "architecture",
+      "query": "Where is tool authorization decided?",
+      "repo": "bhomaidan1990/akho-backend",
+      "commit": "3613e9de383f7461f93b5e3337f0039df25857b3",
+      "modelConfig": "record exact model and decoding at run time, identical across arms",
+      "expectedPaths": [
+        "modules/capabilities/execution/ToolAuthorization.ts"
+      ],
+      "acceptanceTests": [
+        "focused vitest for touched module",
+        "tsc:check"
+      ]
+    },
+    {
+      "id": "t06",
+      "taskType": "architecture",
+      "query": "How does the capability registry work?",
+      "repo": "bhomaidan1990/akho-backend",
+      "commit": "3613e9de383f7461f93b5e3337f0039df25857b3",
+      "modelConfig": "record exact model and decoding at run time, identical across arms",
+      "expectedPaths": [
+        "modules/capabilities/registry.ts"
+      ],
+      "acceptanceTests": [
+        "focused vitest for touched module",
+        "tsc:check"
+      ]
+    },
+    {
+      "id": "t07",
+      "taskType": "bugfix",
+      "query": "Fix web search gating",
+      "repo": "bhomaidan1990/akho-backend",
+      "commit": "3613e9de383f7461f93b5e3337f0039df25857b3",
+      "modelConfig": "record exact model and decoding at run time, identical across arms",
+      "expectedPaths": [
+        "tools/searchWebGating.vitest.ts"
+      ],
+      "acceptanceTests": [
+        "focused vitest for touched module",
+        "tsc:check"
+      ]
+    },
+    {
+      "id": "t08",
+      "taskType": "bugfix",
+      "query": "Fix retrieval benchmark metrics",
+      "repo": "bhomaidan1990/akho-backend",
+      "commit": "3613e9de383f7461f93b5e3337f0039df25857b3",
+      "modelConfig": "record exact model and decoding at run time, identical across arms",
+      "expectedPaths": [
+        "context/retrieval/benchmark/evaluate.mjs"
+      ],
+      "acceptanceTests": [
+        "focused vitest for touched module",
+        "tsc:check"
+      ]
+    },
+    {
+      "id": "t09",
+      "taskType": "architecture",
+      "query": "How are worker contexts isolated?",
+      "repo": "bhomaidan1990/akho-backend",
+      "commit": "3613e9de383f7461f93b5e3337f0039df25857b3",
+      "modelConfig": "record exact model and decoding at run time, identical across arms",
+      "expectedPaths": [
+        "modules/orchestration/workerIsolation.ts"
+      ],
+      "acceptanceTests": [
+        "focused vitest for touched module",
+        "tsc:check"
+      ]
+    },
+    {
+      "id": "t10",
+      "taskType": "unfamiliar-api",
+      "query": "How does reference corpus refresh work?",
+      "repo": "bhomaidan1990/akho-backend",
+      "commit": "3613e9de383f7461f93b5e3337f0039df25857b3",
+      "modelConfig": "record exact model and decoding at run time, identical across arms",
+      "expectedPaths": [
+        "context/retrieval/referenceCorpora.ts"
+      ],
+      "acceptanceTests": [
+        "focused vitest for touched module",
+        "tsc:check"
+      ]
+    },
+    {
+      "id": "t11",
+      "taskType": "cross-repo",
+      "query": "How are MCP tools dispatched?",
+      "repo": "bhomaidan1990/akho-backend",
+      "commit": "3613e9de383f7461f93b5e3337f0039df25857b3",
+      "modelConfig": "record exact model and decoding at run time, identical across arms",
+      "expectedPaths": [
+        "modules/capabilities/execution/ToolDispatcher.ts"
+      ],
+      "acceptanceTests": [
+        "focused vitest for touched module",
+        "tsc:check"
+      ]
+    },
+    {
+      "id": "t12",
+      "taskType": "bugfix",
+      "query": "Fix tool settings mode access",
+      "repo": "bhomaidan1990/akho-backend",
+      "commit": "3613e9de383f7461f93b5e3337f0039df25857b3",
+      "modelConfig": "record exact model and decoding at run time, identical across arms",
+      "expectedPaths": [
+        "internal/tools/toolSettings.ts"
+      ],
+      "acceptanceTests": [
+        "focused vitest for touched module",
+        "tsc:check"
+      ]
+    },
+    {
+      "id": "t13",
+      "taskType": "architecture",
+      "query": "Where does orchestration availability derive?",
+      "repo": "bhomaidan1990/akho-backend",
+      "commit": "3613e9de383f7461f93b5e3337f0039df25857b3",
+      "modelConfig": "record exact model and decoding at run time, identical across arms",
+      "expectedPaths": [
+        "internal/subagents/orchestrationAvailability.ts"
+      ],
+      "acceptanceTests": [
+        "focused vitest for touched module",
+        "tsc:check"
+      ]
+    },
+    {
+      "id": "t14",
+      "taskType": "negative-control",
+      "query": "What is Array.prototype.map in JavaScript?",
+      "repo": "bhomaidan1990/akho-backend",
+      "commit": "3613e9de383f7461f93b5e3337f0039df25857b3",
+      "modelConfig": "record exact model and decoding at run time, identical across arms",
+      "expectedPaths": [
+        "tools/index.ts"
+      ],
+      "acceptanceTests": [
+        "focused vitest for touched module",
+        "tsc:check"
+      ]
+    },
+    {
+      "id": "t15",
+      "taskType": "negative-control",
+      "query": "How does JSON.parse work?",
+      "repo": "bhomaidan1990/akho-backend",
+      "commit": "3613e9de383f7461f93b5e3337f0039df25857b3",
+      "modelConfig": "record exact model and decoding at run time, identical across arms",
+      "expectedPaths": [
+        "context/retrieval/benchmark/evaluate.mjs"
+      ],
+      "acceptanceTests": [
+        "focused vitest for touched module",
+        "tsc:check"
+      ]
+    }
+  ]
+}

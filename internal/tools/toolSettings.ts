@@ -32,6 +32,7 @@ export const TOOL_SETTINGS: Record<string, ToolSetting> = {
   grep_search: { access: "read", risk: "read" },
   file_glob_search: { access: "read", risk: "read" },
   search_web: { access: "read", risk: "network" },
+  agent_reach: { access: "read", risk: "network" },
   view_diff: { access: "read", risk: "read" },
   ls: { access: "read", risk: "read" },
   fetch_url_content: { access: "read", risk: "network" },

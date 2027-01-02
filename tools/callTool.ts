@@ -128,6 +128,7 @@ import {
 } from "./builtInLoopGuard";
 import { interactiveTerminalImpl } from "./implementations/interactiveTerminal";
 import { searchWebImpl } from "./implementations/searchWeb";
+import { agentReachImpl } from "./implementations/agentReach";
 import {
   describeImagesForTextModel,
   mcpModelCapability,
@@ -1560,6 +1561,8 @@ export async function callBuiltInTool(
       return await interactiveTerminalImpl(args, extras);
     case BuiltInToolNames.SearchWeb:
       return await searchWebImpl(args, extras);
+    case BuiltInToolNames.AgentReach:
+      return await agentReachImpl(args, extras);
     case BuiltInToolNames.ReadImage:
       return await readImageImpl(args, extras);
     case BuiltInToolNames.FetchUrlContent:
