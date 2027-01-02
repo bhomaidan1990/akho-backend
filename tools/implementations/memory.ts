@@ -33,6 +33,11 @@ function memoryScopeArg(
 function asOfArg(args: unknown): number | undefined {
   const value = getOptionalStringArg(args, "asOf");
   if (!value) return undefined;
+  if (
+    !/^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,9})?(?:Z|[+-]\\d{2}:\\d{2})$/i.test(value)
+  ) {
+    throw new Error("asOf must be an ISO-8601 timestamp.");
+  }
   const parsed = Date.parse(value);
   if (!Number.isFinite(parsed)) {
     throw new Error("asOf must be an ISO-8601 timestamp.");
@@ -90,9 +95,15 @@ export const rememberFactImpl: ToolImpl = async (args, { ide }) => {
 
 export const recallMemoryImpl: ToolImpl = async (args, { ide }) => {
   const query = getOptionalStringArg(args, "query");
-  const scope = memoryScopeArg(args, true, true);
+  const requestedScope = getOptionalStringArg(args, "scope")?.trim();
+  const scope = requestedScope
+    ? memoryScopeArg({ ...((args ?? {}) as Record<string, unknown>), scope: requestedScope }, true, true)
+    : undefined;
   const asOf = asOfArg(args);
-  const facts = (await getMemoryStore(ide)).recall(query, { scope, asOf });
+  const facts = (await getMemoryStore(ide)).recall(query, {
+    ...(scope ? { scope } : {}),
+    ...(asOf === undefined ? {} : { asOf }),
+  });
   return [
     {
       name: "Memory",
