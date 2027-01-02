@@ -28,6 +28,6 @@ export const agentReachTool: Tool = {
       },
     },
   },
-  defaultToolPolicy: "allowedWithoutPermission",
+  defaultToolPolicy: "allowedWithPermission",
   toolCallIcon: "GlobeAltIcon",
 };

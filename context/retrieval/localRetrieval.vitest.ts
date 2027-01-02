@@ -1,7 +1,7 @@
 import { rmSync } from "node:fs";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
-import { openedFilesLruCache } from "../../autocomplete/util/openedFilesLruCache";
+import { openedFilesLruCache } from "../../util/openedFilesLruCache";
 import type { ILLM } from "../..";
 import { pinnedCorpusIndexTag } from "./referenceCorpora";
 import {

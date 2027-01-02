@@ -289,11 +289,7 @@ export function modelMatchesSelection(
   return (
     modelSelectionKey(model) === selection ||
     Boolean(model.modelIdentity?.legacyAliases.includes(selection)) ||
-    Boolean(model.legacyAliases?.includes(selection)) ||
-    (isGenericLocalSelection(selection) &&
-      (model.origin === "local" ||
-        model.modelIdentity?.id.includes(":local:") ||
-        (model.providerName === "llamarack" && model.origin !== "ssh")))
+    Boolean(model.legacyAliases?.includes(selection))
   );
 }
 

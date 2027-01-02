@@ -170,3 +170,65 @@ it("migrates fleet-b selection to replica 2 by ordinal when no legacy ids are re
   const result = rectifySelectedModelsFromGlobalContext({ modelsByRole: { chat: [r1, r2], autocomplete: [], apply: [], edit: [], embed: [], rerank: [] }, selectedModelByRole: {} } as unknown as ContinueConfig, "desktop");
   expect(result.selectedModelByRole.chat).toBe(r2);
 });
+
+it("never routes to legacy Ollama by default, explicit fallback opt-in only", () => {
+  const legacy = { title: "Legacy", model: "m1", providerName: "ollama", apiBase: "http://127.0.0.1:11434" };
+  const roles = { chat: [legacy], autocomplete: [], apply: [], edit: [], embed: [legacy], rerank: [] };
+  vi.stubEnv("AKHO_LEGACY_OLLAMA", "");
+  selections.get.mockReturnValue({});
+  selections.update.mockClear();
+  const result = rectifySelectedModelsFromGlobalContext(
+    { modelsByRole: roles, selectedModelByRole: {} } as unknown as ContinueConfig,
+    "desktop",
+  );
+  expect(result.selectedModelByRole.chat).toBeNull();
+  expect(result.selectedModelByRole.embed).toBeNull();
+  const allowed = rectifySelectedModelsFromGlobalContext(
+    { modelsByRole: roles, selectedModelByRole: {}, experimental: { modelRouting: { allowLegacyProviderFallback: true } } } as unknown as ContinueConfig,
+    "desktop",
+  );
+  expect(allowed.selectedModelByRole.chat).toBe(legacy);
+  vi.stubEnv("AKHO_LEGACY_OLLAMA", "1");
+  try {
+    const envAllowed = rectifySelectedModelsFromGlobalContext(
+      { modelsByRole: roles, selectedModelByRole: {} } as unknown as ContinueConfig,
+      "desktop",
+    );
+    expect(envAllowed.selectedModelByRole.chat).toBe(legacy);
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
+it("generic local alias does not route arbitrarily and persisted selection migrates to stable identity", () => {
+  const legacy = { title: "Legacy", model: "m1", providerName: "ollama", apiBase: "http://127.0.0.1:11434" };
+  const preferred = {
+    title: "Example 1.2B Q4_K_M CUDA0 32K",
+    model: "example-1-2b",
+    providerName: "llamarack",
+    origin: "local",
+    modelIdentity: {
+      id: "model:v2:local-endpoint:instance-1",
+      upstreamId: "example-1-2b",
+      displayName: "Example 1.2B Q4_K_M CUDA0 32K",
+      publishable: true,
+      legacyAliases: ["example-1-2b"],
+      metadata: { instanceId: "instance-1" },
+    },
+  };
+  expect(() => withChatModel(
+    { modelsByRole: { chat: [legacy, preferred] }, selectedModelByRole: { chat: legacy } } as unknown as ContinueConfig,
+    "Local-OpenAI",
+  )).toThrow(/no longer configured/);
+  selections.get.mockReturnValue({ desktop: { chat: "Local-OpenAI" } });
+  selections.update.mockClear();
+  const result = rectifySelectedModelsFromGlobalContext(
+    { modelsByRole: { chat: [legacy, preferred], autocomplete: [], apply: [], edit: [], embed: [], rerank: [] }, selectedModelByRole: {} } as unknown as ContinueConfig,
+    "desktop",
+  );
+  expect(result.selectedModelByRole.chat).toBe(preferred);
+  expect(selections.update).toHaveBeenCalledWith(
+    "selectedModelsByProfileId",
+    expect.objectContaining({ desktop: expect.objectContaining({ chat: preferred.modelIdentity.id }) }),
+  );
+});

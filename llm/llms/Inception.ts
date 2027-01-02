@@ -2,8 +2,10 @@ import { streamSse } from "../openai-adapters/fetch";
 import { ChatMessage, CompletionOptions, LLMOptions } from "../../index.js";
 
 import { ChatCompletionCreateParams } from "../openai-adapters";
-import { APPLY_UNIQUE_TOKEN } from "../../internal/edit/constants";
-import { UNIQUE_TOKEN } from "../../nextEdit/constants.js";
+import {
+  APPLY_UNIQUE_TOKEN,
+  NEXT_EDIT_UNIQUE_TOKEN as UNIQUE_TOKEN,
+} from "../../internal/edit/constants";
 import OpenAI from "./OpenAI.js";
 
 /**

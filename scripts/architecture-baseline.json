@@ -136,7 +136,6 @@
     "config/profile/doLoadConfig.ts",
     "config/yaml/loadYaml.ts",
     "context/retrieval/localRetrieval.vitest.ts",
-    "context/retrieval/pipelines/BaseRetrievalPipeline.ts",
     "core.ts",
     "edit/lazy/deterministic.ts",
     "edit/lazy/replace.ts",
@@ -144,8 +143,7 @@
     "edit/streamDiffLines.ts",
     "indexing/CodebaseIndexer.ts",
     "indexing/chunk/ChunkCodebaseIndex.ts",
-    "indexing/test/indexing.ts",
-    "llm/llms/Inception.ts"
+    "indexing/test/indexing.ts"
   ],
   "legacyFiles": [
     "autocomplete/CompletionProvider.ts",
@@ -225,7 +223,6 @@
     "autocomplete/util/ast.ts",
     "autocomplete/util/completionTestUtils.ts",
     "autocomplete/util/completionTestUtils.vitest.ts",
-    "autocomplete/util/openedFilesLruCache.ts",
     "autocomplete/util/processSingleLineCompletion.ts",
     "autocomplete/util/processSingleLineCompletion.vitest.ts",
     "autocomplete/util/types.ts",

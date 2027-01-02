@@ -18,7 +18,7 @@ async function withServer(
     allowedOrigins: [ORIGIN],
     allowedHosts: [],
     ...overrides,
-    ollamaUrl: "",
+    ollamaUrl: (overrides.ollamaUrl as string) ?? "",
     sshConfigPath: "/nonexistent",
   };
   const handler = createHttpHandler({
@@ -280,5 +280,39 @@ describe("http pipeline", () => {
       },
       { allowedHosts: ["127.0.0.1:18080"] },
     );
+  });
+  it("Ollama health and parallel fail closed when legacy is unset, explicit URL works", async () => {
+    await withServer(async (port) => {
+      for (const path of ["/api/ollama/health", "/api/ollama/parallel?scope=local"]) {
+        const res = await call(port, { path, headers: bearer });
+        expect(res.status).toBe(404);
+        expect(JSON.parse(res.text)).toMatchObject({ ok: false, configured: false, legacy: true, models: [] });
+        expect(res.text).toContain("legacy disabled");
+      }
+      const post = await call(port, {
+        method: "POST",
+        path: "/api/ollama/parallel",
+        headers: { ...bearer, origin: ORIGIN, "content-type": "application/json" },
+        body: JSON.stringify({ scope: "local", parallelSlots: 1 }),
+      });
+      expect(post.status).toBe(404);
+      expect(JSON.parse(post.text).models).toEqual([]);
+    });
+    const mock = createServer((req, res) => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ models: [{ name: "legacy-model" }] }));
+    });
+    await new Promise<void>((resolve) => mock.listen(0, "127.0.0.1", () => resolve()));
+    try {
+      const mockPort = (mock.address() as { port: number }).port;
+      await withServer(async (port) => {
+        const res = await call(port, { path: "/api/ollama/health", headers: bearer });
+        expect(res.status).toBe(200);
+        expect(JSON.parse(res.text)).toMatchObject({ ok: true, configured: true, legacy: true, models: ["legacy-model"] });
+      }, { ollamaUrl: `http://127.0.0.1:${mockPort}` });
+    } finally {
+      mock.closeAllConnections();
+      await new Promise<void>((resolve) => mock.close(() => resolve()));
+    }
   });
 });
