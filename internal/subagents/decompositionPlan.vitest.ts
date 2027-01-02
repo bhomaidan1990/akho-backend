@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   assessDecomposition,
   decompositionToPlanDocument,
+  repairDecompositionPlan,
   validateDecompositionPlan,
 } from "./decompositionPlan";
 
@@ -213,6 +214,54 @@ describe("validateDecompositionPlan", () => {
     ).toBe(false);
   });
 
+  it("allows exactly one read task only for an explicit resume dispatch", () => {
+    const singleRead = plan([task("docs")]);
+    expect(validateDecompositionPlan(singleRead).ok).toBe(false);
+    const resumed = validateDecompositionPlan(singleRead, undefined, {
+      allowSingleReadTask: true,
+    });
+    expect(resumed.ok).toBe(true);
+    if (resumed.ok) expect(resumed.order).toEqual(["docs"]);
+
+    const singleWrite = plan([
+      task("write", [], {
+        kind: "write",
+        mode: "write",
+        writeCapabilities: ["edit_file"],
+      }),
+    ]);
+    expect(
+      validateDecompositionPlan(singleWrite, undefined, {
+        allowSingleReadTask: true,
+      }).ok,
+    ).toBe(false);
+    expect(
+      validateDecompositionPlan(
+        plan([task("docs", [], { writeCapabilities: ["edit_file"] })]),
+        undefined,
+        { allowSingleReadTask: true },
+      ).ok,
+    ).toBe(false);
+    expect(
+      validateDecompositionPlan(
+        plan([
+          task("docs", [], {
+            requiredReadCapabilities: ["run_terminal_command"],
+          }),
+        ]),
+        undefined,
+        { allowSingleReadTask: true },
+      ).ok,
+    ).toBe(false);
+    expect(
+      validateDecompositionPlan(
+        plan([task("docs", [], { shell: true })]),
+        undefined,
+        { allowSingleReadTask: true },
+      ).ok,
+    ).toBe(false);
+  });
+
   it("rejects nested subtasks and unknown fields (issue #8)", () => {
     const nested = validateDecompositionPlan(
       plan([task("a", [], { subtasks: [task("inner")] }), task("b")]),
@@ -311,5 +360,222 @@ describe("validateDecompositionPlan", () => {
     const result = validateDecompositionPlan(plan(chain));
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.errors.join(" ")).toContain("depth");
+  });
+});
+
+describe("repairDecompositionPlan deterministic split", () => {
+  const repaired = (input: unknown, options = {}) =>
+    repairDecompositionPlan(input, options) as {
+      objective: string;
+      subtasks: Record<string, any>[];
+    };
+
+  it("splits zero subtasks with an objective into parallel investigate and verify read-only subtasks", () => {
+    const result = repaired({
+      schemaVersion: 1,
+      objective: "Trace the resume path",
+      subtasks: [],
+    });
+    expect(result.objective).toBe("Trace the resume path");
+    expect(result.subtasks.map((subtask) => subtask.id)).toEqual([
+      "investigate",
+      "evidence-verification",
+    ]);
+    for (const subtask of result.subtasks) {
+      expect(subtask.dependencies).toEqual([]);
+      expect(subtask.kind).toBe("read");
+      expect(subtask.mode).toBe("read-only");
+      expect(subtask.writeCapabilities).toEqual([]);
+      expect(subtask.requiredReadCapabilities.length).toBeGreaterThan(0);
+      expect(subtask.objective).toContain("Trace the resume path");
+    }
+    expect(result.subtasks[1].objective).toContain("Independently verify");
+    const validation = validateDecompositionPlan(result);
+    expect(validation.ok).toBe(true);
+    if (validation.ok) {
+      expect(validation.order).toEqual([
+        "investigate",
+        "evidence-verification",
+      ]);
+    }
+  });
+
+  it("uses the caller objective for zero subtasks and stays invalid without any objective or active read capability", () => {
+    const fromCaller = repaired(
+      { schemaVersion: 1, subtasks: [] },
+      { objective: "Review the queue" },
+    );
+    expect(fromCaller.subtasks).toHaveLength(2);
+    expect(validateDecompositionPlan(fromCaller).ok).toBe(true);
+
+    const noObjective = repaired({ schemaVersion: 1, subtasks: [] });
+    expect(noObjective.subtasks).toHaveLength(0);
+    expect(validateDecompositionPlan(noObjective).ok).toBe(false);
+
+    const noActiveCaps = repaired(
+      { schemaVersion: 1, objective: "Review the queue", subtasks: [] },
+      { activeToolNames: ["run_terminal_command", "edit_file"] },
+    );
+    expect(noActiveCaps.subtasks).toHaveLength(0);
+    expect(validateDecompositionPlan(noActiveCaps).ok).toBe(false);
+
+    const droppedWrite = repaired({
+      schemaVersion: 1,
+      objective: "Change the queue",
+      subtasks: [{ kind: "write", writeCapabilities: ["edit_file"] }],
+    });
+    expect(droppedWrite.subtasks).toHaveLength(0);
+    expect(validateDecompositionPlan(droppedWrite).ok).toBe(false);
+  });
+
+  it("preserves one read subtask and adds a parallel independent evidence verification subtask", () => {
+    const original = {
+      id: "review-docs",
+      objective: "Review docs with exact file evidence",
+      context: "Only the resume documentation is in scope.",
+      files: ["docs/resume.md"],
+      acceptanceCriteria: ["exact file evidence"],
+      dependencies: [],
+      requiredReadCapabilities: ["read_file"],
+      risk: "normal",
+      budget: { contextTokens: 40000, toolCalls: 9, timeSeconds: 400 },
+    };
+    const result = repaired(
+      {
+        schemaVersion: 1,
+        objective: "Resume docs review",
+        subtasks: [original],
+      },
+      { activeToolNames: ["ls", "grep_search", "read_file"] },
+    );
+    expect(result.subtasks).toHaveLength(2);
+    expect(result.subtasks[0]).toMatchObject({
+      id: "review-docs",
+      objective: original.objective,
+      context: original.context,
+      files: original.files,
+      acceptanceCriteria: original.acceptanceCriteria,
+      requiredReadCapabilities: ["read_file"],
+      budget: original.budget,
+    });
+    const verification = result.subtasks[1];
+    expect(verification.id).toBe("evidence-verification");
+    expect(verification.dependencies).toEqual([]);
+    expect(verification.objective).toContain("Independently verify");
+    expect(verification.objective).toContain(original.objective);
+    expect(verification.context).toBe(original.context);
+    expect(verification.files).toEqual(original.files);
+    expect(verification.acceptanceCriteria).toEqual(
+      original.acceptanceCriteria,
+    );
+    expect(verification.requiredReadCapabilities).toEqual(["read_file"]);
+    expect(verification.kind).toBe("read");
+    expect(verification.mode).toBe("read-only");
+    expect(verification.writeCapabilities).toEqual([]);
+    expect(verification.budget.contextTokens).toBe(32768);
+    expect(validateDecompositionPlan(result).ok).toBe(true);
+  });
+
+  it("preserves zero and one subtask when the caller opts out of deterministic split", () => {
+    const empty = repaired(
+      { schemaVersion: 1, objective: "Review the queue", subtasks: [] },
+      { allowDeterministicSplit: false },
+    );
+    expect(empty.subtasks).toHaveLength(0);
+    const single = repaired(plan([task("docs")]), {
+      allowDeterministicSplit: false,
+    });
+    expect(single.subtasks.map((subtask) => subtask.id)).toEqual(["docs"]);
+  });
+
+  it("keeps exactly one read subtask for an explicit resume", () => {
+    const result = repaired(plan([task("docs")]), {
+      allowSingleReadTask: true,
+    });
+    expect(result.subtasks.map((subtask) => subtask.id)).toEqual(["docs"]);
+    expect(
+      validateDecompositionPlan(result, undefined, {
+        allowSingleReadTask: true,
+      }).ok,
+    ).toBe(true);
+  });
+
+  it("never splits or grants write and never repairs escalated capabilities", () => {
+    const write = repaired(
+      plan([
+        task("write", [], {
+          kind: "write",
+          mode: "write",
+          writeCapabilities: ["edit_file"],
+        }),
+      ]),
+    );
+    expect(write.subtasks).toHaveLength(1);
+    expect(write.subtasks[0].kind).toBe("write");
+    expect(validateDecompositionPlan(write).ok).toBe(false);
+
+    const escalated = repaired(
+      plan([task("a", [], { requiredReadCapabilities: ["edit_file"] })]),
+    );
+    expect(escalated.subtasks).toHaveLength(1);
+    expect(validateDecompositionPlan(escalated).ok).toBe(false);
+
+    const readWithWriteCaps = repaired(
+      plan([task("a", [], { writeCapabilities: ["edit_file"] })]),
+    );
+    expect(readWithWriteCaps.subtasks).toHaveLength(1);
+    expect(validateDecompositionPlan(readWithWriteCaps).ok).toBe(false);
+
+    const noActiveCaps = repaired(plan([task("a")]), {
+      activeToolNames: [],
+    });
+    expect(noActiveCaps.subtasks).toHaveLength(0);
+    expect(validateDecompositionPlan(noActiveCaps).ok).toBe(false);
+  });
+
+  it("deterministically removes only the cycle-closing dependency edge in plain read-only plans", () => {
+    const result = repaired(
+      plan([task("a", ["b"]), task("b", ["c"]), task("c", ["a"])]),
+    );
+    expect(
+      result.subtasks.map((subtask) => [subtask.id, subtask.dependencies]),
+    ).toEqual([
+      ["a", ["b"]],
+      ["b", ["c"]],
+      ["c", []],
+    ]);
+    const validation = validateDecompositionPlan(result);
+    expect(validation.ok).toBe(true);
+    if (validation.ok) expect(validation.order).toEqual(["c", "b", "a"]);
+  });
+
+  it("does not remove cycle edges from write or escalated plans", () => {
+    const writeCycle = repaired(
+      plan([
+        task("a", ["b"], {
+          kind: "write",
+          mode: "write",
+          writeCapabilities: ["edit_file"],
+        }),
+        task("b", ["a"]),
+      ]),
+    );
+    expect(writeCycle.subtasks[1].dependencies).toEqual(["a"]);
+    const writeValidation = validateDecompositionPlan(writeCycle, undefined, {
+      allowWriteTasks: true,
+    });
+    expect(writeValidation.ok).toBe(false);
+    if (!writeValidation.ok) {
+      expect(writeValidation.errors.join(" ")).toContain("cycle");
+    }
+
+    const escalatedCycle = repaired(
+      plan([
+        task("a", ["b"], { requiredReadCapabilities: ["edit_file"] }),
+        task("b", ["a"]),
+      ]),
+    );
+    expect(escalatedCycle.subtasks[1].dependencies).toEqual(["a"]);
+    expect(validateDecompositionPlan(escalatedCycle).ok).toBe(false);
   });
 });

@@ -1,6 +1,6 @@
 import { ContextItem, ContinueConfig, ILLM } from "../..";
 
-import { clampMaxWriters } from "../../internal/subagents/workerResult";
+import { clampMaxWriters, deriveAttemptId, stampWorkerAttempt } from "../../internal/subagents/workerResult";
 import { deriveOrchestrationAvailability } from "../../internal/subagents/orchestrationAvailability";
 import { phaseBWriteWorkerRunId } from "../../internal/subagents/writeRunIdentity";
 import { validateDecompositionPlan } from "../../internal/subagents/decompositionPlan";
@@ -172,6 +172,7 @@ export const delegateWriteImpl: ToolImpl = async (args, extras) => {
         snapshot.workers.map((worker: Record<string, unknown>) => ({
           ...worker,
           workerId: `w${index + 1}`,
+          attemptId: typeof worker.attemptId === "string" ? worker.attemptId : deriveAttemptId(snapshot.runId, `w${index + 1}`, typeof worker.attempt === "number" ? worker.attempt : 1),
           runId: snapshot.runId,
         })),
       ),
@@ -743,7 +744,7 @@ async function delegateWritePlanImpl(
     sessionId: extras.sessionId,
     toolCallId: extras.toolCallId,
     createdAt,
-    workers: records.map((record) => {
+    workers: records.map((record) => stampWorkerAttempt((() => {
       if (record.worker) {
         return {
           ...record.worker,
@@ -786,7 +787,7 @@ async function delegateWritePlanImpl(
         mode: record.kind === "write" ? "write" : "read",
         applyState: record.status === "pending-diff" ? "pending" : "none",
       } satisfies WorkerSnapshot;
-    }),
+    })() as WorkerSnapshot, record.worker?.runId ?? runId, record.attempt)),
     persistence: journalError
       ? { durable: false, degraded: true, error: journalError }
       : { durable: true, degraded: false },
@@ -931,6 +932,8 @@ async function delegateWritePlanImpl(
             payload: {
               workers: next.map((record) => ({
                 workerId: record.id,
+                attemptId: deriveAttemptId(record.worker?.runId ?? runId, record.id, record.attempt),
+                attempt: record.attempt,
                 runId: record.worker?.runId,
                 applyState: record.worker?.applyState,
                 title: record.objective.slice(0, 80),
@@ -1025,6 +1028,7 @@ async function delegateWritePlanImpl(
           kind: record.kind,
           status: record.status,
           attempt: record.attempt,
+          attemptId: deriveAttemptId(record.worker?.runId ?? runId, record.id, record.attempt),
           waitingReason: record.waitingReason,
           blocker: record.blocker,
           diff: record.worker?.diff,

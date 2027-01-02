@@ -163,6 +163,12 @@ export async function planDecomposition(args: {
             activeToolNames: args.activeToolNames,
             minContextTokens: args.minContextTokens,
             objective: args.objective,
+            // The planner path has its own repair retry and the
+            // deterministic multi-area fallback. A generic split here
+            // would lose area coverage from a one-subtask plan and
+            // dispatch workers for requests the fallback correctly
+            // leaves single-agent. Explicit plan dispatch splits.
+            allowDeterministicSplit: false,
           })
         : undefined;
     const repairedCount =

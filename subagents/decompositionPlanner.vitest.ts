@@ -93,12 +93,43 @@ describe("planDecomposition", () => {
     expect(planner.mock.calls[1][0].errors.length).toBeGreaterThan(0);
   });
 
+  it("one-subtask planner output stays invalid for retry and fallback, no generic split", async () => {
+    const planner = vi.fn(async () => ({
+      schemaVersion: 1,
+      objective: "Review",
+      subtasks: [task("frontend")],
+    }));
+    const result = await planDecomposition({ enabled: true, planner });
+    expect(result.mode).toBe("single-agent");
+    expect(result.decision).toBe("fallback");
+    expect(planner).toHaveBeenCalledTimes(2);
+  });
+
+  it("deterministically repairs a read-only dependency cycle instead of falling back", async () => {
+    const planner = vi.fn(async () => ({
+      schemaVersion: 1,
+      objective: "x",
+      subtasks: [task("a", ["b"]), task("b", ["a"])],
+    }));
+    const result = await planDecomposition({
+      enabled: true,
+      planner,
+    });
+    expect(result.mode).toBe("decomposed");
+    expect(result.order).toEqual(["b", "a"]);
+    expect(result.workersStarted).toBe(0);
+    expect(planner).toHaveBeenCalledTimes(1);
+  });
+
   it("invalid after repair falls back visibly, zero workers", async () => {
     const notices: string[] = [];
     const planner = vi.fn(async () => ({
       schemaVersion: 1,
       objective: "x",
-      subtasks: [task("a", ["b"]), task("b", ["a"])],
+      subtasks: [
+        { ...task("a", ["b"]), requiredReadCapabilities: ["edit_file"] },
+        task("b", ["a"]),
+      ],
     }));
     const result = await planDecomposition({
       enabled: true,
