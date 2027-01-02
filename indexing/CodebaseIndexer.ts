@@ -114,7 +114,7 @@ export class CodebaseIndexer {
   private queuedRefresh: {
     paths: string[];
     branchOverrides?: Record<string, string>;
-    options?: { localOnly?: boolean };
+    options?: { localOnly?: boolean; includePaths?: string[] };
     promise: Promise<void>;
     resolve: () => void;
     reject: (e: unknown) => void;
@@ -482,7 +482,7 @@ export class CodebaseIndexer {
     dirs: string[],
     abortSignal: AbortSignal,
     branchOverrides?: Record<string, string>,
-    options?: { localOnly?: boolean },
+    options?: { localOnly?: boolean; includePaths?: string[] },
   ): AsyncGenerator<IndexingProgressUpdate> {
     let progress = 0;
 
@@ -552,6 +552,7 @@ export class CodebaseIndexer {
         const directoryFiles: string[] = [];
         for await (const p of walkDirAsync(directory, this.ide, {
           source: "codebase indexing: refresh dirs",
+          includePaths: options?.includePaths,
         })) {
           directoryFiles.push(p);
           if (directoryFiles.length % this.filesPerBatch === 0) {
@@ -1100,7 +1101,7 @@ export class CodebaseIndexer {
     paths: string[],
     signal: AbortSignal,
     branchOverrides?: Record<string, string>,
-    options?: { localOnly?: boolean },
+    options?: { localOnly?: boolean; includePaths?: string[] },
   ): Promise<void> {
     let owner: string | null;
     try {
