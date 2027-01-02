@@ -12,6 +12,7 @@ import {
   countMessagesSinceSummary,
   resolveAutoCompactSettings,
   shouldAutoCompact,
+  summarizeOldToolOutputs,
   summarizeToolOutputText,
 } from "../util/compactionPolicy.js";
 
@@ -57,7 +58,7 @@ describe("shared compaction policy contracts", () => {
         contextPercentage: 0.95,
         messagesSinceSummary: 3,
       }),
-    ).toBe(false);
+    ).toBe(true);
     expect(shouldAutoCompact({ ...base, contextPercentage: undefined })).toBe(
       false,
     );
@@ -368,5 +369,20 @@ describe("plan switch preference shared config", () => {
       suggestPlan: true,
       planSwitchPreference: "ask",
     });
+  });
+});
+
+describe("#133 auto-compact and compression", () => {
+  const settings = resolveAutoCompactSettings(undefined);
+  it("estimates percentage from tokens when undefined and compacts heavy early", () => {
+    expect(shouldAutoCompact({ contextPercentage: undefined, settings, historyLength: 2, messagesSinceSummary: 2, estimatedTokens: 9500, effectiveWindowTokens: 10000 })).toBe(true);
+    expect(shouldAutoCompact({ contextPercentage: undefined, settings, historyLength: 20, messagesSinceSummary: 20, estimatedTokens: 1000, effectiveWindowTokens: 10000 })).toBe(false);
+  });
+  it("preserves evidence and token-aware re-expandable summary", () => {
+    const msgs: any[] = Array.from({length:6},(_,i)=>({role:"tool",content: i===0?"verified evidence file.ts:1 "+"x".repeat(5000):"y ".repeat(3000)}));
+    const r = summarizeOldToolOutputs(msgs,{keepRecent:1,maxTokens:100});
+    expect(r.messages[0].content).toContain("verified evidence");
+    expect(r.messages[1].content).toContain("re-expand reference");
+    expect(r.messages[1].content.length).toBeLessThan(900);
   });
 });

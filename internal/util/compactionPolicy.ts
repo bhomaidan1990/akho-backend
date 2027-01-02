@@ -45,20 +45,32 @@ export function resolveAutoCompactSettings(
 // Recompute share against current effective window, stored percent goes stale.
 export function shouldAutoCompact(args: {
   contextPercentage: number | undefined;
+  usedTokens?: number;
+  currentWindow?: number;
   settings: AutoCompactSettings;
   historyLength: number;
   messagesSinceSummary: number;
+  estimatedTokens?: number;
+  effectiveWindowTokens?: number;
 }): boolean {
   if (!args.settings.enabled) {
     return false;
   }
-  if (args.contextPercentage === undefined) {
+  const percentage =
+    args.usedTokens !== undefined && args.currentWindow !== undefined && Number.isFinite(args.usedTokens) && args.usedTokens >= 0 && Number.isSafeInteger(args.currentWindow) && args.currentWindow > 0
+      ? args.usedTokens / args.currentWindow
+      : args.contextPercentage ??
+        (args.estimatedTokens !== undefined &&
+        args.effectiveWindowTokens !== undefined &&
+        args.effectiveWindowTokens > 0
+          ? args.estimatedTokens / args.effectiveWindowTokens
+          : undefined);
+  if (percentage === undefined || !Number.isFinite(percentage)) return false;
+  const heavy = percentage >= Math.max(args.settings.threshold, 0.95);
+  if (!heavy && (args.historyLength < 4 || args.messagesSinceSummary < 4)) {
     return false;
   }
-  if (args.historyLength < 4 || args.messagesSinceSummary < 4) {
-    return false;
-  }
-  return args.contextPercentage >= args.settings.threshold;
+  return percentage >= args.settings.threshold;
 }
 
 export function effectiveContextPercentage(args: {
@@ -72,6 +84,7 @@ export function effectiveContextPercentage(args: {
       }
     | undefined;
   currentWindow: number | undefined;
+  storedWindow?: number;
 }): number | undefined {
   const { breakdown, currentWindow } = args;
   if (
@@ -85,6 +98,8 @@ export function effectiveContextPercentage(args: {
       (breakdown.outputReserve ?? 0);
     return required / currentWindow;
   }
+  if (args.storedWindow && currentWindow && args.storedWindow !== currentWindow) return undefined;
+  if (breakdown?.contextLength && currentWindow && breakdown.contextLength !== currentWindow) return undefined;
   return args.storedPercentage;
 }
 
@@ -108,7 +123,7 @@ export function summarizeToolOutputText(
   }
   const lines = text.split("\n");
   const marker = (omittedLines: number, omittedChars: number) =>
-    `[... older tool output summarized for context: ${omittedLines} lines / ${omittedChars} chars omitted; original output remains in chat history ...]`;
+    `[... older tool output summarized for context: ${omittedLines} lines / ${omittedChars} chars omitted; re-expand reference: original tool output in chat history, ${text.length} chars ...]`;
 
   // Reserve room for the marker, split the rest head/tail (tail gets more:
   // errors and summaries usually land at the end).
@@ -159,10 +174,15 @@ export interface SummarizeOldToolOutputsResult {
 
 export function summarizeOldToolOutputs(
   messages: ChatMessage[],
-  options?: { keepRecent?: number; maxChars?: number },
+  options?: { keepRecent?: number; maxChars?: number; maxTokens?: number },
 ): SummarizeOldToolOutputsResult {
   const keepRecent = options?.keepRecent ?? KEEP_RECENT_TOOL_OUTPUTS;
-  const maxChars = options?.maxChars ?? OLD_TOOL_OUTPUT_MAX_CHARS;
+  const maxChars = Math.min(
+    options?.maxChars ?? OLD_TOOL_OUTPUT_MAX_CHARS,
+    options?.maxTokens !== undefined
+      ? Math.max(200, options.maxTokens * 4)
+      : Number.POSITIVE_INFINITY,
+  );
 
   const toolIndexes = messages
     .map((m, i) => (m.role === "tool" ? i : -1))
@@ -179,6 +199,8 @@ export function summarizeOldToolOutputs(
       !summarizable.has(i) ||
       message.metadata?.contextRequired === true ||
       message.metadata?.reviewDiff === true ||
+      (typeof message.content === "string" &&
+        /(?:verified[^\n]{0,40}evidence|evidence[^\n]{0,40}verified|Act handoff packet)/i.test(message.content)) ||
       typeof message.content !== "string"
     ) {
       return message;

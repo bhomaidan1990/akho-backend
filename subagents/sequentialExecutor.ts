@@ -177,7 +177,7 @@ export function buildSubtaskPrompt(
     relevantFiles: subtask.files ?? [],
     context: subtask.context,
     acceptanceCriteria: subtask.acceptanceCriteria,
-    requiredReadCapabilities: subtask.requiredReadCapabilities,
+    requiredReadCapabilities: subtask.requiredReadCapabilities.length ? subtask.requiredReadCapabilities : subtask.files?.length ? ["read_file", "grep_search"] : [],
     dependencyResults,
     maxChars: workerPromptBudget(subtask.budget.contextTokens).maxChars,
   });

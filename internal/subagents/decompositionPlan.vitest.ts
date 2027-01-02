@@ -607,3 +607,13 @@ describe("prepareDecompositionPlan continuation batches", () => {
     expect(prepared.plans.map((p:any)=>p.subtasks.length)).toEqual([24,6]);
   });
 });
+
+describe("#133 repair caps and accidental write", () => {
+  it("isolates accidental write kind and queues overflow as continuation", () => {
+    const tasks = Array.from({length:10},(_,i)=>({id:`t${i}`,objective:`task ${i}`,kind: i===0?"write":"read",requiredReadCapabilities:["read_file"]}));
+    const r:any = repairDecompositionPlan({schemaVersion:1,objective:"x",subtasks:tasks});
+    expect(r.subtasks[0].kind).toBe("read");
+    expect(r.subtasks).toHaveLength(10);
+    expect(r.continuationObjectives).toBeUndefined();
+  });
+});

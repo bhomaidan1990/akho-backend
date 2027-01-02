@@ -9,18 +9,26 @@ export interface SessionChunk {
   index: number;
   count: number;
   data: string;
+  checksum?: string;
+  totalChecksum?: string;
+}
+
+export function sessionChecksum(data: string): string {
+  let hash = 0xcbf29ce484222325n;
+  for (let i = 0; i < data.length; i++) {
+    hash ^= BigInt(data.charCodeAt(i));
+    hash = (hash * 0x100000001b3n) & 0xffffffffffffffffn;
+  }
+  return hash.toString(16).padStart(16, "0");
 }
 
 export function splitSessionJson(serialized: string): SessionChunk[] {
   const count = Math.max(1, Math.ceil(serialized.length / SESSION_CHUNK_CHARS));
-  return Array.from({ length: count }, (_, index) => ({
-    index,
-    count,
-    data: serialized.slice(
-      index * SESSION_CHUNK_CHARS,
-      (index + 1) * SESSION_CHUNK_CHARS,
-    ),
-  }));
+  const totalChecksum = sessionChecksum(serialized);
+  return Array.from({ length: count }, (_, index) => {
+    const data = serialized.slice(index * SESSION_CHUNK_CHARS, (index + 1) * SESSION_CHUNK_CHARS);
+    return { index, count, data, checksum: sessionChecksum(data), totalChecksum };
+  });
 }
 
 export function sessionChunkAt(
@@ -31,15 +39,8 @@ export function sessionChunkAt(
   if (!Number.isInteger(index) || index < 0 || index >= count) {
     throw new Error(`Invalid session chunk index ${index}`);
   }
-  return {
-    index,
-    count,
-    data: serialized.slice(
-      index * SESSION_CHUNK_CHARS,
-      (index + 1) * SESSION_CHUNK_CHARS,
-    ),
-    total: serialized.length,
-  };
+  const data = serialized.slice(index * SESSION_CHUNK_CHARS, (index + 1) * SESSION_CHUNK_CHARS);
+  return { index, count, data, checksum: sessionChecksum(data), total: serialized.length };
 }
 
 interface SaveTransfer {
@@ -47,13 +48,14 @@ interface SaveTransfer {
   count: number;
   parts: Map<number, string>;
   chars: number;
-  startedAt: number;
+  updatedAt: number;
+  totalChecksum?: string;
 }
 
 interface LoadTransfer {
   sessionId: string;
   serialized: string;
-  startedAt: number;
+  updatedAt: number;
 }
 
 export class SessionTransfers {
@@ -80,10 +82,12 @@ export class SessionTransfers {
   }
 
   get pendingTransfers(): number {
+    this.pruneExpired();
     return this.saves.size + this.loads.size;
   }
 
   get pendingCharCount(): number {
+    this.pruneExpired();
     return this.pendingChars;
   }
 
@@ -116,10 +120,17 @@ export class SessionTransfers {
     ) {
       throw new Error("Invalid session chunk");
     }
+    if ((chunk.checksum !== undefined && chunk.checksum !== sessionChecksum(chunk.data)) || (chunk.totalChecksum !== undefined && !/^[0-9a-f]{16}$/.test(chunk.totalChecksum))) {
+      throw new Error("Session chunk checksum mismatch");
+    }
     this.pruneExpired();
     let entry = this.saves.get(transferId);
     if (entry && entry.sessionId !== sessionId) {
       throw new Error("Session chunk transfer belongs to another session");
+    }
+    if (entry && chunk.totalChecksum && entry.totalChecksum && entry.totalChecksum !== chunk.totalChecksum) {
+      this.releaseSave(transferId);
+      throw new Error("Session chunk checksum mismatch");
     }
     if (entry && entry.count !== chunk.count) {
       this.releaseSave(transferId);
@@ -138,7 +149,8 @@ export class SessionTransfers {
         count: chunk.count,
         parts: new Map(),
         chars: 0,
-        startedAt: this.now(),
+        updatedAt: this.now(),
+        totalChecksum: chunk.totalChecksum,
       };
       this.saves.set(transferId, entry);
     } else if (this.pendingChars + chunk.data.length > this.maxPendingChars) {
@@ -147,6 +159,8 @@ export class SessionTransfers {
         "Session transfer memory limit reached; try saving again shortly",
       );
     }
+    entry.totalChecksum ??= chunk.totalChecksum;
+    entry.updatedAt = this.now();
     entry.parts.set(chunk.index, chunk.data);
     entry.chars += chunk.data.length;
     this.pendingChars += chunk.data.length;
@@ -158,6 +172,10 @@ export class SessionTransfers {
     const serialized = Array.from({ length: entry.count }, (_, i) =>
       entry!.parts.get(i),
     ).join("");
+    if (entry.totalChecksum && entry.totalChecksum !== sessionChecksum(serialized)) {
+      this.releaseSave(transferId);
+      throw new Error("Session chunk checksum mismatch");
+    }
     this.releaseSave(transferId);
     return { sessionId, serialized };
   }
@@ -204,10 +222,11 @@ export class SessionTransfers {
           "Session transfer memory limit reached; try loading again shortly",
         );
       }
-      entry = { sessionId, serialized, startedAt: this.now() };
+      entry = { sessionId, serialized, updatedAt: this.now() };
       this.loads.set(transferId, entry);
       this.pendingChars += serialized.length;
     }
+    entry.updatedAt = this.now();
     const part = sessionChunkAt(entry.serialized, index);
     if (index === part.count - 1) {
       this.releaseLoad(transferId);
@@ -231,10 +250,10 @@ export class SessionTransfers {
   private pruneExpired(): void {
     const now = this.now();
     for (const [id, entry] of this.saves) {
-      if (now - entry.startedAt > this.ttlMs) this.releaseSave(id);
+      if (now - entry.updatedAt > this.ttlMs) this.releaseSave(id);
     }
     for (const [id, entry] of this.loads) {
-      if (now - entry.startedAt > this.ttlMs) this.releaseLoad(id);
+      if (now - entry.updatedAt > this.ttlMs) this.releaseLoad(id);
     }
   }
 
@@ -250,5 +269,29 @@ export class SessionTransfers {
     if (!entry) return;
     this.pendingChars -= entry.serialized.length;
     this.loads.delete(transferId);
+  }
+}
+
+export class SessionSaveQueue {
+  private tails = new Map<string, Promise<void>>();
+
+  get pendingSessions(): number {
+    return this.tails.size;
+  }
+
+  async run<T>(sessionId: string, task: () => Promise<T>): Promise<T> {
+    const previous = this.tails.get(sessionId) ?? Promise.resolve();
+    let release!: () => void;
+    const current = new Promise<void>((resolve) => (release = resolve));
+    this.tails.set(sessionId, current);
+    await previous.catch(() => undefined);
+    try {
+      return await task();
+    } finally {
+      release();
+      if (this.tails.get(sessionId) === current) {
+        this.tails.delete(sessionId);
+      }
+    }
   }
 }

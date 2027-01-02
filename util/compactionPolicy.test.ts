@@ -2,6 +2,7 @@ import { ChatMessage } from "../index.js";
 import {
   countMessagesSinceSummary,
   resolveAutoCompactSettings,
+  effectiveContextPercentage,
   shouldAutoCompact,
   summarizeOldToolOutputs,
   summarizeToolOutputText,
@@ -77,6 +78,15 @@ describe("shouldAutoCompact", () => {
         messagesSinceSummary: 20,
       }),
     ).toBe(false);
+  });
+});
+
+describe("window change recompute", () => {
+  it("recomputes against current window, stale stored percent ignored", () => {
+    const settings = resolveAutoCompactSettings(undefined);
+    expect(shouldAutoCompact({ contextPercentage: 0.1, usedTokens: 9000, currentWindow: 10000, settings, historyLength: 20, messagesSinceSummary: 20 })).toBe(true);
+    expect(shouldAutoCompact({ contextPercentage: 0.99, usedTokens: 1000, currentWindow: 10000, settings, historyLength: 20, messagesSinceSummary: 20 })).toBe(false);
+    expect(effectiveContextPercentage({ storedPercentage: 0.99, storedWindow: 8000, currentWindow: 32000 })).toBeUndefined();
   });
 });
 

@@ -22,6 +22,12 @@ describe("phaseBWriteWorkerRunId", () => {
     ).toBe(4);
   });
 
+  it("separates retry attempts, attempt 1 keeps legacy id", () => {
+    expect(phaseBWriteWorkerRunId("d1", "task-b", 1)).toBe(phaseBWriteWorkerRunId("d1", "task-b"));
+    expect(phaseBWriteWorkerRunId("d1", "task-b", 2)).not.toBe(phaseBWriteWorkerRunId("d1", "task-b", 1));
+    expect(() => phaseBWriteWorkerRunId("d1", "task-b", 0)).toThrow(/attempt/);
+  });
+
   it("rejects malformed or oversized identities", () => {
     expect(() => phaseBWriteWorkerRunId("../escape", "task-1")).toThrow(
       /parent dispatch id is invalid/,

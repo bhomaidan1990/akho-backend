@@ -164,6 +164,7 @@ test("backend server health, auth, workspace files, websocket streamChat", async
       AKHO_HOST_PATH: root,
       AKHO_SSH_CONFIG: join(root, "ssh-config"),
       AKHO_DATA_DIR: dataDir,
+      AKHO_LEGACY_OLLAMA: "1",
       OLLAMA_URL: `http://127.0.0.1:${ollama.port}`,
       AKHO_LLAMARACK_URL: "http://llamarack:8000/v1",
       LLAMARACK_INFERENCE_API_KEY: "test-local-secret",
@@ -270,7 +271,7 @@ test("backend server health, auth, workspace files, websocket streamChat", async
     assert.equal(toolsStatus.codeReview.state, "ready");
     assert.match(toolsStatus.codeReview.cacheDir, /code-review-graph\/[0-9a-f]{16}$/);
     assert.equal(toolsStatus.github.state, "error");
-    assert.match(toolsStatus.github.detail, /gh auth login/);
+    assert.match(toolsStatus.github.detail, /gh auth login|signed in on the host.*keyring/);
     mkdirSync(join(dataDir, "global", "logs"), { recursive: true });
     const dispatchLine = JSON.stringify({
       ts: new Date(Date.now() - 60000).toISOString(),

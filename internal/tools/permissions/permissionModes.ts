@@ -151,6 +151,7 @@ export type PermissionReason =
   | "autonomous-auto"
   | "autonomous-not-opted-in"
   | "mcp-pinning-ask"
+  | "mcp-indeterminate-ask"
   | "edit-diff-review"
   | "invalid-mode-ask"
   | "invalid-policy-deny"
@@ -178,6 +179,7 @@ export const PERMISSION_REASONS: readonly PermissionReason[] = [
   "autonomous-auto",
   "autonomous-not-opted-in",
   "mcp-pinning-ask",
+  "mcp-indeterminate-ask",
   "edit-diff-review",
   "invalid-mode-ask",
   "invalid-policy-deny",
@@ -224,12 +226,16 @@ export interface PermissionInput {
   mcpScope?: McpPermissionScope;
   isMcp?: boolean;
   readonly?: boolean;
+  mcpValidationStatus?: "valid" | "invalid" | "indeterminate";
 }
 
 export function classifyToolRisk(
   toolName: string,
-  opts: { isMcp?: boolean; readonly?: boolean } = {},
+  opts: { isMcp?: boolean; readonly?: boolean; args?: Record<string, unknown> } = {},
 ): ToolRisk {
+  if (toolName === "delegate_status") {
+    return opts.args?.action === "cancel" || opts.args?.action === "retry" ? "write" : "read";
+  }
   const risk = toolRisk(toolName, opts);
   return risk === "unknown" && opts.readonly === true && !opts.isMcp
     ? "read"
@@ -424,6 +430,9 @@ export function decidePermission(input: PermissionInput): PermissionDecision {
   );
   if (matching.some((rule) => rule.decision === "deny")) {
     return decide("disabled", "remembered-deny");
+  }
+  if (input.isMcp && input.mcpValidationStatus === "indeterminate") {
+    return decide("allowedWithPermission", "mcp-indeterminate-ask");
   }
   const askOutsideAutonomous =
     toolSetting(input.toolName)?.askOutsideAutonomous === true;
