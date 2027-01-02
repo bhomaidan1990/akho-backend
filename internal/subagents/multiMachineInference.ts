@@ -18,6 +18,7 @@ export interface InferenceDevice {
   vramFreeMiB?: number;
   vramTotalMiB?: number;
   observedAt?: number;
+  lastHeartbeat?: number;
 }
 export interface InferenceModel {
   id: string;
