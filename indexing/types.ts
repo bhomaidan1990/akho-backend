@@ -21,6 +21,7 @@ export interface CodebaseIndex {
     results: RefreshIndexResults,
     markComplete: MarkCompleteCallback,
     repoName: string | undefined,
+    options?: { localOnly?: boolean },
   ): AsyncGenerator<IndexingProgressUpdate>;
 }
 
