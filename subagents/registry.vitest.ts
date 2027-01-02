@@ -185,6 +185,20 @@ describe("AsyncRunRegistry (issue 442)", () => {
     expect(events).toHaveLength(0);
   });
 
+  test("required durable claim without key or journal fails closed gap-C", () => {
+    const events: any[] = [];
+    let starts = 0;
+    const start = () => { starts++; return new Promise<WorkerRunSnapshot>(() => undefined); };
+    expect(() => new AsyncRunRegistry({ journal: fakeJournal(events) as never }).launch({
+      requireDurableClaim: true, workerIds: ["w1"], start, cancelWorker: () => true,
+    })).toThrow(/durable idempotency key/);
+    expect(() => new AsyncRunRegistry().launch({
+      requireDurableClaim: true, idempotencyKey: "s:t", workerIds: ["w1"], start, cancelWorker: () => true,
+    })).toThrow(/without a journal/);
+    expect(starts).toBe(0);
+    expect(events).toHaveLength(0);
+  });
+
   test("cross-process race claims idempotency key exactly once gap-C", async () => {
     const { execFile, execFileSync } = await import("node:child_process");
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "registry-xp-"));

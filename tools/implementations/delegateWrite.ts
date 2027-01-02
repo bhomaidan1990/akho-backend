@@ -183,6 +183,7 @@ export const delegateWriteImpl: ToolImpl = async (args, extras) => {
       : undefined;
   const ref = asyncRunRegistry.launch({
     idempotencyKey,
+    requireDurableClaim: true,
     workerIds: tasks.map((_task, index) => `w${index + 1}`),
     parentSessionId: extras.sessionId,
     start: execute,
@@ -592,6 +593,11 @@ async function delegateWritePlanImpl(
     },
   ];
 
+  if (!(typeof meta.runId === "string" && meta.runId) && !extras.toolCallId) {
+    return blocked(
+      "Write plan dispatch requires a stable runId or tool call identity for its durable claim; duplicate execution cannot be ruled out without one. No workers started and no files changed.",
+    );
+  }
   const availability = deriveOrchestrationAvailability(
     extras.config.experimental ?? {},
   );
