@@ -101,12 +101,15 @@ function evidenceGroup(
   pathValue: string,
   lineValues: string[],
   uri: string,
+  explicitRange?: { startLine: number; endLine: number },
 ): SearchGroup | undefined {
   const path = safeRelativePath(pathValue);
-  const lineNumbers = lineValues.flatMap((line) => {
-    const match = line.match(/^\s*(\d+)(?::|-)/);
-    return match ? [Number(match[1])] : [];
-  });
+  const lineNumbers = explicitRange
+    ? [explicitRange.startLine, explicitRange.endLine]
+    : lineValues.flatMap((line) => {
+        const match = line.match(/^\s*(\d+)(?::|-)/);
+        return match ? [Number(match[1])] : [];
+      });
   if (!path || lineNumbers.length === 0) return undefined;
 
   const snippet = lineValues.slice(0, 12).join("\n").slice(0, 900);
@@ -141,6 +144,10 @@ function evidenceGroups(item: ContextItem, directory: string): SearchGroup[] {
       relativePath,
       snippet.split("\n"),
       uri,
+      {
+        startLine: Number(lineRange[1]),
+        endLine: Number(lineRange[2]),
+      },
     );
     return group ? [group] : [];
   }
