@@ -39,4 +39,6 @@ jobs:
           curl -fsS http://127.0.0.1:18080/healthz
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/api/workspaces)" = "401"
           curl -fsS -H "Authorization: Bearer ci-token" http://127.0.0.1:18080/api/workspaces
+          test "$(docker exec akho-backend-ci printenv AKHO_PLUGINS_SHA)" = "455e63da2443849fd49534bededbeaf64a18641a"
+          test "$(docker exec akho-backend-ci git -C /app/plugins/akho rev-parse HEAD)" = "455e63da2443849fd49534bededbeaf64a18641a"
           docker rm -f akho-backend-ci
