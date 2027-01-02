@@ -39,6 +39,7 @@ import {
   PoolRequirement,
   ReservationManager,
   requirementFromSnapshot,
+  DEFAULT_WORKER_LEASE_MS,
 } from "../internal/subagents/admission";
 import type { CapacitySnapshot } from "../internal/subagents/capacityTelemetry";
 
@@ -78,6 +79,7 @@ export type SubtaskRunner = (args: {
   repair?: { errors: string[] };
   signal: AbortSignal;
   onWorkerSnapshot?: (worker: WorkerSnapshot) => void;
+  onHeartbeat?: () => void;
 }) => Promise<SubtaskRunOutcome>;
 
 /**
@@ -96,6 +98,7 @@ export interface AdmissionOptions {
   perRunLimit?: number;
   globalLimit?: number;
   globalManager?: ReservationManager;
+  leaseMs?: number;
   requirementsFor?: (subtask: DecompositionSubtask) => PoolRequirement[];
   prepareRequirementsFor?: (
     subtask: DecompositionSubtask,
@@ -176,8 +179,8 @@ export class SequentialPlanExecutor {
   private readonly controllers = new Map<string, AbortController>();
   private readonly admission?: AdmissionOptions;
   private readonly runId: string;
-  currentFence?: () => boolean;
-  private readonly runReservations = new ReservationManager();
+  private readonly runReservations: ReservationManager;
+  private readonly leaseRenewals = new Map<string, () => void>();
   private readonly capacityWaiting = new Map<string, string>();
   private readonly preparedAdmission = new Map<string, PoolRequirement[]>();
   private readonly inFlightBudget = {
@@ -211,6 +214,9 @@ export class SequentialPlanExecutor {
     this.modelId = args.modelId;
     this.onRepairHistory = args.onRepairHistory;
     this.admission = args.admission;
+    this.runReservations = new ReservationManager({
+      leaseMs: args.admission?.leaseMs ?? DEFAULT_WORKER_LEASE_MS,
+    });
     for (const task of args.plan.subtasks) {
       const history = (args.initialRepairHistory ?? []).filter(
         (entry) => entry.subtaskId === task.id,
@@ -250,7 +256,7 @@ export class SequentialPlanExecutor {
       if (!record || isTerminalSubtaskStatus(record.status)) {
         continue;
       }
-      if (record.status === "running") {
+      if (record.status === "running" || record.status === "verifying" || record.status === "unknown") {
         record.waitingReason = undefined;
         continue;
       }
@@ -323,7 +329,8 @@ export class SequentialPlanExecutor {
     if (
       !record ||
       !isTerminalSubtaskStatus(record.status) ||
-      record.status === "completed"
+      record.status === "completed" ||
+      record.status === "unknown"
     ) {
       return this.synthesis();
     }
@@ -519,6 +526,17 @@ export class SequentialPlanExecutor {
     this.emit();
   }
 
+  private leaseExpired(holderId: string): void {
+    const id = holderId.split(":attempt-")[0];
+    const record = this.records.get(id);
+    if (record && !isTerminalSubtaskStatus(record.status)) {
+      this.controllers.get(id)?.abort();
+      record.status = "unknown";
+      record.decisionReason = "Worker lease expired without heartbeat; outcome unknown, never completed.";
+      record.result = emptyWorkerResult("blocked", record.decisionReason, [record.decisionReason]);
+    }
+  }
+
   private requirementsFor(id: string): PoolRequirement[] {
     const subtask = this.plan.subtasks.find((task) => task.id === id);
     const pools = (this.admission?.pools ?? [])
@@ -541,7 +559,7 @@ export class SequentialPlanExecutor {
   private tryAdmit(
     id: string,
     requirements: PoolRequirement[] = this.requirementsFor(id),
-  ): { ok: true; release: () => void } | { ok: false; waitReason: string } {
+  ): { ok: true; release: () => void; renew: () => void; isCurrent: () => boolean } | { ok: false; waitReason: string } {
     const holder = `${id}:attempt-${(this.records.get(id)?.attempt ?? 0) + 1}`;
     const perRunRequirements = [
       ...requirements,
@@ -554,13 +572,22 @@ export class SequentialPlanExecutor {
           ]
         : []),
     ];
-    const perRun = this.runReservations.tryAcquire(holder, perRunRequirements);
+    const leaseMs = this.admission?.leaseMs ?? DEFAULT_WORKER_LEASE_MS;
+    const onExpire = () => this.leaseExpired(holder);
+    const perRun = this.runReservations.tryAcquire(holder, perRunRequirements, { leaseMs, priority: "background", onExpire });
     if (!perRun.ok) {
       return { ok: false, waitReason: perRun.waitReason };
     }
     const globalManager = this.admission?.globalManager;
     if (!globalManager) {
-      return { ok: true, release: () => perRun.reservation.release() };
+      return {
+        ok: true,
+        release: () => perRun.reservation.release(),
+        renew: () => {
+          if (!perRun.reservation.renew()) perRun.reservation.release();
+        },
+        isCurrent: () => perRun.reservation.checkGeneration(perRun.reservation.generation),
+      };
     }
     const globalRequirements = [
       ...requirements,
@@ -573,7 +600,7 @@ export class SequentialPlanExecutor {
           ]
         : []),
     ];
-    const global = globalManager.tryAcquire(holder, globalRequirements);
+    const global = globalManager.tryAcquire(holder, globalRequirements, { leaseMs, priority: "background", onExpire });
     if (!global.ok) {
       perRun.reservation.release();
       return { ok: false, waitReason: global.waitReason };
@@ -584,6 +611,24 @@ export class SequentialPlanExecutor {
         global.reservation.release();
         perRun.reservation.release();
       },
+      renew: () => {
+        const globalCurrent = global.reservation.renew();
+        const perRunCurrent = perRun.reservation.renew();
+        if (!globalCurrent || !perRunCurrent) {
+          global.reservation.release();
+          perRun.reservation.release();
+        }
+      },
+      isCurrent: () =>
+        global.reservation.checkGeneration(global.reservation.generation) &&
+        perRun.reservation.checkGeneration(perRun.reservation.generation),
+    };
+  }
+
+  private startLeaseHeartbeat(id: string, renew: () => void): () => void {
+    this.leaseRenewals.set(id, renew);
+    return () => {
+      this.leaseRenewals.delete(id);
     };
   }
 
@@ -612,9 +657,11 @@ export class SequentialPlanExecutor {
       const admitted = this.tryAdmit(id, requirements);
       if (admitted.ok) {
         this.capacityWaiting.delete(id);
+        const stopHeartbeat = this.startLeaseHeartbeat(id, admitted.renew);
         try {
-          await this.executeOne(id, isRetry);
+          await this.executeOne(id, isRetry, admitted.isCurrent);
         } finally {
+          stopHeartbeat();
           admitted.release();
         }
         return;
@@ -695,10 +742,12 @@ export class SequentialPlanExecutor {
         }
         this.capacityWaiting.delete(id);
         started = true;
+        const stopHeartbeat = this.startLeaseHeartbeat(id, admitted.renew);
         const promise = (async () => {
           try {
-            await this.executeOne(id);
+            await this.executeOne(id, false, admitted.isCurrent);
           } finally {
+            stopHeartbeat();
             admitted.release();
             running.delete(id);
             this.schedulerWake?.();
@@ -741,7 +790,7 @@ export class SequentialPlanExecutor {
     await Promise.all([...running.values()]);
   }
 
-  private async executeOne(id: string, isRetry = false): Promise<void> {
+  private async executeOne(id: string, isRetry = false, fence?: () => boolean): Promise<void> {
     const subtask = this.plan.subtasks.find((task) => task.id === id);
     const record = this.records.get(id);
     if (!subtask || !record || isTerminalSubtaskStatus(record.status)) {
@@ -856,14 +905,20 @@ export class SequentialPlanExecutor {
         pendingRepair = undefined;
       };
       for (;;) {
+        if (fence && !fence()) {
+          record.status = "unknown";
+          record.decisionReason = "Worker lease expired without heartbeat; outcome unknown, never completed.";
+          record.result = emptyWorkerResult("blocked", record.decisionReason, [record.decisionReason]);
+          break;
+        }
         this.workersStarted++;
         const attemptSubtask = repairErrors
           ? this.repairSubtask(effective)
           : effective;
         let outcome: SubtaskRunOutcome;
         const fenceToken = { live: true };
-        const fence = () => fenceToken.live && !controller.signal.aborted;
-        this.currentFence = fence;
+        const attemptFence = () =>
+          fenceToken.live && !controller.signal.aborted && (fence?.() ?? true);
         try {
           outcome = await this.runSubtask({
             subtask: attemptSubtask,
@@ -872,9 +927,10 @@ export class SequentialPlanExecutor {
               : prompt,
             attempt: record.attempt,
             attemptId: deriveRepairAttemptId(this.runId, id, record.attempt, record.repairTurns),
-            fence,
+            fence: attemptFence,
             repair: repairErrors ? { errors: repairErrors } : undefined,
             signal: controller.signal,
+            onHeartbeat: () => this.leaseRenewals.get(id)?.(),
           });
         } catch (error) {
           const message =
@@ -891,7 +947,6 @@ export class SequentialPlanExecutor {
           };
         } finally {
           fenceToken.live = false;
-          if (this.currentFence === fence) this.currentFence = undefined;
         }
         const outcomeAttempt = parseAttemptId(outcome.worker?.attemptId ?? (outcome.result as { attemptId?: string }).attemptId);
         if (outcomeAttempt && (outcomeAttempt.runId !== this.runId || outcomeAttempt.workerId !== id || outcomeAttempt.attempt !== record.attempt || outcomeAttempt.repairTurn !== record.repairTurns)) {
@@ -912,10 +967,25 @@ export class SequentialPlanExecutor {
         this.addUsage(outcome.usage);
         Object.assign(outcome.result, { taskId: id, attemptId: deriveRepairAttemptId(this.runId, id, record.attempt, record.repairTurns) });
         if (outcome.worker) stampWorkerAttempt(outcome.worker, this.runId, record.attempt, deriveRepairAttemptId(this.runId, id, record.attempt, record.repairTurns));
+        if (fence && !fence()) {
+          record.status = "unknown";
+          record.decisionReason = "Worker lease expired without heartbeat; outcome unknown, never completed.";
+          record.result = emptyWorkerResult("blocked", record.decisionReason, [record.decisionReason]);
+          Object.assign(record.result, { taskId: id, attemptId: deriveRepairAttemptId(this.runId, id, record.attempt, record.repairTurns) });
+          break;
+        }
         record.result = outcome.result;
 
         if (controller.signal.aborted) {
           finishRepair("blocked", outcome);
+          if ((record.status as string) === "unknown") {
+            record.result = emptyWorkerResult(
+              "blocked",
+              record.decisionReason ?? "Worker lease expired; outcome unknown, never completed.",
+              [record.decisionReason ?? "Worker lease expired; outcome unknown."],
+            );
+            break;
+          }
           record.status = "cancelled";
           record.result = emptyWorkerResult(
             "cancelled",
@@ -1087,7 +1157,8 @@ export function createPhaseASubtaskRunner(deps: {
   minContextTokens?: number;
   onWorkerSnapshot?: (worker: WorkerSnapshot) => void;
 }): SubtaskRunner {
-  return async ({ subtask, prompt, attempt, attemptId, fence, signal, onWorkerSnapshot }) => {
+  return async ({ subtask, prompt, attempt, attemptId, fence, signal, onWorkerSnapshot, onHeartbeat }) => {
+    let lastProgress = "";
     const assignment = deps.modelForSubtask?.(subtask);
     const workerLlm = assignment?.llm ?? deps.llm;
     const tools: Tool[] = workerToolDefinitions(
@@ -1119,6 +1190,11 @@ export function createPhaseASubtaskRunner(deps: {
       onSnapshot: (snapshot) => {
         const worker = snapshot.workers[0];
         if (worker) {
+          const progress = `${worker.status}:${worker.toolsCalled.length}:${worker.tokensUsed}:${worker.contextTokens}`;
+          if (progress !== lastProgress && (worker.status === "running" || worker.status === "verifying")) {
+            lastProgress = progress;
+            onHeartbeat?.();
+          }
           if (assignment?.routing) {
             worker.routing = assignment.routing;
           }

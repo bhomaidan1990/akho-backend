@@ -141,6 +141,69 @@ describe("LocalDelegationAdapter", () => {
     expect(states).toContain("completed");
   });
 
+  it("heartbeat only on verified external liveness gap-D", async () => {
+    let heartbeats = 0;
+    let waits = 0;
+    const adapter = new LocalDelegationAdapter(async (tool: string) => {
+      if (tool === "spawn_task") return { task_id: "ext-live" };
+      if (tool === "task_status") return { state: "running" };
+      if (tool === "wait_task") return ++waits === 1 ? { state: "running" } : { state: "completed", result: "done" };
+      throw new Error(tool);
+    }, {}, { onHeartbeat: () => heartbeats++, heartbeatIntervalMs: 10 });
+    const request = { kind: "summarization" as const, prompt: "sum", risk: "low" as const };
+    await adapter.submit("w-live", request);
+    await expect(adapter.wait("w-live", request, 1000)).resolves.toMatchObject({ ok: true, text: "done" });
+    expect(heartbeats).toBeGreaterThanOrEqual(2);
+
+    let deadHeartbeats = 0;
+    const dead = new LocalDelegationAdapter(async (tool: string) => {
+      if (tool === "spawn_task") return { task_id: "ext-dead" };
+      if (tool === "task_status") throw new Error("connection refused");
+      if (tool === "wait_task") return { state: "running" };
+      if (tool === "cancel_task") return {};
+      throw new Error(tool);
+    }, {}, { onHeartbeat: () => deadHeartbeats++, heartbeatIntervalMs: 10 });
+    await dead.submit("w-dead", request);
+    const outcome = await dead.wait("w-dead", request, 1000);
+    expect(outcome.ok).toBe(false);
+    expect(outcome.state).not.toBe("completed");
+    expect(deadHeartbeats).toBe(1);
+  });
+
+  it("fences spawn_task window and cancels external task gap-D", async () => {
+    let current = true;
+    const states: string[] = [];
+    const callTool = vi.fn(async (tool: string) => {
+      if (tool === "spawn_task") { current = false; return { task_id: "ext-fence" }; }
+      return {};
+    });
+    const adapter = new LocalDelegationAdapter(callTool, { onState: (_w, state) => states.push(state) }, { fence: () => current });
+    await expect(adapter.submit("w-fence", { kind: "summarization", prompt: "sum", risk: "low" })).rejects.toThrow("spawn_task window");
+    expect(callTool).toHaveBeenCalledWith("cancel_task", { task_id: "ext-fence" });
+    expect(states).toContain("interrupted");
+    expect(states).not.toContain("completed");
+    const refused = new LocalDelegationAdapter(callTool, {}, { fence: () => false });
+    await expect(refused.submit("w-refused", { kind: "summarization", prompt: "sum", risk: "low" })).rejects.toThrow("before spawn_task");
+  });
+
+  it("lease expiry during wait never publishes completed gap-D", async () => {
+    let current = true;
+    const states: string[] = [];
+    const callTool = vi.fn(async (tool: string) => {
+      if (tool === "list_backends") return { backends: ["local"] };
+      if (tool === "spawn_task") return { task_id: "ext-wait-fence" };
+      if (tool === "wait_task") { current = false; return { state: "completed", result: "summary text" }; }
+      return {};
+    });
+    const adapter = new LocalDelegationAdapter(callTool, { onState: (_w, state) => states.push(state) }, { fence: () => current });
+    const request = { kind: "summarization" as const, prompt: "sum", risk: "low" as const, backend: "local" };
+    await adapter.submit("w-wait-fence", request);
+    const outcome = await adapter.wait("w-wait-fence", request);
+    expect(outcome.ok).toBe(false);
+    expect(outcome.state).toBe("interrupted");
+    expect(states).not.toContain("completed");
+  });
+
   it("accepts the plain text task id returned by local-swarm-mcp", async () => {
     const callTool = vi.fn(async (tool: string) => {
       if (tool === "spawn_task") {
@@ -369,6 +432,32 @@ describe("local delegation gate and recovery", () => {
     expect(granted).toBe(true);
     expect(reservations.activeCount("local-delegation:local-swarm-mcp")).toBe(1);
     release();
+  });
+
+  it("local gate lease expiry fences holder before replacement gap-D", async () => {
+    let fakeNow = 1000;
+    const reservations = new ReservationManager({ leaseMs: 90, now: () => fakeNow });
+    const gate = new LocalDelegationGate(reservations, 1);
+    const first = await gate.acquire("background");
+    expect(first.isCurrent()).toBe(true);
+    let replacementGranted = false;
+    const queued = gate.acquire("background").then((release) => {
+      replacementGranted = true;
+      return release;
+    });
+    await Promise.resolve();
+    expect(replacementGranted).toBe(false);
+    fakeNow += 10000;
+    expect(reservations.expireLeases()).toHaveLength(1);
+    expect(first.signal.aborted).toBe(true);
+    expect(first.isCurrent()).toBe(false);
+    const replacement = await queued;
+    expect(replacementGranted).toBe(true);
+    expect(gate.snapshot().active).toBe(1);
+    expect(first()).toBe(false);
+    expect(gate.snapshot().active).toBe(1);
+    replacement();
+    expect(gate.snapshot().active).toBe(0);
   });
 
   it("maxConcurrent is consistent for active work and pool capacity", async () => {

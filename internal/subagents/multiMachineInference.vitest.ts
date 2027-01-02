@@ -390,6 +390,56 @@ describe("MultiMachineInferenceRegistry", () => {
     await Promise.all([hold, aged, lateUi]);
     expect(order2).toEqual(["aged", "late-ui"]);
   });
+  it("fleet lease expiry while remote task active fences completion gap-D", async () => {
+    const r = new MultiMachineInferenceRegistry();
+    r.upsert({ ...ep("only", 0, 1), capacity: 1 });
+    let fakeNow = 1000;
+    const admission = new ReservationManager({ leaseMs: 90, now: () => fakeNow });
+    const scheduler = new FleetScheduler(r, admission, new ConversationAffinityStore());
+    let leaseSignal: AbortSignal | undefined;
+    let started!: () => void;
+    const startedPromise = new Promise<void>((resolve) => { started = resolve; });
+    const first = scheduler.schedule(
+      { priority: "background", idempotent: true },
+      "remote-a",
+      async (_route, signal) => {
+        leaseSignal = signal;
+        started();
+        await new Promise((resolve) => {
+          signal?.addEventListener("abort", resolve, { once: true });
+          setTimeout(resolve, 500);
+        });
+        return "late-result";
+      },
+    );
+    await startedPromise;
+    fakeNow += 10000;
+    await expect(first).rejects.toThrow(/lease expired/i);
+    expect(leaseSignal?.aborted).toBe(true);
+    const replacement = await scheduler.schedule(
+      { priority: "background", idempotent: true },
+      "remote-b",
+      async () => "replacement-result",
+    );
+    expect(replacement.result).toBe("replacement-result");
+    scheduler.dispose();
+  });
+
+  it("fleet grant isCurrent checks lease generation time, not only abort gap-D", async () => {
+    const r = new MultiMachineInferenceRegistry();
+    r.upsert({ ...ep("only", 0, 1), capacity: 1 });
+    let fakeNow = 1000;
+    const admission = new ReservationManager({ leaseMs: 90, now: () => fakeNow });
+    const scheduler = new FleetScheduler(r, admission, new ConversationAffinityStore());
+    const grant = await scheduler.acquire({ priority: "background", idempotent: true }, "grant-a");
+    expect(grant.isCurrent()).toBe(true);
+    fakeNow += 10000;
+    expect(grant.signal.aborted).toBe(false);
+    expect(grant.isCurrent()).toBe(false);
+    grant.release();
+    scheduler.dispose();
+  });
+
   it("affinity pins endpoint device instance model, concurrent sessions, TTL disconnect migration", async () => {
     const r = new MultiMachineInferenceRegistry();
     const endpoint = (id: string, latencyMs: number) => ({
