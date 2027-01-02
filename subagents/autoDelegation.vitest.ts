@@ -1244,6 +1244,7 @@ describe("auto delegation context messages", () => {
       JSON.parse(assistant.toolCalls?.[0].function?.arguments ?? "{}"),
     ).toEqual({ plan: dispatchedPlan });
     expect(tool.toolCallId).toBe("auto-delegation-test1");
+    expect(tool.metadata).toEqual({ contextRequired: true });
     expect(tool.content).not.toBe(result.contextText);
     expect(tool.content).not.toContain("Result budgeted");
     expect(parseWorkerRunSnapshot(tool.content)).toBeDefined();
