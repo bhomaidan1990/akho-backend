@@ -496,6 +496,49 @@ function findActionCapability(
   return requireRecord(actionEntry, "action capability");
 }
 
+function validateSelectedBackend(
+  request: AgentReachResearchRequest,
+  capability: Record<string, any>,
+  browserBacked: boolean,
+): void {
+  const backends = Array.isArray(capability.backends)
+    ? capability.backends.filter((value: unknown) => typeof value === "string")
+    : [];
+  if (request.channel === "reddit" && (
+    request.action === "search" || request.action === "read"
+  )) {
+    if (browserBacked) {
+      if (!backends.includes("opencli")) {
+        throw new AgentReachFailure(
+          "CLI_CAPABILITY_MISMATCH",
+          "The pinned Reddit action no longer exposes the approved OpenCLI backend.",
+        );
+      }
+    } else if (!Array.isArray(capability.public_web) || !capability.public_web.length) {
+      throw new AgentReachFailure(
+        "CLI_CAPABILITY_MISMATCH",
+        "The pinned Reddit action no longer exposes its public-web route.",
+      );
+    }
+    return;
+  }
+  if (request.channel === "reddit" && request.action === "subreddit") {
+    if (!backends.includes("opencli")) {
+      throw new AgentReachFailure(
+        "CLI_CAPABILITY_MISMATCH",
+        "The pinned Reddit subreddit action no longer exposes OpenCLI.",
+      );
+    }
+    return;
+  }
+  if (!backends.length) {
+    throw new AgentReachFailure(
+      "CLI_CAPABILITY_MISMATCH",
+      "The pinned Agent-Reach action has no declared execution backend.",
+    );
+  }
+}
+
 function validateCapabilityParameters(
   action: Action,
   capability: Record<string, any>,
@@ -526,6 +569,15 @@ function validateCapabilityParameters(
       throw new AgentReachFailure(
         "CLI_CAPABILITY_MISMATCH",
         "The pinned Agent-Reach action schema no longer matches Akho's expected " + name + " argument.",
+      );
+    }
+  }
+  if (["search", "subreddit", "hot"].includes(action)) {
+    const limit = params.get("limit") as Record<string, any> | undefined;
+    if (!limit || limit.type !== "int" || limit.required === true) {
+      throw new AgentReachFailure(
+        "CLI_CAPABILITY_MISMATCH",
+        "The pinned Agent-Reach action no longer exposes an optional integer limit.",
       );
     }
   }
@@ -793,6 +845,7 @@ export async function executeAgentReachResearch(
     request.action,
   );
   validateCapabilityParameters(request.action, capability);
+  validateSelectedBackend(request, capability, browserNeeded);
 
   let useBrowser = browserNeeded;
   if (
