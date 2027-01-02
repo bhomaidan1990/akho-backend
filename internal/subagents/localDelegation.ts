@@ -1,3 +1,5 @@
+import { createHash, randomUUID } from "node:crypto";
+
 import { globalAdmissionManager, ReservationManager } from "./admission";
 
 export type DelegationTaskKind =
@@ -470,6 +472,7 @@ export class LocalDelegationAdapter {
   private static readonly sharedCancelRequested = new Set<string>();
   private static readonly sharedPersistenceErrors = new Map<string, string>();
   private static readonly sharedCancelInflight = new Map<string, Promise<boolean>>();
+  private static readonly sharedSubmissionOutcomes = new Map<string, { submission: "not-submitted" | "submitted" | "unknown"; cancelConfirmed?: boolean }>();
 
   private readonly submitted = new Map<string, string>();
   private readonly fingerprints = new Map<string, string>();
@@ -479,6 +482,7 @@ export class LocalDelegationAdapter {
   private readonly persistenceErrors = new Map<string, string>();
   private readonly cancelInflight = new Map<string, Promise<boolean>>();
   private readonly submissionOutcomes = new Map<string, { submission: "not-submitted" | "submitted" | "unknown"; cancelConfirmed?: boolean }>();
+  private readonly instanceId = randomUUID();
 
   constructor(
     private readonly callTool: McpToolCaller,
@@ -524,6 +528,12 @@ export class LocalDelegationAdapter {
     return this.options.scopeId
       ? LocalDelegationAdapter.sharedCancelInflight
       : this.cancelInflight;
+  }
+
+  private outcomesMap(): Map<string, { submission: "not-submitted" | "submitted" | "unknown"; cancelConfirmed?: boolean }> {
+    return this.options.scopeId
+      ? LocalDelegationAdapter.sharedSubmissionOutcomes
+      : this.submissionOutcomes;
   }
 
   private safeState(
@@ -587,6 +597,13 @@ export class LocalDelegationAdapter {
         ),
       );
     }
+    if (this.outcomesMap().get(key)?.submission === "unknown") {
+      return Promise.reject(
+        new Error(
+          "Delegated submission outcome unknown; duplicate submission refused, verify external state before any retry.",
+        ),
+      );
+    }
     const eligibility = classifyDelegationEligibility(request);
     if (!eligibility.eligible) {
       return Promise.reject(new Error(eligibility.reason));
@@ -607,14 +624,14 @@ export class LocalDelegationAdapter {
   ): Promise<string> {
     const key = this.key(workerId);
     if (this.options.fence && !this.options.fence()) {
-      this.submissionOutcomes.set(key, { submission: "not-submitted" });
+      this.outcomesMap().set(key, { submission: "not-submitted" });
       this.safeState(workerId, "interrupted", "Worker lease expired before spawn_task; outcome unknown, never completed.");
       throw new Error("Worker lease expired before spawn_task; outcome unknown, never completed.");
     }
     try {
       assertExternalFenceCurrent(this.options.fencingToken, this.options.currentGeneration?.(), "submit");
     } catch (error) {
-      this.submissionOutcomes.set(key, { submission: "not-submitted" });
+      this.outcomesMap().set(key, { submission: "not-submitted" });
       this.safeState(workerId, "interrupted", error instanceof Error ? error.message : String(error));
       throw error;
     }
@@ -627,14 +644,14 @@ export class LocalDelegationAdapter {
       throw new Error(`Swarm backend ${request.backend} is not available.`);
     }
     if (this.options.fence && !this.options.fence()) {
-      this.submissionOutcomes.set(key, { submission: "not-submitted" });
+      this.outcomesMap().set(key, { submission: "not-submitted" });
       this.safeState(workerId, "interrupted", "Worker lease expired in spawn_task window; outcome unknown, never completed.");
       throw new Error("Worker lease expired in spawn_task window; outcome unknown, never completed.");
     }
     try {
       assertExternalFenceCurrent(this.options.fencingToken, this.options.currentGeneration?.(), "submit");
     } catch (error) {
-      this.submissionOutcomes.set(key, { submission: "not-submitted" });
+      this.outcomesMap().set(key, { submission: "not-submitted" });
       this.safeState(workerId, "interrupted", error instanceof Error ? error.message : String(error));
       throw error;
     }
@@ -646,6 +663,16 @@ export class LocalDelegationAdapter {
       backend: request.backend,
       max_tokens: request.maxTokens ?? 1024,
       temperature: request.temperature ?? 0.2,
+      idempotency_key: createHash("sha256")
+        .update([
+          this.options.scopeId ?? this.options.fencingToken?.holderId ?? this.instanceId,
+          workerId,
+          request.backend,
+          request.prompt,
+          String(request.maxTokens ?? 1024),
+          String(request.temperature ?? 0.2),
+        ].join("\n"))
+        .digest("hex"),
         ...(this.options.fencingToken ? { fencing_token: this.options.fencingToken } : {}),
       }),
     );
@@ -656,14 +683,14 @@ export class LocalDelegationAdapter {
         new Promise((_, reject) => setTimeout(() => reject(new Error("Delegated submission timed out, manual review required.")), this.options.submitTimeoutMs ?? 30000)),
       ]);
     } catch (error) {
-      this.submissionOutcomes.set(key, { submission: "unknown" });
+      this.outcomesMap().set(key, { submission: "unknown" });
       void spawnPromise.then(async (late) => {
         const lateId = fieldFromToolResult(late, "task_id") || fieldFromToolResult(late, "id");
         if (lateId) {
           this.registerExternal(workerId, lateId);
           try { this.hooks.onExternalId?.(workerId, lateId); } catch { /* recovery reads journal claim */ }
           const cancelled = await this.cancelExternal(lateId);
-          this.submissionOutcomes.set(key, { submission: "submitted", cancelConfirmed: cancelled });
+          this.outcomesMap().set(key, { submission: "submitted", cancelConfirmed: cancelled });
         }
       }).catch(() => undefined);
       throw error;
@@ -674,7 +701,7 @@ export class LocalDelegationAdapter {
       fieldFromToolResult(result, "id") ||
       (/^[A-Za-z0-9_-]{1,200}$/.test(plainTaskId) ? plainTaskId : "");
     if (!externalTaskId || externalTaskId.length > 200) {
-      this.submissionOutcomes.set(key, { submission: "unknown" });
+      this.outcomesMap().set(key, { submission: "unknown" });
       this.safeState(
         workerId,
         "interrupted",
@@ -683,13 +710,22 @@ export class LocalDelegationAdapter {
       throw new Error("Delegated submission returned no external task id.");
     }
     this.registerExternal(workerId, externalTaskId);
-    this.submissionOutcomes.set(key, { submission: "submitted" });
-    if (this.options.fence && !this.options.fence()) {
+    this.outcomesMap().set(key, { submission: "submitted" });
+    let staleError: Error | undefined;
+    try {
+      assertExternalFenceCurrent(this.options.fencingToken, this.options.currentGeneration?.(), "submit");
+    } catch (error) {
+      staleError = error instanceof Error ? error : new Error(String(error));
+    }
+    if (staleError || (this.options.fence && !this.options.fence())) {
       const cancelled = await this.cancelExternal(externalTaskId);
-      this.submissionOutcomes.set(key, { submission: "submitted", cancelConfirmed: cancelled });
+      this.outcomesMap().set(key, { submission: "submitted", cancelConfirmed: cancelled });
       if (cancelled) this.cancelledSet().add(key);
-      this.safeState(workerId, "interrupted", "Worker lease expired in spawn_task window; external task cancellation attempted, outcome unknown, never completed.");
-      throw new Error("Worker lease expired in spawn_task window; outcome unknown, never completed.");
+      const reason = staleError
+        ? `${staleError.message} External task cancellation attempted, outcome unknown, never completed.`
+        : "Worker lease expired in spawn_task window; external task cancellation attempted, outcome unknown, never completed.";
+      this.safeState(workerId, "interrupted", reason);
+      throw new Error(reason);
     }
     try {
       this.hooks.onExternalId?.(workerId, externalTaskId);
@@ -699,7 +735,7 @@ export class LocalDelegationAdapter {
         error instanceof Error ? error.message : String(error),
       );
       const cancelled = await this.cancelExternal(externalTaskId);
-      this.submissionOutcomes.set(key, { submission: "submitted", cancelConfirmed: cancelled });
+      this.outcomesMap().set(key, { submission: "submitted", cancelConfirmed: cancelled });
       if (cancelled) this.cancelledSet().add(key);
       this.safeState(
         workerId,
@@ -712,7 +748,7 @@ export class LocalDelegationAdapter {
     }
     if (this.cancelRequestedSet().has(key) || this.cancelledSet().has(key)) {
       const cancelled = await this.cancelExternal(externalTaskId);
-      this.submissionOutcomes.set(key, { submission: "submitted", cancelConfirmed: cancelled });
+      this.outcomesMap().set(key, { submission: "submitted", cancelConfirmed: cancelled });
       if (cancelled) {
         this.cancelledSet().add(key);
         this.safeState(workerId, "cancelled", "Akho cancelled the worker.");
@@ -1052,8 +1088,8 @@ export class LocalDelegationAdapter {
         reason: message,
         provenance: "local-swarm-mcp",
         externalTaskId: this.externalTaskId(workerId),
-        submission: this.submissionOutcomes.get(key)?.submission ?? (this.externalTaskId(workerId) ? "submitted" : "unknown"),
-        cancelConfirmed: this.submissionOutcomes.get(key)?.cancelConfirmed,
+        submission: this.outcomesMap().get(key)?.submission ?? (this.externalTaskId(workerId) ? "submitted" : "unknown"),
+        cancelConfirmed: this.outcomesMap().get(key)?.cancelConfirmed,
         state: cancelled
           ? "cancelled"
           : /uncertain|manual review|journal|persist/i.test(message)

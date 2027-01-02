@@ -774,6 +774,41 @@ describe("external fencing #96", () => {
       });
     }
   });
+  it("spawn_task carries a stable idempotency_key for the same submission", async () => {
+    const seen: any[] = [];
+    const make = () => new LocalDelegationAdapter(async (tool, args) => {
+      if (tool === "list_backends") return { backends: [{ name: "alpha" }] };
+      seen.push(args); return { task_id: "ext-idem" };
+    }, {}, { scopeId: "run-idem:attempt-1" });
+    await make().submit("w-idem", { ...req });
+    await make().submit("w-idem", { ...req });
+    expect(seen).toHaveLength(1);
+    expect(typeof seen[0].idempotency_key).toBe("string");
+    expect(seen[0].idempotency_key.length).toBeGreaterThan(16);
+  });
+  it("unknown spawn outcome refuses blind resubmission, no second spawn_task", async () => {
+    let spawns = 0;
+    const adapter = new LocalDelegationAdapter(async (tool) => {
+      if (tool === "list_backends") return { backends: [{ name: "alpha" }] };
+      spawns++; throw new Error("connection closed after dispatch");
+    }, {}, { scopeId: "run-unknown:attempt-1" });
+    await expect(adapter.submit("w-unknown", { ...req })).rejects.toThrow(/connection closed/);
+    await expect(adapter.submit("w-unknown", { ...req })).rejects.toThrow(/unknown|duplicate/i);
+    expect(spawns).toBe(1);
+  });
+  it("generation change during spawn_task cancels late external task, outcome unknown", async () => {
+    let generation = 1;
+    const calls: string[] = [];
+    const adapter = new LocalDelegationAdapter(async (tool) => {
+      calls.push(tool);
+      if (tool === "list_backends") return { backends: [{ name: "alpha" }] };
+      if (tool === "spawn_task") { generation = 2; return { task_id: "ext-late-gen" }; }
+      if (tool === "task_status") return { state: "cancelled" };
+      return {};
+    }, {}, { fencingToken: { holderId: "h1", generation: 1 }, currentGeneration: () => generation });
+    await expect(adapter.submit("w-late-gen", { ...req })).rejects.toThrow(/unknown|Stale/i);
+    expect(calls).toContain("cancel_task");
+  });
   it("uncertain durable state refuses duplicate submission", async () => {
     const adapter = new LocalDelegationAdapter(async () => ({}), {}, { durableState: { uncertain: true } });
     await expect(adapter.submit("w-uncertain", { ...req })).rejects.toThrow(/duplicate submission refused/);
