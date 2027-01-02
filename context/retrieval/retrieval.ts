@@ -438,58 +438,106 @@ export async function retrieveContextItemsFromEmbeddings(
 
   const referenceResults: Chunk[] = [];
   const referenceFailures: Array<{ name: string; reason: string }> = [];
+  const skippedReferenceScopes: Array<{ name: string; reason: string }> = [];
   if (referenceResolution.ready.length && referenceNFinal > 0) {
-    const perCorpusNFinal = Math.max(
-      1,
-      Math.ceil(referenceNFinal / referenceResolution.ready.length),
-    );
-    const perReferenceNRetrieve = useReranking
-      ? options?.nRetrieve || 2 * perCorpusNFinal
-      : perCorpusNFinal;
-
-    for (const corpus of referenceResolution.ready) {
-      const scopes = corpus.includePaths?.length
+    const scopeGroups = referenceResolution.ready.map((corpus) => ({
+      corpus,
+      scopes: corpus.includePaths?.length
         ? corpus.includePaths.map((relativePath) =>
             joinPathsToUri(corpus.indexDirectory, relativePath),
           )
-        : [corpus.indexDirectory];
+        : [corpus.indexDirectory],
+    }));
+    const totalScopes = scopeGroups.reduce(
+      (total, group) => total + group.scopes.length,
+      0,
+    );
+    const maxScopeQueries = Math.min(
+      32,
+      Math.max(Math.floor(referenceNFinal), scopeGroups.length),
+    );
+    const selectedScopes: Array<{
+      corpus: ResolvedPinnedReferenceCorpus;
+      scope: string;
+    }> = [];
+    // Round-robin across corpora so a single repository with many permitted
+    // directories cannot crowd every other approved repository out.
+    for (
+      let depth = 0;
+      selectedScopes.length < maxScopeQueries;
+      depth++
+    ) {
+      let advanced = false;
+      for (const group of scopeGroups) {
+        const scope = group.scopes[depth];
+        if (!scope) continue;
+        selectedScopes.push({ corpus: group.corpus, scope });
+        advanced = true;
+        if (selectedScopes.length >= maxScopeQueries) break;
+      }
+      if (!advanced) break;
+    }
+
+    if (selectedScopes.length < totalScopes) {
+      const omitted = totalScopes - selectedScopes.length;
+      skippedReferenceScopes.push({
+        name: "Pinned reference scope budget",
+        reason:
+          omitted +
+          " additional permitted directory scope(s) were not queried in this turn; narrow the configured includePaths or run a more focused retrieval.",
+      });
+    }
+
+    const basePerScope = Math.floor(
+      Math.floor(referenceNFinal) / Math.max(1, selectedScopes.length),
+    );
+    const remainder =
+      Math.floor(referenceNFinal) % Math.max(1, selectedScopes.length);
+
+    for (let index = 0; index < selectedScopes.length; index++) {
+      const { corpus, scope } = selectedScopes[index];
       const perScopeNFinal = Math.max(
         1,
-        Math.ceil(perCorpusNFinal / scopes.length),
+        basePerScope + (index < remainder ? 1 : 0),
       );
-      for (const scope of scopes) {
-        const referenceTag = {
-          directory: corpus.indexDirectory,
-          branch: corpus.indexTag,
-        };
-        const referencePipeline = new pipelineType({
-          ...pipelineOptions,
-          nFinal: perScopeNFinal,
-          nRetrieve: useReranking
-            ? Math.max(perScopeNFinal, Math.ceil(perReferenceNRetrieve / scopes.length))
-            : perScopeNFinal,
+      const perScopeNRetrieve = useReranking
+        ? Math.max(
+            perScopeNFinal,
+            Math.ceil(
+              (options?.nRetrieve || 2 * referenceNFinal) /
+                selectedScopes.length,
+            ),
+          )
+        : perScopeNFinal;
+      const referenceTag = {
+        directory: corpus.indexDirectory,
+        branch: corpus.indexTag,
+      };
+      const referencePipeline = new pipelineType({
+        ...pipelineOptions,
+        nFinal: perScopeNFinal,
+        nRetrieve: perScopeNRetrieve,
+        tags: [referenceTag],
+        filterDirectory: scope,
+      });
+      try {
+        const scopedResults = await referencePipeline.run({
           tags: [referenceTag],
+          query: extras.fullInput,
+          includeEmbeddings,
           filterDirectory: scope,
+          indexOnly: true,
         });
-        try {
-          const scopedResults = await referencePipeline.run({
-            tags: [referenceTag],
-            query: extras.fullInput,
-            includeEmbeddings,
-            filterDirectory: scope,
-            indexOnly: true,
-          });
-          referenceResults.push(...scopedResults);
-        } catch (error) {
-          referenceFailures.push({
-            name: corpus.name,
-            reason:
-              "indexed retrieval failed for " +
-              scope +
-              ": " +
-              String(error).replace(/[\r\n]+/g, " ").slice(0, 180),
-          });
-        }
+        referenceResults.push(...scopedResults);
+      } catch (error) {
+        referenceFailures.push({
+          name: corpus.name,
+          reason:
+            "indexed retrieval failed for " +
+            scope +
+            ": " +
+            String(error).replace(/[\\r\\n]+/g, " ").slice(0, 180),
+        });
       }
     }
   }
@@ -530,6 +578,7 @@ export async function retrieveContextItemsFromEmbeddings(
   const skippedItems = skippedReferenceContext([
     ...referenceResolution.skipped,
     ...referenceFailures,
+    ...skippedReferenceScopes,
   ]);
 
   return [
