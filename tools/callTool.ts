@@ -64,16 +64,11 @@ import {
   type McpErrorRecord,
 } from "../internal/tools/operations";
 import { redactSecrets } from "../internal/util/errorReport";
-import {
-  ContinueError,
-  ContinueErrorReason,
-} from "../internal/util/errors";
-import {
-  describeError,
-  errorLogLine,
-} from "../internal/util/errorReport";
+import { ContinueError, ContinueErrorReason } from "../internal/util/errors";
+import { describeError, errorLogLine } from "../internal/util/errorReport";
 import { canParseUrl } from "../util/url";
 import { BuiltInToolNames } from "../internal/tools/builtIn";
+import { executeTool } from "../modules/capabilities/execution/ToolExecutor";
 import {
   createWebActivityTracker,
   type WebActivityMetrics,
@@ -147,6 +142,22 @@ import { readJson } from "../util/safeFetch";
 import { resolveToolOutputCompressionSettings } from "../compression/settings";
 import { coerceArgsToSchema, parseToolCallArgs } from "./parseArgs";
 
+import {
+  decodeMCPToolUri,
+  encodeMCPToolUri,
+} from "../modules/capabilities/execution/ToolDispatcher";
+import {
+  recordAndMark,
+  type LedgerMarkedError,
+} from "../modules/capabilities/execution/ToolExecutionJournal";
+import {
+  capMcpErrorText,
+  cancellationError,
+  isAbortFailure,
+} from "../modules/capabilities/execution/ToolResultProcessor";
+
+export { decodeMCPToolUri, encodeMCPToolUri };
+
 async function callHttpTool(
   url: string,
   args: any,
@@ -176,86 +187,6 @@ async function callHttpTool(
   return data.output;
 }
 
-export function encodeMCPToolUri(mcpId: string, toolName: string): string {
-  return `mcp://${encodeURIComponent(mcpId)}/${encodeURIComponent(toolName)}`;
-}
-
-export function decodeMCPToolUri(uri: string): [string, string] | null {
-  const url = new URL(uri);
-  if (url.protocol !== "mcp:") {
-    return null;
-  }
-  return [
-    decodeURIComponent(url.hostname),
-    decodeURIComponent(url.pathname).slice(1), // to remove leading '/'
-  ];
-}
-
-const MCP_ERROR_TEXT_CAP = 4000;
-
-function capMcpErrorText(text: string): string {
-  const redacted = redactSecrets(text);
-  return redacted.length <= MCP_ERROR_TEXT_CAP
-    ? redacted
-    : `${redacted.slice(0, MCP_ERROR_TEXT_CAP)}... [MCP error text truncated, original ${redacted.length} chars]`;
-}
-
-type LedgerMarkedError = Error & {
-  mcpLedgerRecorded?: boolean;
-  /** User cancellation: never recorded, never loop-counted. */
-  mcpCancellation?: boolean;
-};
-
-/**
- * Record one MCP tool failure in the failure ledger (issue #436) and
- * mark the error so the outer callTool catch does not record it a
- * second time. Field names only, never argument values. A ledger
- * failure never changes the tool error being thrown.
- */
-function recordAndMark(
-  error: Error,
-  input: McpToolFailureLedgerInput,
-): LedgerMarkedError {
-  try {
-    recordMcpToolFailure(input);
-  } catch {
-    // Diagnostics must never break the run it observes.
-  }
-  const marked = error as LedgerMarkedError;
-  marked.mcpLedgerRecorded = true;
-  return marked;
-}
-
-/**
- * Cancellation is not a tool failure: no ledger event, no loop
- * count, no MCP error classification. The mark tells the outer
- * callTool catch to leave the error unrecorded. The duplicate
- * guard is armed separately by the caller when a dispatched
- * side-effecting call may already have executed.
- */
-function cancellationError(toolName: string): LedgerMarkedError {
-  const error = new Error(
-    `MCP tool call cancelled: "${toolName}" was aborted before it completed.`,
-  ) as LedgerMarkedError;
-  error.name = "AbortError";
-  error.mcpCancellation = true;
-  return error;
-}
-
-function isAbortFailure(signal?: AbortSignal): boolean {
-  // Only the caller signal counts as user cancellation. An
-  // AbortError raised by the server or by a disconnect, with the
-  // caller signal intact, is a real failure and stays recorded.
-  return signal?.aborted === true;
-}
-
-/**
- * Identity trust from the configured tool registry: a server is
- * known when a configured MCP tool belongs to it, a tool is known
- * when the exact server and tool pair is configured. Model-supplied
- * names that match nothing configured stay untrusted and are stored
- * as one-way placeholders by the ledger.
- */
 function knownMcpIdentity(
   configTools: Tool[],
   serverId: string | undefined,
@@ -1694,7 +1625,7 @@ export async function callBuiltInTool(
 // Handles calls for core/non-client tools
 // Returns an error context item if the tool call fails
 // Note: Edit tool is handled on client
-export async function callTool(
+async function callToolInner(
   tool: Tool,
   toolCall: ToolCall,
   extras: ToolExtras,
@@ -1714,7 +1645,11 @@ export async function callTool(
         )
       : undefined;
   if (webTracker) {
-    extras = { ...extras, fetch: webTracker.fetch, recordWebBytes: webTracker.record };
+    extras = {
+      ...extras,
+      fetch: webTracker.fetch,
+      recordWebBytes: webTracker.record,
+    };
     extras.onWebActivity?.({
       toolCallId: toolCall.id,
       webActivity: webTracker.snapshot(),
@@ -2322,4 +2257,17 @@ export async function callTool(
       ...(webTracker ? { webActivity: webTracker.finish(e) } : {}),
     };
   }
+}
+
+
+export async function callTool(
+  tool: Tool,
+  toolCall: ToolCall,
+  extras: ToolExtras,
+): ReturnType<typeof callToolInner> {
+  return executeTool(
+    tool.function.name,
+    () => callToolInner(tool, toolCall, extras),
+    extras.onToolExecutionEvent,
+  );
 }

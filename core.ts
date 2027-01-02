@@ -47,8 +47,6 @@ import {
 import { classifyOperation } from "./internal/tools/operations";
 import {
   argsFingerprint,
-  authorizeToolExecution,
-  decideToolAuthorization,
   forgetSessionToolAuthorization,
   getSessionToolAuthorization,
   PERMISSION_MODES,
@@ -212,6 +210,14 @@ import { AgentLifecycle } from "./modules/agents/AgentLifecycle";
 import { AgentRuntime } from "./modules/agents/AgentRuntime";
 import { AgentSession } from "./modules/agents/AgentSession";
 import { ConversationService } from "./modules/agents/ConversationService";
+import { authorizeCapabilityTool } from "./modules/capabilities/execution/ToolAuthorization";
+import {
+  runCapabilityLifecycle,
+  type AuthorizedDecision,
+} from "./modules/capabilities/lifecycle";
+import { CapabilityRegistry } from "./modules/capabilities/registry";
+import { makeCapabilityId } from "./modules/capabilities/types";
+import type { PermissionDecision } from "./internal/tools/permissions/permissionModes";
 
 function unavailableTool(name: string) {
   return {
@@ -2048,6 +2054,7 @@ export class Core {
       permissionMode === "autonomous" ||
       freshAuthorization?.autonomousOptedIn === true ||
       (freshAuthorization === undefined && bound?.autonomousOptedIn === true);
+    let capabilityDecision: AuthorizedDecision | undefined;
     {
       let targetTool;
       let toolArgs: Record<string, unknown> | undefined;
@@ -2158,7 +2165,7 @@ export class Core {
           definitionFingerprint: argsFingerprint(definition),
         };
       }
-      const decision = decideToolAuthorization({
+      const authorization = authorizeCapabilityTool({
         sessionMode: bound?.sessionMode,
         toolModeAccess:
           freshAuthorization?.toolModeAccess ?? bound?.toolModeAccess,
@@ -2181,9 +2188,7 @@ export class Core {
         readonly: tool.readonly,
         uri: tool.uri,
         isMcp: Boolean(mcpTool),
-      });
-      const execution = authorizeToolExecution(
-        decision,
+        },
         sessionId && toolArgs
           ? {
               sessionId,
@@ -2193,6 +2198,8 @@ export class Core {
             }
           : undefined,
       );
+      capabilityDecision = authorization.authorized;
+      const execution = authorization;
       if (!execution.allowed) {
         return gateFailure(
           execution.reason === "approval-required"
@@ -2249,20 +2256,48 @@ export class Core {
       });
 
     try {
-      if (!sessionId) return await run();
-      return await recordOperation(
-        sessionId,
-        toolCall,
-        {
-          effect: classifyOperation({
-            name: tool.function.name,
-            uri: tool.uri,
-            readonly: tool.readonly,
-          }),
-          taskId,
+      const lifecycle = await runCapabilityLifecycle({
+        registry: new CapabilityRegistry(),
+        discover: async () =>
+          [...config.tools, tool].map((candidate) => ({
+            id: makeCapabilityId(
+              "tool",
+              candidate.uri?.startsWith("mcp://") ? "mcp-server" : "builtin",
+              candidate.function.name,
+            ),
+            kind: "tool" as const,
+            name: candidate.function.name,
+            provenance: {
+              source: candidate.uri?.startsWith("mcp://")
+                ? ("mcp-server" as const)
+                : ("builtin" as const),
+            },
+            scope: { type: "global" as const },
+            status: "enabled" as const,
+            validation: { state: "valid" as const, diagnostics: [] },
+          })),
+        kind: "tool",
+        name: tool.function.name,
+        decision: capabilityDecision,
+        execute: async () => {
+          if (!sessionId) return run();
+          return recordOperation(
+            sessionId,
+            toolCall,
+            {
+              effect: classifyOperation({
+                name: tool.function.name,
+                uri: tool.uri,
+                readonly: tool.readonly,
+              }),
+              taskId,
+            },
+            run,
+          );
         },
-        run,
-      );
+      });
+      if (!lifecycle.ok) return gateFailure(lifecycle.reason, true);
+      return lifecycle.value;
     } finally {
       registration.dispose();
     }
