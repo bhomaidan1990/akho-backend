@@ -120,6 +120,37 @@ export const experimentalConfigYamlSchema = z.object({
   /** Auto-compaction threshold percent of usable context, 50-95 (default 80). */
   autoCompactThresholdPercent: z.number().min(50).max(95).optional(),
   directMcpToolsMaxTokens: z.number().int().min(0).optional(),
+  /** Explicit, local-only cross-repository retrieval; refresh is manual. */
+  referenceCorpora: z
+    .array(
+      z.object({
+        name: z.string().trim().min(1).max(80),
+        repositoryUrl: z
+          .string()
+          .url()
+          .max(512)
+          .refine((value) => {
+            try {
+              const url = new URL(value);
+              return (
+                url.protocol === "https:" &&
+                !url.username &&
+                !url.password &&
+                !url.search &&
+                !url.hash
+              );
+            } catch {
+              return false;
+            }
+          }, "repositoryUrl must be a canonical HTTPS URL without credentials"),
+        localPath: z.string().trim().min(1).max(1024),
+        commit: z.string().regex(/^[a-f0-9]{40}$/i),
+        license: z.string().trim().min(1).max(80),
+        refreshPolicy: z.literal("manual").optional(),
+      }),
+    )
+    .max(16)
+    .optional(),
   /** Capability-based model routing for chat selection, off by default. */
   enableModelRouting: z.boolean().optional(),
   /** Routing trace and explanation, independent of routing. False suppresses both. */
