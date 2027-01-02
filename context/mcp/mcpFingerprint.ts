@@ -269,7 +269,7 @@ function canonicalInference(server: Record<string, unknown>): string | undefined
         return { capacity: item.capacity ?? null, id: item.id ?? null, name: item.name ?? null, parallelSlots: item.parallelSlots ?? null, resourceId: item.resourceId ?? null, vramFreeMiB: item.vramFreeMiB ?? null, vramTotalMiB: item.vramTotalMiB ?? null };
       }).sort((a, b) => String(a.id).localeCompare(String(b.id)))
     : null;
-  return JSON.stringify({ capacity: inference.capacity ?? null, deviceId: inference.deviceId ?? null, devices, endpointId: inference.endpointId ?? null, instanceId: inference.instanceId ?? null, kind: inference.kind ?? null, modelId: inference.modelId ?? null, parallelSlots: inference.parallelSlots ?? null });
+  return JSON.stringify({ capacity: inference.capacity ?? null, deviceId: inference.deviceId ?? null, devices, endpointId: inference.endpointId ?? null, instanceId: inference.instanceId ?? null, kind: inference.kind ?? null, backend: inference.backend ?? null, modelId: inference.modelId ?? null, parallelSlots: inference.parallelSlots ?? null });
 }
 
 function canonicalHeaders(server: Record<string, unknown>): string[] {
