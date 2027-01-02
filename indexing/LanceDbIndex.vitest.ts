@@ -71,6 +71,50 @@ test("cached files share one fragment per batch and compact without losing rows"
   db.close();
 });
 
+test("one unavailable pinned repository does not suppress another repository's vector results", async () => {
+  const { index, files, tag, branch, update } = await setup(
+    "partial-reference-failure-test",
+  );
+  await update(tag, { compute: files.slice(0, 2) });
+  await update(branch, { compute: files.slice(2) });
+
+  const retrieveForTag = vi.spyOn(index as any, "_retrieveForTag");
+  retrieveForTag.mockImplementation(async (target: IndexTag, ...args: any[]) => {
+    if (target.branch === "unavailable@commit") {
+      throw new Error("stale reference index");
+    }
+    const original = retrieveForTag.getMockImplementation();
+    if (!original) throw new Error("missing original retrieval implementation");
+    return original(target, ...args);
+  });
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    const results = await index.retrieve(
+      "reference test",
+      4,
+      [
+        {
+          directory: tag.directory,
+          branch: "unavailable@commit",
+          artifactId: index.artifactId,
+        },
+        { ...tag, artifactId: index.artifactId },
+        { ...branch, artifactId: index.artifactId },
+      ],
+      undefined,
+    );
+    expect(results.length).toBeGreaterThan(0);
+    expect(results.every((result) => result.filepath.startsWith(tag.directory))).toBe(true);
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining("unavailable@commit"),
+      expect.any(Error),
+    );
+  } finally {
+    warn.mockRestore();
+    retrieveForTag.mockRestore();
+  }
+});
+
 test("each branch keeps its own rows until the file is deleted", async () => {
   const { index, files, tag, branch, update, markComplete } =
     await setup("lifecycle-test");
