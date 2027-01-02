@@ -1,6 +1,12 @@
 import { createHash } from "node:crypto";
+import { isAbsolute, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
-import type { IDE } from "../../index.js";
+import type { ContextItem } from "../../index.js";
+import {
+  retrieveContextItemsFromEmbeddings,
+  type CodebaseRetrievalExtras,
+} from "./retrieval.js";
 
 const SEARCH_TIMEOUT_MS = 1_500;
 const MAX_RESULTS_PER_REPOSITORY = 4;
@@ -20,6 +26,7 @@ interface SearchGroup {
   startLine: number;
   endLine: number;
   snippet: string;
+  uri: string;
 }
 
 interface RepositoryEvidence {
@@ -29,6 +36,12 @@ interface RepositoryEvidence {
   groups: SearchGroup[];
   hashes: Map<string, string>;
 }
+
+type ContextRetriever = (
+  extras: CodebaseRetrievalExtras,
+  options: { nFinal: number },
+  filterDirectory: string | undefined,
+) => Promise<ContextItem[]>;
 
 function withTimeout<T>(
   operation: Promise<T>,
@@ -58,7 +71,16 @@ export function buildTaskEvidenceQuery(prompt: string): string {
     .sort((a, b) => b[1] - a[1] || b[0].length - a[0].length)
     .slice(0, 12)
     .map(([token]) => token)
-    .join("|");
+    .join(" ");
+}
+
+function localPath(value: string): string | undefined {
+  try {
+    if (value.startsWith("file:")) return fileURLToPath(value);
+    return isAbsolute(value) ? value : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function safeRelativePath(value: string): string | undefined {
@@ -74,94 +96,93 @@ function safeRelativePath(value: string): string | undefined {
   return normalized;
 }
 
-function parseSearchGroups(raw: string): SearchGroup[] {
-  const groups: Array<{ path: string; lines: string[] }> = [];
-  let current: { path: string; lines: string[] } | undefined;
-  const flush = () => {
-    if (current) groups.push(current);
-    current = undefined;
+function evidenceGroup(item: ContextItem, directory: string): SearchGroup | undefined {
+  const uri = item.uri?.value;
+  if (typeof uri !== "string" || item.hidden) return undefined;
+  const rootPath = localPath(directory);
+  const sourcePath = localPath(uri);
+  if (!rootPath || !sourcePath) return undefined;
+
+  const path = safeRelativePath(relative(resolve(rootPath), resolve(sourcePath)));
+  const lineRange = item.name.match(/\((\d+)-(\d+)\)$/);
+  if (!path || !lineRange) return undefined;
+
+  const snippet = item.content
+    .replace(/^\s*```[^\n]*\n/, "")
+    .replace(/\n```\s*$/, "")
+    .slice(0, 900);
+  if (!snippet.trim()) return undefined;
+
+  return {
+    path,
+    startLine: Number(lineRange[1]),
+    endLine: Number(lineRange[2]),
+    snippet,
+    uri,
   };
-
-  for (const line of raw.split(/\r?\n/)) {
-    if (line.startsWith("./")) {
-      flush();
-      current = { path: line.slice(2).trim(), lines: [] };
-    } else if (current && line !== "--") {
-      current.lines.push(line);
-    }
-  }
-  flush();
-
-  return groups.flatMap(({ path: rawPath, lines }) => {
-    const file = safeRelativePath(rawPath);
-    const lineNumbers = lines.flatMap((line) => {
-      const match = line.match(/^\s*(\d+)(?::|-)/);
-      return match ? [Number(match[1])] : [];
-    });
-    if (!file || lineNumbers.length === 0) return [];
-    return [{
-      path: file,
-      startLine: Math.min(...lineNumbers),
-      endLine: Math.max(...lineNumbers),
-      snippet: lines.slice(0, 12).join("\n").slice(0, 900),
-    }];
-  }).slice(0, MAX_RESULTS_PER_REPOSITORY);
 }
 
-
 async function repositoryEvidence(
-  ide: IDE,
+  extras: CodebaseRetrievalExtras,
   directory: string,
   query: string,
+  retrieve: ContextRetriever,
 ): Promise<RepositoryEvidence | undefined> {
-  const [raw, branchValue, repositoryValue, revisionValue] = await Promise.all([
+  const [branchValue, repositoryValue, revisionValue, items] = await Promise.all([
+    withTimeout(extras.ide.getBranch(directory), SEARCH_TIMEOUT_MS, "").catch(() => ""),
+    withTimeout(extras.ide.getRepoName(directory), SEARCH_TIMEOUT_MS, undefined).catch(() => undefined),
     withTimeout(
-      ide.getSearchResults(query, MAX_RESULTS_PER_REPOSITORY, directory),
-      SEARCH_TIMEOUT_MS,
-      "",
-    ).catch(() => ""),
-    withTimeout(ide.getBranch(directory), SEARCH_TIMEOUT_MS, "").catch(() => ""),
-    withTimeout(ide.getRepoName(directory), SEARCH_TIMEOUT_MS, undefined).catch(() => undefined),
-    withTimeout(
-      ide.subprocess("git rev-parse HEAD", directory),
+      extras.ide.subprocess("git rev-parse HEAD", directory),
       SEARCH_TIMEOUT_MS,
       ["", ""] as [string, string],
     ).catch(() => ["", ""] as [string, string]),
+    withTimeout(
+      retrieve({ ...extras, fullInput: query }, { nFinal: MAX_RESULTS_PER_REPOSITORY }, directory),
+      SEARCH_TIMEOUT_MS,
+      [] as ContextItem[],
+    ).catch(() => [] as ContextItem[]),
   ]);
 
-  const groups = parseSearchGroups(raw);
+  const repository = repositoryValue?.trim();
+  const revision = revisionValue[0]?.trim() ?? "";
+  if (!repository || !/^[a-f0-9]{40}$/i.test(revision)) return undefined;
+
+  const groups = items
+    .map((item) => evidenceGroup(item, directory))
+    .filter((item): item is SearchGroup => item !== undefined)
+    .slice(0, MAX_RESULTS_PER_REPOSITORY);
   if (!groups.length) return undefined;
 
-  const revision = revisionValue[0]?.trim() ?? "";
-  const repositoryName = repositoryValue?.trim();
-  if (!repositoryName || !/^[a-f0-9]{40}$/i.test(revision)) return undefined;
-  const commit = revision.toLowerCase();
   const hashes = new Map<string, string>();
   await Promise.all(groups.map(async (group) => {
     try {
-      const uri = `${directory.replace(/\/$/, "")}/${group.path}`;
-      const content = await withTimeout(ide.readFile(uri), SEARCH_TIMEOUT_MS, "");
-      if (typeof content === "string") {
-        hashes.set(group.path, createHash("sha256").update(content).digest("hex"));
+      const currentContent = await withTimeout(
+        extras.ide.readFile(group.uri),
+        SEARCH_TIMEOUT_MS,
+        "",
+      );
+      if (typeof currentContent === "string" && currentContent.length > 0) {
+        hashes.set(group.path, createHash("sha256").update(currentContent).digest("hex"));
       }
     } catch {
-      // The line citation remains useful when the file is temporarily unreadable.
+      // The exact commit and line citation remain usable when a file read fails.
     }
   }));
 
   return {
-    repository: repositoryName,
-    branch: branchValue.trim() || "unavailable",
-    commit,
+    repository,
+    branch: branchValue.trim() || "detached",
+    commit: revision.toLowerCase(),
     groups,
     hashes,
   };
 }
 
 export async function prefetchTaskEvidence(
-  ide: IDE,
+  extras: Omit<CodebaseRetrievalExtras, "fullInput">,
   prompt: string,
   contextTokens: number,
+  retrieve: ContextRetriever = retrieveContextItemsFromEmbeddings,
 ): Promise<string> {
   const availableChars = Math.min(
     MAX_EVIDENCE_CHARS,
@@ -173,7 +194,7 @@ export async function prefetchTaskEvidence(
   if (!query) return prompt;
 
   const directories = await withTimeout(
-    ide.getWorkspaceDirs(),
+    extras.ide.getWorkspaceDirs(),
     SEARCH_TIMEOUT_MS,
     [] as string[],
   ).catch(() => []);
@@ -181,7 +202,9 @@ export async function prefetchTaskEvidence(
 
   const results = await Promise.all(
     [...new Set(directories)].slice(0, 8).map((directory) =>
-      repositoryEvidence(ide, directory, query).catch(() => undefined),
+      repositoryEvidence(extras as CodebaseRetrievalExtras, directory, query, retrieve).catch(
+        () => undefined,
+      ),
     ),
   );
 
@@ -198,9 +221,9 @@ export async function prefetchTaskEvidence(
       const citation = `${repository.repository}@${repository.branch} ${repository.commit}:${group.path}:${group.startLine}-${group.endLine}`;
       const header = [
         `[${++rank}] ${citation}`,
-        `retrieval=workspace-live-search; rank=${rank}; sha256=${digest ?? "unavailable"}`,
+        `retrieval=akho-indexed-context; rank=${rank}; sha256=${digest ?? "unavailable"}`,
       ].join("\n");
-      const section = `${header}\n\`\`\`text\n${group.snippet}\n\`\`\``;
+      const section = `${header}\n```text\n${group.snippet}\n````;
       if (used + section.length + 2 > availableChars) {
         rank--;
         break;
