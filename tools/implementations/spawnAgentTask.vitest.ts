@@ -42,6 +42,19 @@ describe("spawn_agent_task native replacement", () => {
     expect(result[0].content).toBe("evidence");
   });
 
+  it("strips indirect write, MCP, and nested delegation arguments", async () => {
+    const calls: unknown[] = [];
+    const impl = createSpawnAgentTaskImpl(async (args) => {
+      calls.push(args);
+      return [{ name: "worker", description: "", content: "evidence" }];
+    });
+    await impl(
+      { title: "t", prompt: "p", execution: "research", tools: ["edit_file"], mcpServer: "x", tasks: [{ title: "nested", prompt: "write" }] } as never,
+      {} as never,
+    );
+    expect(calls).toEqual([{ tasks: [{ title: "t", prompt: "p" }] }]);
+  });
+
   it("fails closed on empty input and write execution, never silently", () => {
     expect(() => normalizeSpawnAgentTask({ title: "", prompt: "x" })).toThrow(
       /title/,

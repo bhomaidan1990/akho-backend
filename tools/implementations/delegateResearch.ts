@@ -67,7 +67,7 @@ import {
   PhaseASubtaskModelAssignment,
 } from "../../subagents/sequentialExecutor";
 import { prefetchTaskEvidence } from "../../context/retrieval/taskEvidence.js";
-import { reconcileJournal, WorkerJournal } from "../../subagents/journal";
+import { journalDir, reconcileJournal, WorkerJournal } from "../../subagents/journal";
 import {
   createLocalDelegationSubtaskRunner,
   findLocalSwarmEndpoint,
@@ -2782,6 +2782,7 @@ async function delegatePlanImplInner(
       plan: validation.plan,
       planHash: validation.planHash,
       idempotencyKey: submitInput.idempotencyKey,
+      claimsPath: journalDir() + "/phase-claims.sqlite",
       planAct: plannerRouting ? new ModulePlanExecutionService({ journal }) : planActCaller,
       planActInput: () => {
         const { planInput: _planInput, idempotencyKey: _key, runId: _runId, planVersion: _version, ...rest } = submitInput;

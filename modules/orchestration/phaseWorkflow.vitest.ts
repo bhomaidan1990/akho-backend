@@ -303,6 +303,23 @@ describe("production adoption proof", () => {
     expect(execution?.records.every((record) => record.status === "completed")).toBe(true);
     expect(h.counts.executeRunner).toBe(2);
   });
+  it("durable claims prevent sequential duplicate production execution", async () => {
+    const h = harness();
+    const input = {
+      runId: "production-duplicate", planVersion: 1,
+      plan: decompositionPlan("Duplicate proof"), planHash: "hash-dup",
+      claimsPath: h.claimsPath,
+      planAct: h.deps.planAct,
+      planActInput: () => h.deps.planActInput(
+        { runId: "production-duplicate", planVersion: 1, attempt: 1, attemptId: "production-duplicate:v1:a1" },
+        decompositionPlan("Duplicate proof")),
+    };
+    const first = await runProductionPhaseWorkflow(input);
+    const second = await runProductionPhaseWorkflow(input);
+    expect(first.workflow.status).toBe("passed");
+    expect(second.workflow.status).toBe("passed");
+    expect(h.counts.executeRunner).toBe(2);
+  });
   it("invalid production plan fails graph validation with zero execution", async () => {
     const h = harness();
     const { workflow, execution } = await runProductionPhaseWorkflow({

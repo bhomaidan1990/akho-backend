@@ -4,6 +4,7 @@ import type { PlanActCaller, PlanActCallerInput } from "./planAct";
 import {
   dedupeInFlight,
   runNativePhaseWorkflow,
+  SqlitePhaseClaimStore,
   type ApprovalDecision,
   type PhaseName,
   type PhaseWorkflowDeps,
@@ -37,6 +38,7 @@ export interface ProductionPhaseWorkflowInput {
   plan: unknown;
   planHash?: string;
   idempotencyKey?: string;
+  claimsPath?: string;
   planAct: PlanActCaller;
   planActInput: () => Omit<
     PlanActCallerInput,
@@ -101,6 +103,7 @@ async function runProductionPhaseWorkflowOnce(
           : { valid: false, errors: validation.errors };
       },
       planAct: input.planAct,
+      claims: input.claimsPath ? new SqlitePhaseClaimStore(input.claimsPath) : undefined,
       idempotencyKey: input.idempotencyKey
         ? () => input.idempotencyKey!
         : undefined,
