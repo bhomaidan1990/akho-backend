@@ -5,6 +5,7 @@ import {
   validateDecompositionPlan,
 } from "./decompositionPlan";
 import {
+  buildTaskEnvelope,
   checkTypedWorkerResult,
   SubtaskExecutionRecord,
   synthesizeSequentialEvidence,
@@ -61,6 +62,8 @@ const good: WorkerResult = {
   ],
   filesRead: ["backend/config/chatModelRouting.ts"],
   blockers: [],
+  taskId: "a",
+  attemptId: "attempt:test:a:1",
 };
 
 function record(
@@ -80,6 +83,38 @@ function record(
 }
 
 describe("checkTypedWorkerResult", () => {
+  it("envelope and result identity gap-G", () => {
+    const task = plan().subtasks[0];
+    const envelope = buildTaskEnvelope({ runId: "run-1", planVersion: 1, taskId: task.id, attemptId: "attempt:run-1:a:1", objective: task.objective, acceptanceCriteria: task.acceptanceCriteria, inputArtifacts: [], contextBudget: 8000, requiredCapabilities: task.requiredReadCapabilities, allowedTools: ["read_file"], outputSchema: { type: "worker-result" }, timeout: 300 });
+    expect(envelope.attemptId).toContain("attempt:");
+    expect(checkTypedWorkerResult({ ...good, taskId: task.id, attemptId: "attempt:wrong", artifacts: [], tests: [] }, task, envelope).ok).toBe(false);
+    expect(checkTypedWorkerResult({ ...good, taskId: task.id, attemptId: envelope.attemptId, artifacts: ["out.md"], tests: ["vitest PASS"] }, task, envelope).ok).toBe(true);
+    expect(checkTypedWorkerResult({ ...good, blockers: ["blocked"] }, task, envelope).ok).toBe(false);
+    expect(checkTypedWorkerResult({ ...good, taskId: undefined, attemptId: undefined }, task, envelope).ok).toBe(false);
+    expect(checkTypedWorkerResult({ ...good, taskId: task.id, attemptId: undefined }, task, envelope).ok).toBe(false);
+    expect(checkTypedWorkerResult({ ...good, taskId: undefined, attemptId: envelope.attemptId }, task, envelope).ok).toBe(false);
+    expect(checkTypedWorkerResult({ ...good, taskId: "other", attemptId: envelope.attemptId }, task, envelope).ok).toBe(false);
+    expect(checkTypedWorkerResult({ ...good, taskId: task.id, attemptId: "attempt:run-1:a:1:repair:1" }, task, envelope).ok).toBe(false);
+    expect(checkTypedWorkerResult({ ...good, taskId: task.id, attemptId: envelope.attemptId, provenance: { source: "local-swarm-mcp", kind: "summarization", attemptId: "attempt:stale", externalTaskId: "ext-1" } }, task, envelope).ok).toBe(false);
+    expect(checkTypedWorkerResult({ ...good, taskId: task.id, attemptId: envelope.attemptId, provenance: { source: "local-swarm-mcp", kind: "summarization", attemptId: envelope.attemptId } }, task, envelope).ok).toBe(false);
+    expect(checkTypedWorkerResult({ ...good, taskId: undefined, attemptId: undefined }, task).ok).toBe(false);
+    expect(() => buildTaskEnvelope({ ...envelope, contextBudget: 0 })).toThrow();
+    expect(() => buildTaskEnvelope({ ...envelope, attemptId: "attempt:other:a:1" })).toThrow();
+    expect(() => buildTaskEnvelope({ ...envelope, attemptId: "bogus" })).toThrow();
+    const mutableSchema: Record<string, unknown> = { nested: { type: "worker-result" } };
+    const frozen = buildTaskEnvelope({ ...envelope, outputSchema: mutableSchema });
+    (mutableSchema.nested as Record<string, unknown>).type = "mutated";
+    expect((frozen.outputSchema.nested as Record<string, unknown>).type).toBe("worker-result");
+    expect(Object.isFrozen(frozen)).toBe(true);
+    expect(Object.isFrozen(frozen.outputSchema.nested)).toBe(true);
+    expect(Object.isFrozen(frozen.allowedTools)).toBe(true);
+    expect(() => buildTaskEnvelope({ ...envelope, allowedTools: Array(65).fill("read_file") })).toThrow();
+    expect(() => buildTaskEnvelope({ ...envelope, allowedTools: ["read_file", "read_file"] })).toThrow();
+    expect(() => buildTaskEnvelope({ ...envelope, acceptanceCriteria: [""] })).toThrow();
+    expect(() => buildTaskEnvelope({ ...envelope, inputArtifacts: ["../secret"] })).toThrow();
+    expect(() => buildTaskEnvelope({ ...envelope, outputSchema: { big: "x".repeat(10001) } })).toThrow();
+  });
+
   it("accepts verified evidence-backed success", () => {
     expect(checkTypedWorkerResult(good, plan().subtasks[0]).ok).toBe(true);
   });
@@ -147,6 +182,8 @@ describe("checkTypedWorkerResult", () => {
           findings: [{ claim: "Sentiment is positive", evidence: [] }],
           filesRead: [],
           blockers: [],
+          taskId: "a",
+          attemptId: "attempt:test:a:1",
         },
         task,
       ).ok,
@@ -161,6 +198,8 @@ describe("checkTypedWorkerResult", () => {
           findings: [{ claim: "Sentiment is positive", evidence: [] }],
           filesRead: [],
           blockers: [],
+          taskId: "a",
+          attemptId: "attempt:test:a:1",
         },
         { ...task, files: ["notes/input.txt"] },
       ).ok,
@@ -194,6 +233,8 @@ describe("checkTypedWorkerResult", () => {
           findings: [],
           filesRead: [],
           blockers: ["tool unavailable"],
+          taskId: "a",
+          attemptId: "attempt:test:a:1",
         },
         task,
       ).ok,

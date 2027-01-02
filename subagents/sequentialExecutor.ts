@@ -8,7 +8,9 @@ import {
   validateDecompositionPlan,
 } from "../internal/subagents/decompositionPlan";
 import {
+  buildTaskEnvelope,
   checkTypedWorkerResult,
+  TaskEnvelope,
   isTerminalSubtaskStatus,
   SequentialSynthesis,
   SubtaskExecutionRecord,
@@ -24,6 +26,7 @@ import {
   RepairOutcome,
 } from "../internal/subagents/repairReplan";
 import {
+  deriveAttemptId,
   deriveRepairAttemptId,
   parseAttemptId,
   emptyWorkerResult,
@@ -78,6 +81,7 @@ export type SubtaskRunner = (args: {
   fence?: () => boolean;
   repair?: { errors: string[] };
   signal: AbortSignal;
+  envelope?: TaskEnvelope;
   onWorkerSnapshot?: (worker: WorkerSnapshot) => void;
   onHeartbeat?: () => void;
 }) => Promise<SubtaskRunOutcome>;
@@ -179,6 +183,7 @@ export class SequentialPlanExecutor {
   private readonly controllers = new Map<string, AbortController>();
   private readonly admission?: AdmissionOptions;
   private readonly runId: string;
+  private readonly planVersion: number;
   private readonly runReservations: ReservationManager;
   private readonly leaseRenewals = new Map<string, () => void>();
   private readonly capacityWaiting = new Map<string, string>();
@@ -191,6 +196,7 @@ export class SequentialPlanExecutor {
   private schedulerWake?: () => void;
   private aggregate: SubtaskUsage = { ...ZERO_USAGE, costUsd: 0 };
   workersStarted = 0;
+  private currentFence?: () => boolean;
 
   constructor(args: {
     plan: DecompositionPlan;
@@ -204,8 +210,8 @@ export class SequentialPlanExecutor {
     onRepairHistory?: (entry: RepairHistoryEntry) => void;
     admission?: AdmissionOptions;
     runId?: string;
+    planVersion?: number;
   }) {
-    this.runId = args.runId ?? "plan-run";
     this.plan = args.plan;
     this.order = args.order;
     this.runSubtask = args.runSubtask;
@@ -214,6 +220,8 @@ export class SequentialPlanExecutor {
     this.modelId = args.modelId;
     this.onRepairHistory = args.onRepairHistory;
     this.admission = args.admission;
+    this.runId = args.runId ?? "plan-run";
+    this.planVersion = args.planVersion ?? 1;
     this.runReservations = new ReservationManager({
       leaseMs: args.admission?.leaseMs ?? DEFAULT_WORKER_LEASE_MS,
     });
@@ -790,7 +798,7 @@ export class SequentialPlanExecutor {
     await Promise.all([...running.values()]);
   }
 
-  private async executeOne(id: string, isRetry = false, fence?: () => boolean): Promise<void> {
+  private async executeOne(id: string, isRetry = false, leaseFence?: () => boolean): Promise<void> {
     const subtask = this.plan.subtasks.find((task) => task.id === id);
     const record = this.records.get(id);
     if (!subtask || !record || isTerminalSubtaskStatus(record.status)) {
@@ -905,7 +913,7 @@ export class SequentialPlanExecutor {
         pendingRepair = undefined;
       };
       for (;;) {
-        if (fence && !fence()) {
+        if (leaseFence && !leaseFence()) {
           record.status = "unknown";
           record.decisionReason = "Worker lease expired without heartbeat; outcome unknown, never completed.";
           record.result = emptyWorkerResult("blocked", record.decisionReason, [record.decisionReason]);
@@ -915,12 +923,28 @@ export class SequentialPlanExecutor {
         const attemptSubtask = repairErrors
           ? this.repairSubtask(effective)
           : effective;
+        const envelope = buildTaskEnvelope({
+          runId: this.runId,
+          planVersion: this.planVersion,
+          taskId: id,
+          attemptId: deriveRepairAttemptId(this.runId, id, record.attempt, record.repairTurns),
+          objective: attemptSubtask.objective,
+          acceptanceCriteria: attemptSubtask.acceptanceCriteria,
+          inputArtifacts: attemptSubtask.files ?? [],
+          contextBudget: attemptSubtask.budget.contextTokens,
+          requiredCapabilities: attemptSubtask.requiredReadCapabilities,
+          allowedTools: [...new Set([...attemptSubtask.requiredReadCapabilities, ...attemptSubtask.writeCapabilities])],
+          outputSchema: { type: "worker-result", schemaVersion: 1 },
+          timeout: attemptSubtask.budget.timeSeconds,
+        });
         let outcome: SubtaskRunOutcome;
         const fenceToken = { live: true };
         const attemptFence = () =>
-          fenceToken.live && !controller.signal.aborted && (fence?.() ?? true);
+          fenceToken.live && !controller.signal.aborted && (leaseFence?.() ?? true);
+        this.currentFence = attemptFence;
         try {
           outcome = await this.runSubtask({
+            envelope,
             subtask: attemptSubtask,
             prompt: repairErrors
               ? `${prompt}\n\nYour previous typed result was rejected: ${repairErrors.join("; ")}. Repair budget is small: do not redo the full research. Verify only the cited evidence you need, then submit one corrected typed result with verified file and line evidence and an empty blockers array, or a blocked result naming the blocker.`
@@ -935,22 +959,24 @@ export class SequentialPlanExecutor {
         } catch (error) {
           const message =
             error instanceof Error ? error.message : String(error);
-          outcome = {
-            result: emptyWorkerResult(
+          const failedResult = emptyWorkerResult(
               controller.signal.aborted ? "cancelled" : "failed",
               controller.signal.aborted
                 ? "Cancelled by the user."
                 : "Worker failed.",
               [message.slice(0, 400)],
-            ),
-            usage: { ...ZERO_USAGE },
-          };
+            );
+          Object.assign(failedResult, { taskId: id, attemptId: envelope.attemptId });
+          outcome = { result: failedResult, usage: { ...ZERO_USAGE } };
         } finally {
           fenceToken.live = false;
+          if (this.currentFence === attemptFence) this.currentFence = undefined;
         }
         const outcomeAttempt = parseAttemptId(outcome.worker?.attemptId ?? (outcome.result as { attemptId?: string }).attemptId);
         if (outcomeAttempt && (outcomeAttempt.runId !== this.runId || outcomeAttempt.workerId !== id || outcomeAttempt.attempt !== record.attempt || outcomeAttempt.repairTurn !== record.repairTurns)) {
-          outcome = { ...outcome, worker: undefined, result: emptyWorkerResult("blocked", "Stale worker result rejected: attempt identity does not match the current fenced attempt; outcome unknown, never completed.", ["Stale worker result rejected; outcome unknown."]) };
+          const staleResult = emptyWorkerResult("blocked", "Stale worker result rejected: attempt identity does not match the current fenced attempt; outcome unknown, never completed.", ["Stale worker result rejected; outcome unknown."]);
+          Object.assign(staleResult, { taskId: id, attemptId: envelope.attemptId });
+          outcome = { ...outcome, worker: undefined, result: staleResult };
         }
         record.usage = {
           contextTokens:
@@ -965,9 +991,7 @@ export class SequentialPlanExecutor {
               : (record.usage.costUsd ?? 0) + (outcome.usage.costUsd ?? 0),
         };
         this.addUsage(outcome.usage);
-        Object.assign(outcome.result, { taskId: id, attemptId: deriveRepairAttemptId(this.runId, id, record.attempt, record.repairTurns) });
-        if (outcome.worker) stampWorkerAttempt(outcome.worker, this.runId, record.attempt, deriveRepairAttemptId(this.runId, id, record.attempt, record.repairTurns));
-        if (fence && !fence()) {
+        if (leaseFence && !leaseFence()) {
           record.status = "unknown";
           record.decisionReason = "Worker lease expired without heartbeat; outcome unknown, never completed.";
           record.result = emptyWorkerResult("blocked", record.decisionReason, [record.decisionReason]);
@@ -1008,8 +1032,11 @@ export class SequentialPlanExecutor {
         }
         record.status = "verifying";
         this.emit();
-        const check = checkTypedWorkerResult(outcome.result, subtask);
+        const check = checkTypedWorkerResult(outcome.result, subtask, envelope);
         if (check.ok) {
+          if (outcome.worker) stampWorkerAttempt(outcome.worker, this.runId, record.attempt, envelope.attemptId);
+          outcome.result = { ...outcome.result, artifacts: outcome.result.artifacts ?? [], tests: outcome.result.tests ?? [] };
+          record.result = outcome.result;
           finishRepair(
             outcome.result.status === "completed" ? "repaired" : "blocked",
             outcome,
@@ -1220,10 +1247,11 @@ export function createPhaseASubtaskRunner(deps: {
         { sessionId: deps.sessionId, parentSignal: signal },
       );
       const worker = snapshot.workers[0];
+      const rawResult = worker.result ?? emptyWorkerResult("failed", "Worker returned no result.");
       return {
-        result:
-          worker.result ??
-          emptyWorkerResult("failed", "Worker returned no result."),
+        result: !rawResult.taskId && !rawResult.attemptId
+          ? { ...rawResult, taskId: subtask.id, attemptId }
+          : rawResult,
         usage: {
           contextTokens: worker.contextTokens,
           toolCalls: worker.toolsCalled.filter(

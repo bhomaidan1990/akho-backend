@@ -221,8 +221,10 @@ export const workerResultSchema = z.object({
     .array(cappedString(RESULT_CAPS.blockerChars))
     .max(RESULT_CAPS.maxBlockers),
   truncated: z.boolean().optional(),
-  taskId: z.string().min(1).max(300).optional(),
+  taskId: z.string().min(1).max(200).optional(),
   attemptId: z.string().min(1).max(512).optional(),
+  artifacts: z.array(cappedString(RESULT_CAPS.pathChars)).max(40).optional(),
+  tests: z.array(cappedString(RESULT_CAPS.blockerChars)).max(40).optional(),
   provenance: z
     .object({
       source: z.literal("local-swarm-mcp"),
@@ -238,6 +240,19 @@ export const workerResultSchema = z.object({
     .optional(),
 });
 export type WorkerResult = z.infer<typeof workerResultSchema>;
+export const executionWorkerResultSchema = workerResultSchema.extend({
+  taskId: z.string().min(1).max(200),
+  attemptId: z.string().min(1).max(512),
+}).superRefine((result, ctx) => {
+  const parsed = parseAttemptId(result.attemptId);
+  if (!parsed || parsed.workerId !== result.taskId) {
+    ctx.addIssue({ code: "custom", path: ["attemptId"], message: "attemptId must be canonical for taskId" });
+  }
+  if (result.provenance && (result.provenance.attemptId !== result.attemptId || !result.provenance.externalTaskId)) {
+    ctx.addIssue({ code: "custom", path: ["provenance"], message: "provenance attempt and external task identity are required" });
+  }
+});
+export type ExecutionWorkerResult = z.infer<typeof executionWorkerResultSchema>;
 
 export function normalizeProseWorkerResult(
   text: string,
@@ -406,6 +421,10 @@ export function capWorkerResult(input: WorkerResult): WorkerResult {
       .slice(0, RESULT_CAPS.maxBlockers)
       .map((blocker) => cap(blocker, RESULT_CAPS.blockerChars)),
     ...(input.provenance ? { provenance: input.provenance } : {}),
+    ...(input.taskId ? { taskId: input.taskId } : {}),
+    ...(input.attemptId ? { attemptId: input.attemptId } : {}),
+    ...(input.artifacts ? { artifacts: input.artifacts.slice(0, 40) } : {}),
+    ...(input.tests ? { tests: input.tests.slice(0, 40) } : {}),
   };
 
   while (
@@ -1645,6 +1664,10 @@ export const workerSnapshotSchema = z.object({
       ),
       patchPreview: z.string(),
       truncated: z.boolean().optional(),
+  taskId: z.string().min(1).max(200).optional(),
+  attemptId: z.string().min(1).max(512).optional(),
+  artifacts: z.array(cappedString(RESULT_CAPS.pathChars)).max(40).optional(),
+  tests: z.array(cappedString(RESULT_CAPS.blockerChars)).max(40).optional(),
       contentHash: z.string().max(128).optional(),
     })
     .optional(),
