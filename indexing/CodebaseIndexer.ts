@@ -1092,6 +1092,7 @@ export class CodebaseIndexer {
             options,
           ),
         paths,
+        branchOverrides,
       );
     }
     if (options?.requireIdle) {
