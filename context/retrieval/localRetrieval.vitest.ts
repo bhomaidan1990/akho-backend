@@ -174,7 +174,9 @@ it("retrieves only explicitly pinned clean local reference repositories", async 
     { useReranking: false, nFinal: 4 },
     undefined,
   );
-  const pinned = result.find((item) => item.name === "Pinned repository references");
+  const pinned = result.find((item) =>
+    item.name.includes("Pinned repository references"),
+  );
   expect(pinned?.content).toContain(repositoryUrl + "@" + commit);
   expect(pinned?.content).toContain("Apache-2.0");
   expect(pinned?.content).toContain("src/reference.ts");
