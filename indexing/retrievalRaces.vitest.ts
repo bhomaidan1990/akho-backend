@@ -205,6 +205,82 @@ describe("pinned repository index identity and cancellation", () => {
     expect(indexer.currentIndexingState.status).toBe("done");
   });
 
+  test("targeted cancellation does not abort an unrelated workspace index run", async () => {
+    let signal: AbortSignal | undefined;
+    class WorkspaceIndexer extends CodebaseIndexer {
+      async *refreshDirs(_dirs: string[], active: AbortSignal) {
+        signal = active;
+        yield { progress: 0.1, desc: "Workspace indexing", status: "indexing" as const };
+        await new Promise<void>((resolve) => {
+          active.addEventListener("abort", () => resolve(), { once: true });
+        });
+        yield { progress: 0, desc: "Cancelled", status: "cancelled" as const };
+      }
+    }
+    const configHandler: any = {
+      loadConfig: async () => ({ config: undefined }),
+      onConfigUpdate: () => undefined,
+    };
+    const ide: any = {
+      getIdeSettings: async () => ({}),
+      getWorkspaceDirs: async () => [],
+      getBranch: async () => "main",
+    };
+    const indexer = new WorkspaceIndexer(configHandler, ide);
+    await indexer.initPromise;
+    const run = indexer.refreshCodebaseIndex(["file:///workspace/active"]);
+    await delay(20);
+
+    expect(
+      indexer.cancelCodebaseIndexRefresh(["file:///references/unrelated"]),
+    ).toBe(false);
+    expect(signal?.aborted).toBe(false);
+    expect(
+      indexer.cancelCodebaseIndexRefresh(["file:///workspace/active"]),
+    ).toBe(true);
+    await run;
+    expect(signal?.aborted).toBe(true);
+  });
+
+  test("requireIdle refuses a manual corpus refresh without interrupting active indexing", async () => {
+    let signal: AbortSignal | undefined;
+    class BusyIndexer extends CodebaseIndexer {
+      async *refreshDirs(_dirs: string[], active: AbortSignal) {
+        signal = active;
+        yield { progress: 0.1, desc: "Workspace indexing", status: "indexing" as const };
+        await new Promise<void>((resolve) => {
+          active.addEventListener("abort", () => resolve(), { once: true });
+        });
+        yield { progress: 0, desc: "Cancelled", status: "cancelled" as const };
+      }
+    }
+    const configHandler: any = {
+      loadConfig: async () => ({ config: undefined }),
+      onConfigUpdate: () => undefined,
+    };
+    const ide: any = {
+      getIdeSettings: async () => ({}),
+      getWorkspaceDirs: async () => [],
+      getBranch: async () => "main",
+    };
+    const indexer = new BusyIndexer(configHandler, ide);
+    await indexer.initPromise;
+    const active = indexer.refreshCodebaseIndex(["file:///workspace/active"]);
+    await delay(20);
+
+    expect(() =>
+      indexer.refreshCodebaseIndex(
+        ["file:///references/pinned"],
+        { "file:///references/pinned": "main@" + "a".repeat(40) },
+        { localOnly: true, requireIdle: true },
+      ),
+    ).toThrow(/indexer is busy/i);
+    expect(signal?.aborted).toBe(false);
+
+    indexer.cancelCodebaseIndexRefresh(["file:///workspace/active"]);
+    await active;
+  });
+
   test("manual cancellation aborts the active index operation and discards queued work", async () => {
     let calls = 0;
     let activeSignal: AbortSignal | undefined;
