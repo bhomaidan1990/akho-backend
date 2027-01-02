@@ -101,7 +101,7 @@ export async function probeLocalSwarmEndpoints(workspaceDirs: string[] = []): Pr
   const candidates = localSwarmCandidates(workspaceDirs);
   await Promise.all(candidates.map(async ({ connection, tools, endpointId }) => {
     const probe = connection.status === "connected" && localSwarmToolsValid(tools)
-      ? await probeLocalSwarmHealth((tool, args) => connection.callTool(tool, args))
+      ? await probeLocalSwarmHealth((tool, args) => connection.callTool(tool, args, { internal: true }))
       : { healthy: false, reconnect: true };
     if (probe.healthy) {
       unhealthyLocalSwarmEndpoints.delete(endpointId);
@@ -123,7 +123,7 @@ export async function probeLocalSwarmEndpoints(workspaceDirs: string[] = []): Pr
     if (
       refreshed?.connection.status === "connected" &&
       localSwarmToolsValid(refreshed.tools) &&
-      (await probeLocalSwarmHealth((tool, args) => refreshed.connection.callTool(tool, args))).healthy
+      (await probeLocalSwarmHealth((tool, args) => refreshed.connection.callTool(tool, args, { internal: true }))).healthy
     ) {
       unhealthyLocalSwarmEndpoints.delete(endpointId);
       localSwarmReconnectAttempts.delete(endpointId);
@@ -193,7 +193,7 @@ export function findLocalSwarmEndpoint(
       throw new Error(`Local delegation tool ${tool} is not allowlisted.`);
     }
     try {
-      const result = await current.connection.callTool(tool, args);
+      const result = await current.connection.callTool(tool, args, { internal: true });
       if (result.isError) {
         const text = Array.isArray(result.content)
           ? result.content.map((part: any) => part?.type === "text" ? String(part.text ?? "") : "").join("\n")
@@ -765,12 +765,16 @@ export function createLocalDelegationSubtaskRunner(deps: {
     }
 
     request.backend = probe.backend ?? "";
-    if (!request.backend) {
+    const fleetPossible = !!deps.resolveEndpoint && !deps.scheduler &&
+      (!!deps.fleetScheduler || globalInferenceRegistry.snapshot().endpoints.some(
+        (endpoint) => endpoint.kind === "local-swarm" && endpoint.connected && endpoint.healthy && endpoint.fresh));
+    if (!request.backend && !fleetPossible) {
       return deps.nativeRunner(args);
     }
-    if (!classifyDelegationEligibility(request).eligible) {
+    if (request.backend && !classifyDelegationEligibility(request).eligible && !fleetPossible) {
       return deps.nativeRunner(args);
     }
+    if (!request.backend) request.backend = "pending-endpoint";
     const startedAt = Date.now();
     const workerId = args.subtask.id;
     const attemptId = args.attemptId ?? deriveAttemptId(deps.runId, workerId, args.attempt);
@@ -880,7 +884,7 @@ export function createLocalDelegationSubtaskRunner(deps: {
             payload: {
               status: "running", provenance: "local-swarm-mcp", attemptId,
               endpointId: selected.endpointId, deviceId: selected.deviceId,
-              instanceId: selected.instanceId, modelId: selected.modelId,
+              instanceId: selected.instanceId, modelId: selected.modelId, backend: selected.backend,
               externalTaskId, kind: request.kind, idempotent: true,
               expectedFormat: request.expectedFormat,
               requiredJsonKeys: request.requiredJsonKeys,
@@ -894,7 +898,7 @@ export function createLocalDelegationSubtaskRunner(deps: {
             payload: {
               status: state === "completed" && args.fence && !args.fence() ? "unknown" : state, detail: detail.slice(0, 500), provenance: "local-swarm-mcp", attemptId,
               endpointId: selected.endpointId, deviceId: selected.deviceId,
-              instanceId: selected.instanceId, modelId: selected.modelId,
+              instanceId: selected.instanceId, modelId: selected.modelId, backend: selected.backend,
               externalTaskId: adapter.externalTaskId(workerId), kind: request.kind,
             },
           });
@@ -947,6 +951,22 @@ export function createLocalDelegationSubtaskRunner(deps: {
               state: "interrupted" as const,
             };
           } else {
+            const refreshed = deps.resolveEndpoint?.(request.kind, endpoint.endpointId);
+            if (refreshed?.callTool && refreshed.endpointId === endpoint.endpointId) {
+              endpoint = refreshed;
+              request.backend = endpoint.backend ?? "";
+            }
+            if (!request.backend || !classifyDelegationEligibility(request).eligible) {
+              delegated = {
+                ok: false, text: "",
+                reason: "Local delegation endpoint has no explicit swarm backend after admission.",
+                provenance: "local-swarm-mcp" as const,
+                externalTaskId: undefined,
+                state: "failed" as const,
+              };
+              commitRelease?.();
+              return deps.nativeRunner(args);
+            }
             const durableState = claimDelegationSubmission(deps.journal, deps.runId, workerId, args.attempt, request.kind, endpoint, attemptId);
             delegated = await executeOnce(endpoint, durableState, release.signal);
             if (!release.isCurrent()) {
@@ -979,7 +999,7 @@ export function createLocalDelegationSubtaskRunner(deps: {
         try {
           grant = await fleet.acquire({
             priority: "background", idempotent: true, kind: "local-swarm",
-            capability: request.kind, fairnessKey: deps.runId, allowUnknownQualification: true,
+            capability: request.kind, fairnessKey: deps.runId,
             sessionId: workerSessionId, minContextTokens: deps.minContextTokens ?? 32768, endpointId: prior.externalTaskId || prior.uncertain ? prior.endpointId : undefined,
             modelId: prior.externalTaskId || prior.uncertain ? prior.modelId : undefined,
             excludeRoutes, wait: true,
@@ -1023,7 +1043,7 @@ export function createLocalDelegationSubtaskRunner(deps: {
               payload: {
                 status: "unsubmitted", unsubmitted: true, provenance: "local-swarm-mcp", attemptId,
                 endpointId: endpoint.endpointId, deviceId: endpoint.deviceId,
-                instanceId: endpoint.instanceId, modelId: endpoint.modelId,
+                instanceId: endpoint.instanceId, modelId: endpoint.modelId, backend: endpoint.backend,
                 kind: request.kind, reason: "Local delegation health check failed before submission.",
               },
             });
@@ -1066,7 +1086,8 @@ export function createLocalDelegationSubtaskRunner(deps: {
           break;
         }
         const unsubmitted = !result.ok && !result.externalTaskId &&
-          result.reason.startsWith("Local delegation MCP server is no longer trusted");
+          (result.reason.startsWith("Local delegation MCP server is no longer trusted") ||
+            /Swarm backend .* is not available|list_backends/i.test(result.reason));
         if (unsubmitted && !args.signal?.aborted) {
           try {
             deps.journal?.append({
@@ -1074,7 +1095,7 @@ export function createLocalDelegationSubtaskRunner(deps: {
               payload: {
                 status: "unsubmitted", unsubmitted: true, provenance: "local-swarm-mcp", attemptId,
                 endpointId: endpoint.endpointId, deviceId: endpoint.deviceId,
-                instanceId: endpoint.instanceId, modelId: endpoint.modelId,
+                instanceId: endpoint.instanceId, modelId: endpoint.modelId, backend: endpoint.backend,
                 kind: request.kind, reason: result.reason.slice(0, 500),
               },
             });
@@ -1132,7 +1153,7 @@ export function createLocalDelegationSubtaskRunner(deps: {
         payload: {
           status: notSubmitted ? "unsubmitted" : recoveryPending ? "unknown" : args.fence && status === "completed" ? "verifying" : status, unsubmitted: notSubmitted || undefined, recoveryPending: recoveryPending || undefined, submission: delegated.submission, cancelConfirmed: delegated.cancelConfirmed, provenance: "local-swarm-mcp", attemptId,
           endpointId: endpoint.endpointId, deviceId: endpoint.deviceId,
-          instanceId: endpoint.instanceId, modelId: endpoint.modelId,
+          instanceId: endpoint.instanceId, modelId: endpoint.modelId, backend: endpoint.backend,
           externalTaskId: delegated.externalTaskId, kind: request.kind,
           accepted: delegated.ok && !args.fence, reason: delegated.reason.slice(0, 500),
           resultText: delegated.ok && !args.fence ? delegated.text.slice(0, 1200) : undefined,

@@ -1396,7 +1396,7 @@ Alternatively set them in ~/.continue/.env or the process environment.`,
     options?: McpCallToolOptions,
   ): Promise<McpToolCallResult> {
     const policy = this.toolPolicy();
-    if (policy?.allowedTools && !policy.allowedTools.includes(name)) {
+    if (!options?.internal && policy?.allowedTools && !policy.allowedTools.includes(name)) {
       throw new McpError(
         ErrorCode.InvalidRequest,
         `Tool "${name}" is not allowed for this MCP preset. Allowed tools: ${policy.allowedTools.join(", ")}`,

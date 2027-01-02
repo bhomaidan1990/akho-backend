@@ -377,39 +377,58 @@ function fieldFromToolResult(result: unknown, field: string): string {
 
 export function backendNamesFromToolResult(result: unknown): string[] {
   const names = new Set<string>();
+  const blocked = new Set<string>();
   const valid = (name: unknown): name is string =>
     typeof name === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(name);
-  const collect = (value: unknown): void => {
+  const negativeText = /\b(unhealthy|disabled|offline|unavailable|down|error|failed|dead|stopped|not-ready|degraded)\b/i;
+  const isNegative = (record: Record<string, unknown>): boolean => {
+    const boolBad = (key: string, bad: boolean) => {
+      const v = record[key];
+      return v === bad || (typeof v === "string" && v.toLowerCase() === String(bad)) || (bad === false && v === 0);
+    };
+    if (boolBad("healthy", false) || boolBad("enabled", false) || boolBad("available", false) ||
+        boolBad("connected", false) || boolBad("ready", false) || boolBad("ok", false) ||
+        boolBad("alive", false) || boolBad("reachable", false) || boolBad("disabled", true) ||
+        record.isError === true || (typeof record.error === "string" && !!record.error)) return true;
+    for (const key of ["status", "state", "health"]) {
+      const v = record[key];
+      if (typeof v === "string" && negativeText.test(v.trim())) return true;
+      if (v && typeof v === "object" && isNegative(v as Record<string, unknown>)) return true;
+    }
+    return false;
+  };
+  const collect = (value: unknown, parentNegative = false): void => {
     if (typeof value === "string") {
       const text = value.replace(/^\[UNTRUSTED[^\]]*\]\s*/, "");
-      try { collect(JSON.parse(text)); } catch {
+      try { collect(JSON.parse(text), parentNegative); } catch {
         for (const line of text.split(/\r?\n/)) {
-          if (/\b(unhealthy|disabled|offline|unavailable)\b/i.test(line)) continue;
           const match = line.trim().match(/^(?:[-*]\s*)?(?:backend[:=]\s*)?([A-Za-z0-9][A-Za-z0-9._-]{0,79})(?:\s*\(|\s+-\s|\s*:|\s*$)/);
-          if (match && !/^(backends?|available|name|model|status)$/i.test(match[1])) names.add(match[1]);
+          if (!match || /^(backends?|available|name|model|status)$/i.test(match[1])) continue;
+          if (parentNegative || negativeText.test(line)) blocked.add(match[1]);
+          else names.add(match[1]);
         }
       }
-    } else if (Array.isArray(value)) value.forEach(collect);
+    } else if (Array.isArray(value)) value.forEach((v) => collect(v, parentNegative));
     else if (value && typeof value === "object") {
       const record = value as Record<string, unknown>;
-      const negative = record.healthy === false || record.enabled === false ||
-        record.available === false || record.connected === false || record.disabled === true ||
-        ["status", "state", "health"].some((key) =>
-          typeof record[key] === "string" &&
-          /^(unhealthy|disabled|down|offline|unavailable|error)$/i.test(record[key] as string));
-      if (!negative && (record.name !== undefined || record.backend !== undefined)) {
-        const candidates = [record.backend, record.name].filter((v) => v !== undefined);
-        if (candidates.every(valid) && new Set(candidates).size === 1) names.add(candidates[0] as string);
+      const negative = parentNegative || isNegative(record);
+      const candidates = [record.backend, record.name].filter((v) => v !== undefined);
+      if (candidates.length && candidates.every(valid) && new Set(candidates).size === 1) {
+        const candidate = candidates[0] as string;
+        const idConflict = record.id !== undefined && record.backend === undefined && record.id !== candidate;
+        if (negative || idConflict) blocked.add(candidate);
+        else names.add(candidate);
       }
-      for (const key of ["backends", "result", "output", "text", "content", "structuredContent"]) collect(record[key]);
+      for (const key of ["backends", "result", "output", "text", "content", "structuredContent", "data", "items"]) collect(record[key], negative);
     }
   };
   collect(result);
-  return [...names];
+  return [...names].filter((name) => !blocked.has(name));
 }
 
 export class LocalDelegationAdapter {
   private static readonly sharedSubmitted = new Map<string, string>();
+  private static readonly sharedFingerprints = new Map<string, string>();
   private static readonly sharedInflight = new Map<string, Promise<string>>();
   private static readonly sharedCancelled = new Set<string>();
   private static readonly sharedCancelRequested = new Set<string>();
@@ -417,6 +436,7 @@ export class LocalDelegationAdapter {
   private static readonly sharedCancelInflight = new Map<string, Promise<boolean>>();
 
   private readonly submitted = new Map<string, string>();
+  private readonly fingerprints = new Map<string, string>();
   private readonly inflight = new Map<string, Promise<string>>();
   private readonly cancelled = new Set<string>();
   private readonly cancelRequested = new Set<string>();
@@ -501,6 +521,13 @@ export class LocalDelegationAdapter {
 
   submit(workerId: string, request: DelegationRequest): Promise<string> {
     const key = this.key(workerId);
+    const fingerprint = `${request.backend}\n${request.prompt}`;
+    const fingerprintMap = this.options.scopeId ? LocalDelegationAdapter.sharedFingerprints : this.fingerprints;
+    const priorFingerprint = fingerprintMap.get(key);
+    if (priorFingerprint && priorFingerprint !== fingerprint) {
+      return Promise.reject(new Error("Delegated worker already submitted with a different backend or prompt; duplicate submission refused."));
+    }
+    fingerprintMap.set(key, fingerprint);
     const existing = this.externalTaskId(workerId);
     if (existing) {
       this.registerExternal(workerId, existing);

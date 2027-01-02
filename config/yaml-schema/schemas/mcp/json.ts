@@ -59,7 +59,7 @@ const stdioMcpJsonSchema = z.object({
   // Continue extension: Claude-style JSON has no cwd, but servers added
   // through the MCP manager GUI may set one.
   cwd: z.string().optional(),
-});
+}).strict();
 export type StdioMcpJsonConfig = z.infer<typeof stdioMcpJsonSchema>;
 
 export const mcpServersJsonSchema = z.union([
