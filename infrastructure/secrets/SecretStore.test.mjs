@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import { createCipheriv, createHash, randomBytes } from "node:crypto";
-import { mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import {
+  mkdtempSync,
+  readFileSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -25,7 +31,10 @@ test("legacy token-derived secrets migrate to independent key", () => {
   const legacyKey = createHash("sha256").update("old-token").digest();
   const iv = randomBytes(12);
   const cipher = createCipheriv("aes-256-gcm", legacyKey, iv);
-  const body = Buffer.concat([cipher.update("legacy-value", "utf8"), cipher.final()]);
+  const body = Buffer.concat([
+    cipher.update("legacy-value", "utf8"),
+    cipher.final(),
+  ]);
   const packed = [iv, cipher.getAuthTag(), body]
     .map((part) => part.toString("base64"))
     .join(".");
@@ -34,7 +43,9 @@ test("legacy token-derived secrets migrate to independent key", () => {
   assert.equal(store.env().OLD_KEY, "legacy-value");
   const rotated = new SecretStoreFile(dir, "new-token");
   assert.equal(rotated.env().OLD_KEY, "legacy-value");
-  assert.ok(!readFileSync(join(dir, "secrets.json"), "utf8").includes("legacy-value"));
+  assert.ok(
+    !readFileSync(join(dir, "secrets.json"), "utf8").includes("legacy-value"),
+  );
 });
 
 test("corrupt secrets file is quarantined, not silently overwritten", () => {
@@ -84,16 +95,13 @@ test("concurrent init and legacy migration share the write lock", async () => {
   const packed = [iv, cipher.getAuthTag(), body]
     .map((part) => part.toString("base64"))
     .join(".");
-  writeFileSync(
-    join(dir, "secrets.json"),
-    JSON.stringify({ OLD_KEY: packed }),
-  );
+  writeFileSync(join(dir, "secrets.json"), JSON.stringify({ OLD_KEY: packed }));
   const script =
     "import { SecretStoreFile } from " +
     JSON.stringify(new URL("./SecretStore.ts", import.meta.url).href) +
-    "; const s = new SecretStoreFile(process.argv[1], \"old-token\");" +
+    '; const s = new SecretStoreFile(process.argv[1], "old-token");' +
     " for (let i = 0; i < 10; i++) {" +
-    "   if (s.env().OLD_KEY !== \"legacy-value\") process.exit(2);" +
+    '   if (s.env().OLD_KEY !== "legacy-value") process.exit(2);' +
     "   s.set(process.argv[2], process.argv[3] + i);" +
     "   s.names();" +
     " }";
@@ -116,6 +124,42 @@ test("concurrent init and legacy migration share the write lock", async () => {
   ]);
   const env = new SecretStoreFile(dir, "rotated-token").env();
   assert.equal(env.OLD_KEY, "legacy-value");
+  assert.equal(env.KEY_A, "a9");
+  assert.equal(env.KEY_B, "b9");
+  assert.equal(env.KEY_C, "c9");
+  assert.equal(env.KEY_D, "d9");
+});
+
+test("simultaneous stale lock reclamation keeps mutual exclusion", async () => {
+  const { spawn } = await import("node:child_process");
+  const dir = mkdtempSync(join(tmpdir(), "akho-secrets-"));
+  const lock = join(dir, "secrets.lock");
+  writeFileSync(lock, "dead-owner", { mode: 0o600 });
+  const old = new Date(Date.now() - 60_000);
+  utimesSync(lock, old, old);
+  const script =
+    "import { SecretStoreFile } from " +
+    JSON.stringify(new URL("./SecretStore.ts", import.meta.url).href) +
+    '; const s = new SecretStoreFile(process.argv[1], "token");' +
+    " for (let i = 0; i < 10; i++) s.set(process.argv[2], process.argv[3] + i);";
+  const run = (name, prefix) =>
+    new Promise((resolve, reject) => {
+      const child = spawn(
+        process.execPath,
+        ["--input-type=module", "-e", script, dir, name, prefix],
+        { stdio: "inherit" },
+      );
+      child.on("exit", (code) =>
+        code === 0 ? resolve() : reject(new Error("exit " + code)),
+      );
+    });
+  await Promise.all([
+    run("KEY_A", "a"),
+    run("KEY_B", "b"),
+    run("KEY_C", "c"),
+    run("KEY_D", "d"),
+  ]);
+  const env = new SecretStoreFile(dir, "token").env();
   assert.equal(env.KEY_A, "a9");
   assert.equal(env.KEY_B, "b9");
   assert.equal(env.KEY_C, "c9");
