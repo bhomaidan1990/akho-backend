@@ -61,6 +61,7 @@ import {
   createPhaseASubtaskRunner,
   PhaseASubtaskModelAssignment,
 } from "../../subagents/sequentialExecutor";
+import { prefetchTaskEvidence } from "../../context/retrieval/taskEvidence.js";
 import { executePlanAct } from "../../modules/orchestration/planAct";
 import { WorkerJournal } from "../../subagents/journal";
 import {
@@ -1258,7 +1259,7 @@ async function delegatePlanImpl(
     },
   });
 
-  const runner = createLocalDelegationSubtaskRunner({
+  const delegatedRunner = createLocalDelegationSubtaskRunner({
     nativeRunner,
     resolveCallTool: resolveLocalSwarmCallTool,
     resolveEndpoint: (kind, endpointId) => findLocalSwarmEndpoint(localWorkspaceDirs, kind, endpointId),
@@ -1267,6 +1268,14 @@ async function delegatePlanImpl(
     sessionId: extras.sessionId,
     minContextTokens: workerMinContextTokens(extras.config),
   });
+  const runner = async (args: Parameters<typeof delegatedRunner>[0]) => {
+    const prompt = await prefetchTaskEvidence(
+      extras.ide,
+      args.prompt,
+      args.subtask.budget.contextTokens,
+    );
+    return delegatedRunner({ ...args, prompt });
+  };
   appendSessionLog(
     "decomposition.plan.dispatch",
     {
