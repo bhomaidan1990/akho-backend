@@ -1213,6 +1213,7 @@ export interface ConfigDependentToolParams {
   enableExperimentalTools: boolean;
   enableToolOutputCompression?: boolean;
   enableSkillCatalog?: boolean;
+  enableReferenceCorpora?: boolean;
   enableSubagentsPhaseA?: boolean;
   enableSubagentsPhaseB?: boolean;
   enableSubagentsPhaseC?: boolean;

@@ -40,7 +40,7 @@ export const getConfigDependentToolDefinitions = async (
   if (params.enableSkillCatalog) {
     tools.push(toolDefinitions.installSkillTool);
   }
-  if (params.config.experimental?.referenceCorpora?.length) {
+  if (params.enableReferenceCorpora) {
     tools.push(
       toolDefinitions.refreshReferenceCorpusTool,
       toolDefinitions.cancelReferenceCorpusRefreshTool,

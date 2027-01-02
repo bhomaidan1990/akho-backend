@@ -58,3 +58,7 @@ export {
 export { delegateResearchTool } from "../../internal/tools/definitions/delegateResearch";
 export { delegateWriteTool } from "../../internal/tools/definitions/delegateWrite";
 export { delegateStatusTool } from "../../internal/tools/definitions/delegateStatus";
+export {
+  cancelReferenceCorpusRefreshTool,
+  refreshReferenceCorpusTool,
+} from "../../internal/tools/definitions/referenceCorpus";

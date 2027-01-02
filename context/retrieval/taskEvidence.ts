@@ -442,6 +442,7 @@ function pinnedFallbackEvidence(
     );
     if (
       !corpus ||
+      !branch ||
       !source ||
       license !== corpus.license ||
       normalizedRepositoryUrl(source[1]) !==

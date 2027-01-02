@@ -254,17 +254,17 @@ it("isolates reference FTS tags and same-relative-path repositories, including m
   };
   const onlyA = await fts.retrieve({
     ...query,
-    tags: [{ ...tagA, artifactId: chunks.artifactId }],
+    tags: [{ ...tagA }],
   });
   const onlyB = await fts.retrieve({
     ...query,
-    tags: [{ ...tagB, artifactId: chunks.artifactId }],
+    tags: [{ ...tagB }],
   });
   const both = await fts.retrieve({
     ...query,
     tags: [
-      { ...tagA, artifactId: chunks.artifactId },
-      { ...tagB, artifactId: chunks.artifactId },
+      { ...tagA },
+      { ...tagB },
     ],
   });
   expect(onlyA.map(({ filepath }) => filepath)).toEqual([pathA]);
@@ -281,7 +281,7 @@ it("isolates reference FTS tags and same-relative-path repositories, including m
   });
   const afterMove = await fts.retrieve({
     ...query,
-    tags: [{ ...tagA, artifactId: chunks.artifactId }],
+    tags: [{ ...tagA }],
   });
   expect(afterMove.map(({ filepath }) => filepath)).toEqual([movedA]);
 
@@ -291,7 +291,6 @@ it("isolates reference FTS tags and same-relative-path repositories, including m
       {
         directory: repositoryA,
         branch: "main@" + "c".repeat(40),
-        artifactId: chunks.artifactId,
       },
     ],
   });
@@ -306,7 +305,7 @@ it("isolates reference FTS tags and same-relative-path repositories, including m
   expect(
     await fts.retrieve({
       ...query,
-      tags: [{ ...tagB, artifactId: chunks.artifactId }],
+      tags: [{ ...tagB }],
     }),
   ).toEqual([]);
 });

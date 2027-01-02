@@ -81,12 +81,12 @@ test("one unavailable pinned repository does not suppress another repository's v
   const originalRetrieve = (index as any)._retrieveForTag.bind(index);
   const retrieveForTag = vi
     .spyOn(index as any, "_retrieveForTag")
-    .mockImplementation(async (target: IndexTag, ...args: any[]) => {
+    .mockImplementation((async (target: IndexTag, ...args: any[]) => {
       if (target.branch === "unavailable@commit") {
         throw new Error("stale reference index");
       }
       return originalRetrieve(target, ...args);
-    });
+    }) as any);
   const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
   try {
     const results = await index.retrieve(
@@ -96,10 +96,9 @@ test("one unavailable pinned repository does not suppress another repository's v
         {
           directory: tag.directory,
           branch: "unavailable@commit",
-          artifactId: index.artifactId,
         },
-        { ...tag, artifactId: index.artifactId },
-        { ...branch, artifactId: index.artifactId },
+        tag,
+        branch,
       ],
       undefined,
     );
