@@ -49,6 +49,7 @@ describe("pinned reference corpora", () => {
           name: "Akho backend",
           repositoryUrl: corpus.repositoryUrl,
           localPath: "/work/akho-backend",
+          indexDirectory: "file:///work/akho-backend",
           commit,
           license: "Apache-2.0",
           branch: "devel",
