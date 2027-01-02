@@ -10,3 +10,4 @@ coverage
 out
 .akho-data
 .integration
+.ci/
