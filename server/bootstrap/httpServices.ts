@@ -14,7 +14,9 @@ import { spawn, type ChildProcess } from "node:child_process";
 import {
   chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
+  rmdirSync,
   readdirSync,
   readFileSync,
   realpathSync,
@@ -64,6 +66,8 @@ import {
   readAuthorizedText,
   renameAuthorized,
   writeAuthorizedText,
+  writeManagedPlanAuthorized,
+  deleteManagedPlanAuthorized,
 } from "../../host/security/safeFs";
 
 import {
@@ -999,6 +1003,43 @@ export function createHttpHandler(ctx: HttpContext) {
         }
         return sendJson(res, 405, { error: "method not allowed" });
       }
+      const plansMatch = url.pathname.match(/^\/api\/workspaces\/([^/]+)\/plans(?:\/([^/]+))?$/);
+      if (plansMatch) {
+        const entry = registry.get(decodeURIComponent(plansMatch[1]));
+        if (!entry) return sendJson(res, 404, { error: "unknown workspace" });
+        const policy = createWorkspaceFsPolicy({ actor: "human", workspaceRoot: entry.path } as any);
+        const plansDir = join(entry.path, ".continue", "plans");
+        const planInfo = async (id: string) => {
+          const dirStat = lstatSync(join(plansDir, id));
+          const fileStat = lstatSync(join(plansDir, id, "PLAN.md"));
+          if (dirStat.isSymbolicLink() || !dirStat.isDirectory() || fileStat.isSymbolicLink() || !fileStat.isFile()) throw new Error("managed plan path is not a regular plan file");
+          const content = (await readAuthorizedText(policy, `.continue/plans/${id}/PLAN.md`)).slice(0, 65536);
+          let status = "unknown";
+          const meta = content.match(/<!--\s*continue-plan:\s*(\{[^}]*\})\s*-->/);
+          if (meta) { try { const parsed = JSON.parse(meta[1]); if (typeof parsed.status === "string") status = parsed.status; } catch {} }
+          return { id, path: `.continue/plans/${id}/PLAN.md`, title: content.match(/^#\s+(.+)$/m)?.[1]?.slice(0, 200) ?? id, status, terminal: status === "completed", updatedAt: fileStat.mtimeMs, size: fileStat.size };
+        };
+        if (!plansMatch[2] && req.method === "GET") {
+          let ids: string[] = [];
+          try { const d = lstatSync(plansDir); if (!d.isSymbolicLink() && d.isDirectory()) ids = readdirSync(plansDir).filter((id) => /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(id)).slice(0, 200); } catch {}
+          const plans = [];
+          for (const id of ids) { try { plans.push(await planInfo(id)); } catch {} }
+          plans.sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id));
+          return sendJson(res, 200, { plans });
+        }
+        if (plansMatch[2] && req.method === "DELETE") {
+          const id = decodeURIComponent(plansMatch[2]);
+          if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(id) || id === "..") return sendJson(res, 400, { error: "invalid managed plan id" });
+          let info;
+          try { info = await planInfo(id); } catch (error: any) { return sendJson(res, error?.code === "ENOENT" ? 404 : 400, { error: String(error?.message ?? error) }); }
+          if ((info.status === "in_progress" || info.status === "unknown") && url.searchParams.get("confirm") !== "1") return sendJson(res, 409, { error: `managed plan is ${info.status}; confirm deletion explicitly`, plan: info });
+          await deleteManagedPlanAuthorized(policy, info.path);
+          let dirRemoved = false;
+          try { rmdirSync(join(plansDir, id)); dirRemoved = true; } catch {}
+          return sendJson(res, 200, { id, path: info.path, deleted: true, dirRemoved });
+        }
+        return sendJson(res, 405, { error: "method not allowed" });
+      }
       const fileMatch = url.pathname.match(
         /^\/api\/workspaces\/([^/]+)\/(file|files|binary)$/,
       );
@@ -1064,11 +1105,11 @@ export function createHttpHandler(ctx: HttpContext) {
         }
         if (req.method === "PUT") {
           const body = JSON.parse(await readBody(req));
-          await writeAuthorizedText(
-            policy,
-            relPath,
-            String(body.content ?? ""),
-          );
+          if (relPath.startsWith(".continue/plans/")) {
+            await writeManagedPlanAuthorized(createWorkspaceFsPolicy({ actor: "human", workspaceRoot: entry.path } as any), relPath, String(body.content ?? ""));
+          } else {
+            await writeAuthorizedText(policy, relPath, String(body.content ?? ""));
+          }
           return sendJson(res, 200, { path: relPath, written: true });
         }
       }
