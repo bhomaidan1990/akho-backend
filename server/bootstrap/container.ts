@@ -342,10 +342,10 @@ export function createBackendServer(options: ServerOptions) {
     const byKey = new Map<string, SshMachine & { source: string }>();
     for (const host of configHosts) {
       const machine = validateSshMachine({ host, sshPort: 22 });
-      byKey.set(sshMachineKey(machine), { ...machine, source: "ssh-config" });
+      byKey.set(machine.host, { ...machine, source: "ssh-config" });
     }
     for (const machine of savedSshMachines()) {
-      byKey.set(sshMachineKey(machine), { ...machine, source: "saved" });
+      byKey.set(machine.host, { ...machine, source: "saved" });
     }
     return [...byKey.values()];
   };
