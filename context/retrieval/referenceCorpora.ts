@@ -1,3 +1,4 @@
+import { createHash } from "crypto";
 import * as path from "path";
 
 import type { IDE, PinnedReferenceCorpusConfig } from "../../";
@@ -11,6 +12,7 @@ export interface ResolvedPinnedReferenceCorpus {
   repositoryUrl: string;
   localPath: string;
   indexDirectory: string;
+  includePaths?: string[];
   commit: string;
   license: string;
   branch: string;
@@ -71,6 +73,56 @@ function normalizedRepositoryUrl(value: string): string | undefined {
   }
 }
 
+export function normalizeReferenceIncludePaths(
+  value: unknown,
+): string[] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || value.length === 0 || value.length > 100) {
+    return undefined;
+  }
+  const normalized: string[] = [];
+  for (const raw of value) {
+    if (typeof raw !== "string") return undefined;
+    const candidate = raw.trim().replace(/\\/g, "/").replace(/\\/+$/, "");
+    if (
+      !candidate ||
+      candidate.startsWith("/") ||
+      /^[A-Za-z]:/.test(candidate) ||
+      /[\\u0000-\\u001f\\u007f]/.test(candidate) ||
+      candidate.split("/").some(
+        (part) => !part || part === "." || part === "..",
+      )
+    ) {
+      return undefined;
+    }
+    normalized.push(candidate);
+  }
+  return [...new Set(normalized)].sort();
+}
+
+export function referenceIndexDirectory(localPathValue: string): string | undefined {
+  if (
+    typeof localPathValue !== "string" ||
+    !path.isAbsolute(localPathValue.trim())
+  ) {
+    return undefined;
+  }
+  return localPathToUri(path.resolve(localPathValue));
+}
+
+function stableIndexTag(
+  branch: string,
+  commit: string,
+  includePaths: string[] | undefined,
+): string {
+  const branchHash = createHash("sha256").update(branch).digest("hex").slice(0, 12);
+  const scopeHash = createHash("sha256")
+    .update(JSON.stringify(includePaths ?? ["*"]))
+    .digest("hex")
+    .slice(0, 12);
+  return `ref-${branchHash}-${commit}-${scopeHash}`;
+}
+
 function cleanLabel(value: unknown, maxLength: number): string | undefined {
   if (typeof value !== "string") return undefined;
   const normalized = value.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim();
@@ -104,12 +156,16 @@ async function resolveOne(
     skipped: { name, reason },
   });
 
+  const includePaths = normalizeReferenceIncludePaths(
+    configured?.includePaths,
+  );
   if (
     !configured ||
     configured.refreshPolicy !== undefined &&
       configured.refreshPolicy !== "manual" ||
     !cleanLabel(configured.license, 80) ||
-    !/^[a-f0-9]{40}$/i.test(configured.commit ?? "")
+    !/^[a-f0-9]{40}$/i.test(configured.commit ?? "") ||
+    (configured.includePaths !== undefined && includePaths === undefined)
   ) {
     return skip("invalid_config");
   }
@@ -162,10 +218,15 @@ async function resolveOne(
       repositoryUrl: configured.repositoryUrl,
       localPath,
       indexDirectory: localPathToUri(localPath),
+      ...(includePaths ? { includePaths } : {}),
       commit: headResult.stdout.toLowerCase(),
       license: cleanLabel(configured.license, 80)!,
       branch: branchResult?.stdout || "DETACHED",
-      indexTag: `${branchResult?.stdout || "DETACHED"}@${headResult.stdout.toLowerCase()}`,
+      indexTag: stableIndexTag(
+        branchResult?.stdout || "DETACHED",
+        headResult.stdout.toLowerCase(),
+        includePaths,
+      ),
     },
   };
 }
