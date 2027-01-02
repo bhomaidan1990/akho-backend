@@ -175,6 +175,63 @@ export function guardWorkerArgs(
   return undefined;
 }
 
+
+export interface PacketScopeBoundary {
+  authorize(intent: "read" | "write" | "list" | "delete", path: string): string;
+}
+
+export function guardWorkerPacketScope(
+  fileAccess: PacketScopeBoundary,
+  toolName: string,
+  args: Record<string, unknown>,
+): string | undefined {
+  const text = (key: string) =>
+    typeof args[key] === "string" ? (args[key] as string) : undefined;
+  let intent: "read" | "write" | "list" | "delete" | undefined;
+  let target: string | undefined;
+  switch (toolName) {
+    case "ls":
+      intent = "list";
+      target = text("dirPath") ?? ".";
+      break;
+    case "read_file":
+    case "read_file_range":
+      intent = "read";
+      target = text("filepath");
+      break;
+    case "grep_search":
+      intent = "read";
+      target = text("filepath");
+      break;
+    case "file_glob_search": {
+      intent = "list";
+      const pattern = text("pattern") ?? "";
+      const base = pattern.split(/[*?{[]/)[0].replace(/\/[^/]*$/, "");
+      target = base || ".";
+      break;
+    }
+    case "write_file":
+    case "edit_file":
+      intent = "write";
+      target = text("filepath");
+      break;
+    case "delete_file":
+      intent = "delete";
+      target = text("filepath");
+      break;
+    default:
+      return undefined;
+  }
+  if (!target)
+    return `Blocked: tool "${toolName}" has no file path, packet scope fails closed.`;
+  try {
+    fileAccess.authorize(intent, target);
+    return undefined;
+  } catch (error) {
+    return `Blocked: ${error instanceof Error ? error.message : String(error)}`;
+  }
+}
+
 function renderItems(items: ContextItem[]): string {
   return redactSecrets(items.map((item) => item.content).join("\n\n")).slice(
     0,

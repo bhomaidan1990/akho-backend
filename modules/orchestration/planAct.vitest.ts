@@ -6,6 +6,8 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { WorkerJournal } from "../../subagents/journal";
 import type { SubtaskRunner } from "../../subagents/sequentialExecutor";
+import { bindSessionToolAuthorization } from "../../internal/tools/permissions/permissionModes";
+import { issueDelegationGrant } from "./workerIsolation";
 import {
   createPlanActCaller,
   executePlanAct,
@@ -362,6 +364,18 @@ describe("planner executor packet consumer", () => {
         ? { inputPerMillion: 1, outputPerMillion: 2 }
         : undefined,
   });
+  const isolation = () => ({
+    delegation: (() => {
+      bindSessionToolAuthorization("parent-session", {
+        permissionMode: "autonomous",
+        autonomousOptedIn: true,
+        effectiveTools: ["delegate_research"],
+        toolPolicies: { delegate_research: "allowedWithoutPermission" },
+      });
+      return issueDelegationGrant({ sessionId: "parent-session", capabilities: ["delegate"] });
+    })(),
+    workspacePolicy: { authorize: (target: string) => target },
+  });
   const routing = (executorModel = "executor-model") => ({
     planner: identity("planner", "planner-model"),
     executor: identity("executor", executorModel),
@@ -383,6 +397,7 @@ describe("planner executor packet consumer", () => {
       runId: "run-roles",
       planVersion: 1,
       plannerExecutor: routing(),
+      isolation: isolation(),
     });
     const result = await submission.promise;
     expect(calls.map((call) => call.id)).toEqual(["a", "b", "c"]);
@@ -434,6 +449,7 @@ describe("planner executor packet consumer", () => {
         runId,
         planVersion: 1,
         plannerExecutor: routing(executorModel),
+        isolation: isolation(),
       }).promise;
       return result.plannerExecutor!.packets;
     };

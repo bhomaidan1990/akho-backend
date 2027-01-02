@@ -17,3 +17,10 @@ Aider architect/editor routing pattern (Stage 4, issue #101)
 Native phase workflow (Stage 5, issue #102)
 - LangGraph.js was evaluated in a spike and verdict is DROP. No LangGraph or LangChain code, runtime, or dependency is included. The phase workflow is Akho-native TypeScript in modules/orchestration/phaseWorkflow.ts and phaseWorkflowEntrypoint.ts.
 - Akho proprietary license in LICENSE is unchanged and applies to Akho code.
+
+Deep Agents JS subagent isolation patterns (Stage 6, issue #103)
+- Upstream: langchain-ai/deepagentsjs at commit 92cdb03a858beb46abe412db3782567099718aa1
+- Paths consulted: libs/deepagents/src/middleware/subagents.ts, libs/deepagents/src/middleware/blobOffload.ts, libs/deepagents/src/permissions/enforce.ts, libs/deepagents/src/middleware/subagent.test.ts, libs/deepagents/src/middleware/subagents.permissions.test.ts
+- License: MIT
+- Use in Akho: patterns and tests only. No upstream code copied, no Deep Agents package added, no fs.ts copied. Akho-native TypeScript in modules/orchestration/workerIsolation.ts wired into modules/orchestration/planAct.ts packet dispatch. Akho remains authoritative for worker state, plan state, tool authorization, GPU capacity, and workspace permissions.
+- Akho proprietary license in LICENSE is unchanged and applies to Akho code.

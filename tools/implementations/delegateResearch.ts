@@ -93,10 +93,16 @@ import {
   type PlannerExecutorRouting,
 } from "../../config/chatModelRouting";
 import { PlanExecutionService as ModulePlanExecutionService } from "../../modules/orchestration/planAct";
+import {
+  createMemoryArtifactStore,
+  issueDelegationGrant,
+} from "../../modules/orchestration/workerIsolation";
 import { asyncRunRegistry, AsyncRunRef, claimDispatch, durableClaimKey, resolveDispatchClaim } from "../../subagents/registry";
 import {
   activeWorkerToolNames,
   createWorkerToolExecutor,
+  isOutsideWorkspacePath,
+  resolvesInsideWorkspace,
   workerToolDefinitions,
 } from "../../subagents/toolExecutor";
 
@@ -2580,6 +2586,27 @@ async function delegatePlanImplInner(
               executorConfig: plannerRouting.executorConfig,
               minContextTokens: workerMinContextTokens(extras.config),
               outputReserveTokens: WORKER_MAX_OUTPUT_TOKENS,
+            },
+            isolation: {
+              delegation: issueDelegationGrant({
+                sessionId: extras.sessionId ?? "",
+                capability: "delegate",
+                capabilities: ["delegate"],
+                maxDepth: 1,
+              }),
+              workspacePolicy: {
+                authorize: (target: string) => {
+                  if (
+                    isOutsideWorkspacePath(target) ||
+                    !resolvesInsideWorkspace(target, localWorkspaceDirs)
+                  )
+                    throw new Error(
+                      `Worker file access denied: ${target} is outside the workspace`,
+                    );
+                  return target;
+                },
+              },
+              artifactStore: createMemoryArtifactStore(),
             },
             replan: {
               maxReplans: 2,

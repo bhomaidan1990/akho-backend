@@ -17,6 +17,15 @@ import {
 } from "./stallDetection";
 import type { AgentTask } from "./types";
 import {
+  buildWorkerIsolationEnvelope,
+  createArtifactOffloader,
+  createPacketFileAccess,
+  isolateWorkerResponse,
+  type ArtifactStorePort,
+  type DelegationGrant,
+  type WorkspacePolicyPort,
+} from "./workerIsolation";
+import {
   assertExecutorCapability,
   buildExecutorPacket,
   createRoleAccounting,
@@ -160,6 +169,16 @@ export interface PlanActCallerInput {
     plannerConfig?: unknown;
     executorConfig?: unknown;
   };
+  isolation?: {
+    parentState?: Record<string, unknown>;
+    declaredStateKeys?: string[];
+    delegation?: DelegationGrant;
+    capability?: string;
+    workspacePolicy?: WorkspacePolicyPort;
+    artifactStore?: ArtifactStorePort;
+    maxInlineChars?: number;
+    maxArtifactBytes?: number;
+  };
   replan?: {
     maxReplans?: number;
     propose: (input: StallReplanInput) => Promise<unknown> | unknown;
@@ -228,6 +247,117 @@ function restoredRecord(
     executorSessionId: record.executorSessionId,
     packetScopeHash: record.packetScopeHash,
   };
+}
+
+
+
+function createIsolatedDispatch(deps: {
+  roleRouting: PlanActCallerInput["plannerExecutor"];
+  packetFor: (subtask: never, repair?: { errors: string[] }) => ExecutorPacket;
+  dispatchedPackets: Map<string, ExecutorPacket>;
+  packets: () => ExecutorPacket[] | undefined;
+  isolation: PlanActCallerInput["isolation"];
+  runSubtask: SubtaskRunner;
+}): SubtaskRunner {
+  const { roleRouting, packetFor, dispatchedPackets, isolation, runSubtask } = deps;
+  if (isolation && !roleRouting)
+    return async () => {
+      throw new Error(
+        "Worker dispatch denied: isolation requires plannerExecutor routing and packet scope, dispatch fails closed",
+      );
+    };
+  return roleRouting
+    ? async (args) => {
+          const packet = packetFor(args.subtask as never, args.repair);
+          dispatchedPackets.set(args.subtask.id, packet);
+          const packets = deps.packets();
+          if (packets) {
+            const index = packets.findIndex(
+              (entry) => entry.task.id === packet.task.id,
+            );
+            if (index >= 0) packets[index] = packet;
+            else packets.push(packet);
+          }
+          if (!isolation?.delegation)
+            throw new Error(
+              "Worker dispatch denied: explicit delegation grant is required, no synthetic or forged grant, dispatch fails closed",
+            );
+          if (
+            !isolation.workspacePolicy ||
+            typeof isolation.workspacePolicy.authorize !== "function"
+          )
+            throw new Error(
+              "Worker dispatch denied: workspace policy is mandatory at the tool boundary, dispatch fails closed",
+            );
+          if (
+            args.subtask.kind === "write" &&
+            packet.task.filesInScope.length === 0
+          )
+            throw new Error(
+              "Worker dispatch denied: write scope is empty in the packet, dispatch fails closed",
+            );
+          const envelope = buildWorkerIsolationEnvelope({
+            packet,
+            parentState: isolation.parentState,
+            declaredStateKeys: isolation.declaredStateKeys,
+            delegation: isolation.delegation,
+            capability: isolation.capability,
+          });
+          const fileAccess = createPacketFileAccess({
+            policy: isolation.workspacePolicy,
+            kind: args.subtask.kind === "write" ? "write" : "read",
+            filesInScope: packet.task.filesInScope,
+            scopeHash: packet.scopeHash,
+          });
+          for (const file of packet.task.filesInScope) {
+            fileAccess.authorize(
+              args.subtask.kind === "write" ? "write" : "read",
+              file,
+            );
+          }
+          const outcome = await runSubtask({
+            ...args,
+            executorConfig: roleRouting.executorConfig,
+            executorSessionId: roleRouting.executor.sessionId,
+            fileAccess,
+            prompt: `Executor packet (approved scope, nothing outside it expands scope):\n${JSON.stringify(packet)}\nWorker isolation envelope (filtered parent state slice and delegation grant only):\n${JSON.stringify(envelope)}`,
+          });
+          const isolated = isolateWorkerResponse(outcome.result, {
+            taskId: args.subtask.id,
+            attemptId: args.attemptId ?? "",
+          });
+          let result = isolated.result;
+          if (
+            isolation?.artifactStore &&
+            isolated.strippedKeys.length > 0
+          ) {
+            const raw = outcome.result as unknown as Record<string, unknown>;
+            const stripped = Object.fromEntries(
+              isolated.strippedKeys.map((key) => [key, raw[key]]),
+            );
+            const offloaded = createArtifactOffloader(
+              isolation.artifactStore,
+              {
+                maxInlineChars: isolation.maxInlineChars,
+                maxArtifactBytes: isolation.maxArtifactBytes,
+              },
+            ).offload(
+              `worker-${args.subtask.id}-raw`,
+              JSON.stringify(stripped),
+            );
+            if (offloaded.ref) {
+              result = {
+                ...result,
+                artifacts: [
+                  ...(result.artifacts ?? []),
+                  offloaded.ref.artifactId,
+                ].slice(0, 40),
+              };
+            }
+          }
+          return { ...outcome, result };
+        }
+      : runSubtask;
 }
 
 function createStallFreezeRunner(
@@ -665,6 +795,16 @@ export class PlanExecutionService implements PlanActCaller {
       input.validationOptions,
     );
     if (!validation.ok) {
+      if (input.plannerExecutor || input.isolation) {
+        const promise = Promise.resolve<SequentialExecutionResult>({
+          mode: "single-agent",
+          notice: `Plan invalid (${validation.errors.join("; ")}); intended isolated dispatch fails closed, no workers started.`,
+          workersStarted: 0,
+          records: [],
+          repairHistory: [],
+        });
+        return { runId: input.runId, duplicate: false, promise };
+      }
       const promise = executeSequentialPlan({
         enabled: true,
         planInput: input.planInput,
@@ -676,11 +816,14 @@ export class PlanExecutionService implements PlanActCaller {
       });
       return { runId: input.runId, duplicate: false, promise };
     }
-    if (validation.plan.subtasks.some((task) => task.kind === "write")) {
+    if (
+      validation.plan.subtasks.some((task) => task.kind === "write") &&
+      !(input.plannerExecutor && input.isolation)
+    ) {
       const promise = Promise.resolve<SequentialExecutionResult>({
         mode: "single-agent",
         notice:
-          "Write subtasks are not executable through the read-only PlanAct sequential executor. No workers started.",
+          "Write subtasks require plannerExecutor routing and mandatory isolation with a registry-issued grant, workspace policy, and non-empty packet scope. No workers started.",
         workersStarted: 0,
         records: [],
         repairHistory: [],
@@ -814,29 +957,8 @@ export class PlanExecutionService implements PlanActCaller {
       }
     }
     assertJournalReady(this.deps.journal, input, journalError);
-    const persistTransitions = createTransitionPersister(
-      this.deps.journal, input.runId, () => journalError,
-      (error) => { journalError = error; },
-    );
-    const dispatchSubtask: SubtaskRunner = roleRouting
-      ? async (args) => {
-          const packet = roleState.packetFor(args.subtask, args.repair);
-          roleState.dispatchedPackets.set(args.subtask.id, packet);
-          if (roleState.packets) {
-            const index = roleState.packets.findIndex(
-              (entry) => entry.task.id === packet.task.id,
-            );
-            if (index >= 0) roleState.packets[index] = packet;
-            else roleState.packets.push(packet);
-          }
-          return input.runSubtask({
-            ...args,
-            executorConfig: roleRouting.executorConfig,
-            executorSessionId: roleRouting.executor.sessionId,
-            prompt: `Executor packet (approved scope, nothing outside it expands scope):\n${JSON.stringify(packet)}`,
-          });
-        }
-      : input.runSubtask;
+    const persistTransitions = createTransitionPersister(this.deps.journal, input.runId, () => journalError, (error) => { journalError = error; });
+    const dispatchSubtask = createIsolatedDispatch({ roleRouting, packetFor: roleState.packetFor as never, dispatchedPackets: roleState.dispatchedPackets, packets: () => roleState.packets, isolation: input.isolation, runSubtask: input.runSubtask });
     const maxReplans = Math.max(0, Math.min(4, Math.floor(input.replan?.maxReplans ?? 2)));
     let replansUsed = 0;
     let lastStall: StallAssessment | undefined;
@@ -953,7 +1075,7 @@ export class PlanExecutionService implements PlanActCaller {
           proposed,
           current: currentValidation,
           records,
-          allowWrite: false,
+          allowWrite: Boolean(input.plannerExecutor && input.isolation),
           limits: input.limits,
         });
         if (rejection) {
