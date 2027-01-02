@@ -55,6 +55,7 @@ interface PinnedReferenceConfig {
   commit: string;
   license: string;
   includePaths?: string[];
+  refreshPolicy: "manual";
 }
 
 interface RetrievalConfigWithReferences {
@@ -354,6 +355,7 @@ function pinnedReferences(
       /^[a-f0-9]{40}$/i.test(value.commit) &&
       typeof value.license === "string" &&
       value.license.trim().length > 0 &&
+      value.refreshPolicy === "manual" &&
       (value.includePaths === undefined ||
         (Array.isArray(value.includePaths) &&
           value.includePaths.every((path) => typeof path === "string")))
@@ -427,12 +429,14 @@ function pinnedFallbackEvidence(
     const name = section.match(/^##\s+(.+)$/m)?.[1]?.trim();
     const source = section.match(/^source:\s+(.+)@([a-f0-9]{40})$/im);
     const branch = section.match(/^branch:\s+([^;\n]+)/im)?.[1]?.trim();
+    const license = section.match(/^branch:\s+[^;\n]+;\s*license:\s*([^;\n]+)/im)?.[1]?.trim();
     const corpus = corpora.find(
       (candidate) => candidate.name.toLowerCase() === name?.toLowerCase(),
     );
     if (
       !corpus ||
       !source ||
+      license !== corpus.license ||
       normalizedRepositoryUrl(source[1]) !==
         normalizedRepositoryUrl(corpus.repositoryUrl) ||
       source[2].toLowerCase() !== corpus.commit.toLowerCase()
