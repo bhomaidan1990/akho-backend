@@ -53,6 +53,18 @@ const emptyMemory = (): MemoryData => ({
 
 const sameText = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
+let memoryEmbedder: ((texts: string[]) => Promise<number[][]>) | undefined;
+
+export function setMemoryEmbedder(
+  embedder: (texts: string[]) => Promise<number[][]>,
+) {
+  memoryEmbedder = embedder;
+}
+
+export function getMemoryEmbedder() {
+  return memoryEmbedder;
+}
+
 export const MAX_MEMORY_FACT_LENGTH = 2000;
 export const MAX_MEMORY_FACTS = 500;
 
@@ -125,9 +137,9 @@ function normalizeProvenance(
     ["path", raw.path, 500],
     ["quote", raw.quote, 1_000],
   ];
-  for (const [key, value] of fields) {
-    const safe = safeProvenanceText(value, key === "commit" ? 64 : key === "path" ? 500 : 200);
-    if (safe && (key !== "quote" || !detectSecret(safe))) {
+  for (const [key, value, limit] of fields) {
+    const safe = safeProvenanceText(value, limit);
+    if (safe && !detectSecret(safe)) {
       Object.assign(provenance, { [key]: safe });
     }
   }
@@ -184,9 +196,7 @@ function normalizeFact(value: any): MemoryFact | undefined {
     evidenceStatus === "user_confirmed" ? 1 : 0.5,
   );
   const validTo =
-    typeof value.validTo === "number" &&
-    Number.isFinite(value.validTo) &&
-    value.validTo > validFrom
+    typeof value.validTo === "number" && Number.isFinite(value.validTo)
       ? value.validTo
       : undefined;
   return {
@@ -395,7 +405,14 @@ export class MemoryStore {
     const terms = q.split(/\s+/).filter(Boolean);
     return facts.filter((fact) => {
       const haystack = fact.text.toLowerCase();
-      return terms.every((term) => haystack.includes(term));
+      return terms.every((term) => {
+        if (!/[\p{L}\p{N}]/u.test(term)) return haystack.includes(term);
+        const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        return new RegExp(
+          `(?<![\\p{L}\\p{N}])${escaped}(?![\\p{L}\\p{N}])`,
+          "u",
+        ).test(haystack);
+      });
     });
   }
 
@@ -438,9 +455,12 @@ export class MemoryStore {
           !contains(fact.provenance?.kind, options.source)
         )
           return false;
-        if (!contains(fact.provenance?.sessionId, options.sessionId)) return false;
-        if (!contains(fact.provenance?.taskId, options.taskId)) return false;
-        if (!contains(fact.provenance?.runId, options.runId)) return false;
+        if (options.sessionId && fact.provenance?.sessionId !== options.sessionId)
+          return false;
+        if (options.taskId && fact.provenance?.taskId !== options.taskId)
+          return false;
+        if (options.runId && fact.provenance?.runId !== options.runId)
+          return false;
         if (!contains(fact.provenance?.repository, options.repository)) return false;
         if (!contains(fact.provenance?.path, options.path)) return false;
         const key = fact.text.trim().toLowerCase();
@@ -495,7 +515,19 @@ export class MemoryStore {
         validAt(fact, validFrom) &&
         fact.text.toLowerCase() === trimmed.toLowerCase(),
     );
-    if (existing) return existing;
+    if (existing) {
+      if (
+        existing.evidenceStatus === "model_proposed" &&
+        (options.evidenceStatus ?? "user_confirmed") === "user_confirmed"
+      ) {
+        existing.evidenceStatus = "user_confirmed";
+        existing.confidence = normalizedConfidence(options.confidence, 1);
+        existing.provenance = writeProvenance(source, now, options);
+        existing.updatedAt = now;
+        this.write(scope, data);
+      }
+      return existing;
+    }
     if (data.facts.length >= MAX_MEMORY_FACTS) {
       throw new Error(
         `Memory is full (${MAX_MEMORY_FACTS} facts); delete some facts first`,
@@ -533,7 +565,18 @@ export class MemoryStore {
     if (!previous || !isCurrent) {
       throw new Error(`Active memory fact ${id} not found`);
     }
-    if (sameText(previous.text, trimmed)) return previous;
+    if (sameText(previous.text, trimmed)) {
+      if (
+        previous.evidenceStatus === "model_proposed" &&
+        (options.evidenceStatus ?? "user_confirmed") === "user_confirmed"
+      ) {
+        previous.evidenceStatus = "user_confirmed";
+        previous.confidence = normalizedConfidence(options.confidence, 1);
+        previous.provenance = writeProvenance(source, Date.now(), options);
+        this.write(scope, data);
+      }
+      return previous;
+    }
     const now = Date.now();
     const latestVersionTime = data.facts.reduce(
       (latest, fact) => Math.max(latest, fact.validFrom ?? fact.createdAt),
@@ -555,10 +598,7 @@ export class MemoryStore {
       source,
       replacesId: previous.id,
       evidenceStatus: options.evidenceStatus ?? "user_confirmed",
-      confidence:
-        options.confidence === undefined
-          ? 1
-          : Math.min(1, Math.max(0, options.confidence)),
+      confidence: normalizedConfidence(options.confidence, 1),
       provenance: writeProvenance(source, now, options),
     };
     data.facts.push(fact);

@@ -277,7 +277,7 @@ describe("MemoryStore", () => {
     );
     expect(corrected.id).not.toBe(id);
     expect(store.list(undefined, "workspace", original.validFrom!)).toEqual([
-      expect.objectContaining({ id, text: "we use npm" }),
+      expect.objectContaining({ id, text: "We use npm" }),
     ]);
     expect(store.recall("npm", { asOf: original.validFrom! }).map(({ id: factId }) => factId)).toContain(id);
     expect(store.recall("npm")).toHaveLength(0);
@@ -832,6 +832,32 @@ describe("MemoryStore", () => {
     expect(store.list().map(({ id }) => id)).toEqual([third.id]);
     expect(store.delete(third.id)).toBe(true);
     expect(store.list()).toEqual([]);
+  });
+
+  test("promotes an accepted proposal, keeps expired intervals expired, exact id filters", () => {
+    const store = new MemoryStore(filepath);
+    store.setEnabled(true);
+    const proposed = store.add("We use pnpm", "tool", "workspace", {
+      evidenceStatus: "model_proposed",
+      confidence: 0.4,
+      provenance: { kind: "model_proposal", recordedAt: 1, sessionId: "session-1" },
+    });
+    expect(store.recall("pnpm")).toEqual([]);
+    const accepted = store.add("We use pnpm", "gui", "workspace", {
+      evidenceStatus: "user_confirmed",
+      provenance: { kind: "settings", recordedAt: 2, sessionId: "session-1" },
+    });
+    expect(accepted.id).toBe(proposed.id);
+    expect(store.recall("pnpm")).toHaveLength(1);
+    expect(store.recall("npm")).toEqual([]);
+    expect(store.recall(undefined, { sessionId: "session" })).toEqual([]);
+    expect(store.recall(undefined, { sessionId: "session-1" })).toHaveLength(1);
+    const raw = JSON.parse(fs.readFileSync(filepath, "utf8"));
+    raw.facts[0].validFrom = 100;
+    raw.facts[0].validTo = 100;
+    fs.writeFileSync(filepath, JSON.stringify(raw));
+    expect(store.list()).toEqual([]);
+    expect(store.recall()).toEqual([]);
   });
 
   test("corrupt file is moved aside, not silently destroyed", () => {

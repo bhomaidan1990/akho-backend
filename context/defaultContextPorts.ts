@@ -10,7 +10,11 @@ import { loadMarkdownSkills } from "../config/markdown/loadMarkdownSkills.js";
 import { truncateSkillContent } from "../internal/tools/definitions/readSkill";
 import { countChatMessageTokens } from "../llm/countTokens.js";
 import { TransformersJsEmbeddingsProvider } from "../llm/llms/TransformersJsEmbeddingsProvider.js";
-import { detectSecret, getMemoryStore } from "../memory/memoryStore.js";
+import {
+  detectSecret,
+  getMemoryStore,
+  setMemoryEmbedder,
+} from "../memory/memoryStore.js";
 import {
   MAX_RESULT_LIMIT,
   normalizeSearchText,
@@ -20,6 +24,7 @@ import type { ContextAssemblyPorts } from "../modules/context/ports";
 import { resolveContextWindow } from "../modules/context/window";
 
 const localEmbedder = new TransformersJsEmbeddingsProvider();
+setMemoryEmbedder((texts) => localEmbedder.embed(texts));
 
 export function defaultContextPorts(): ContextAssemblyPorts {
   return {

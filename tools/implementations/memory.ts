@@ -11,8 +11,11 @@ import type {
   MemoryEvidenceStatus,
   MemoryFact,
 } from "../../internal/contracts/memory";
-import { defaultContextPorts } from "../../context/defaultContextPorts";
-import { detectSecret, getMemoryStore } from "../../memory/memoryStore";
+import {
+  detectSecret,
+  getMemoryEmbedder,
+  getMemoryStore,
+} from "../../memory/memoryStore";
 import historyManager from "../../util/history";
 import { getOptionalStringArg, getStringArg } from "../parseArgs";
 
@@ -69,7 +72,9 @@ function memoryRecallOptions(args: unknown): MemoryRecallOptions {
   const statusValue = getOptionalStringArg(args, "evidenceStatus");
   if (
     statusValue &&
-    !MEMORY_EVIDENCE_STATUSES.includes(statusValue as MemoryEvidenceStatus)
+    !MEMORY_EVIDENCE_STATUSES.includes(
+      statusValue as (typeof MEMORY_EVIDENCE_STATUSES)[number],
+    )
   ) {
     throw new Error(
       `evidenceStatus must be one of: ${MEMORY_EVIDENCE_STATUSES.join(", ")}.`,
@@ -114,7 +119,8 @@ async function semanticMemoryMatches(
   if (!query.trim() || facts.length === 0) return [];
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const embed = defaultContextPorts().memory.embed;
+    const embed = getMemoryEmbedder();
+    if (!embed) return [];
     const vectors = await Promise.race([
       embed([query, ...facts.slice(0, 100).map(({ text }) => text)]),
       new Promise<number[][]>((resolve) => {
@@ -186,8 +192,13 @@ function formatMemoryFact(fact: {
     ? ` ref=${source.repository}${source.commit ? `@${source.commit}` : ""}${source.path ? `:${source.path}` : ""}${source.startLine ? `:${source.startLine}${source.endLine && source.endLine !== source.startLine ? `-${source.endLine}` : ""}` : ""}`
     : "";
   const quote = source?.quote ? `; quote=${source.quote.slice(0, 240)}` : "";
-  const from = fact.validFrom !== undefined ? new Date(fact.validFrom).toISOString() : "unknown";
-  const to = fact.validTo !== undefined ? new Date(fact.validTo).toISOString() : "current";
+  const iso = (value: number | undefined) => {
+    if (value === undefined) return undefined;
+    const date = new Date(value);
+    return Number.isNaN(date.getTime()) ? "unknown" : date.toISOString();
+  };
+  const from = iso(fact.validFrom) ?? "unknown";
+  const to = iso(fact.validTo) ?? "current";
   return `- [${fact.id}; status=${fact.evidenceStatus ?? "legacy_unverified"}; confidence=${(fact.confidence ?? 0.5).toFixed(2)}; source=${source?.kind ?? "unknown"}; valid=${from}..${to}${reference}${source?.sessionTitle ? `; session=${source.sessionTitle}` : ""}${source?.taskId ? `; task=${source.taskId}` : ""}${source?.runId ? `; run=${source.runId}` : ""}${quote}] ${fact.text}`;
 }
 
@@ -227,7 +238,7 @@ export const recallMemoryImpl: ToolImpl = async (args, { ide }) => {
   for (const fact of [...lexical, ...semantic, ...(query ? [] : candidates)]) {
     if (!byId.has(fact.id)) byId.set(fact.id, fact);
   }
-  const facts = [...byId.values()];
+  const facts = [...byId.values()].slice(0, 20);
   return [
     {
       name: "Memory",
@@ -237,8 +248,13 @@ export const recallMemoryImpl: ToolImpl = async (args, { ide }) => {
           ? "No matching facts in this scope and validity interval."
           : facts
               .map(formatMemoryFact)
-              .join("\n")
-              .slice(0, MAX_INJECTED_MEMORY_CHARS),
+              .reduce<string[]>((lines, line) => {
+                const used = lines.join("\n").length;
+                if (used + line.length + 1 <= MAX_INJECTED_MEMORY_CHARS)
+                  lines.push(line);
+                return lines;
+              }, [])
+              .join("\n"),
     },
   ];
 };

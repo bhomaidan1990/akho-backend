@@ -114,9 +114,11 @@ export function assembleContextWithMemory(
 
   const ordered = [...facts].sort((a, b) => b.updatedAt - a.updatedAt);
   for (const fact of ordered) {
+    if (fact.evidenceStatus === "model_proposed") continue;
+    if (fact.validTo !== undefined && fact.validTo <= Date.now()) continue;
     // Defense in depth: MemoryStore.add/update already refuse secrets,
     // but a hand-edited memory.json must not smuggle one into a request.
-    if (isSecret(fact.text)) {
+    if (isSecret(fact.provenance?.quote ? `${fact.text} ${fact.provenance.quote}` : fact.text)) {
       rejectedSecretFactIds.push(fact.id);
       continue;
     }
