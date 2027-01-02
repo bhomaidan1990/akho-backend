@@ -8,6 +8,7 @@ import {
   prepareDecompositionPlan,
   validateDecompositionPlan,
 } from "../../internal/subagents/decompositionPlan";
+import { condenseWorkerEvents, renderCondensedContext } from "../../modules/context/backlogEvaluation";
 import { appendSessionLog } from "../../util/sessionLog";
 import { deriveOrchestrationAvailability } from "../../internal/subagents/orchestrationAvailability";
 import {
@@ -312,6 +313,8 @@ export function buildActHandoff(args: {
     }
     for (const blocker of record.result?.blockers ?? []) lines.push(`  blocker: ${blocker}`);
     if (record.decisionReason) lines.push(`  decision: ${record.decisionReason}`);
+    const condensed = renderCondensedContext(condenseWorkerEvents(record.id, (record.result?.findings ?? []).flatMap((f) => (f.evidence ?? []).filter((e) => e.verified === true).map((e) => ({ workerId: record.id, kind: "evidence" as const, text: e.path + (e.line ? ":" + e.line : ""), source: f.claim })))));
+    if (condensed) lines.push("  condensed: " + condensed.split("\n").join("; "));
     if (record.status !== "completed") lines.push(`  open: ${record.id} is ${record.status}, do not present as completed`);
   }
   const text = lines.join("\n");

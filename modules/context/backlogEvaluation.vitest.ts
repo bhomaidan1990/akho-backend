@@ -5,6 +5,10 @@ import {
   evaluatePermissionPattern,
   evaluateWorktreeIndexGate,
   worktreeIndexIdentity,
+  renderCondensedContext,
+  resolvePermissionPattern,
+  chooseWorktreeIndexPolicy,
+  retrievalBenchmarkVerdict,
 } from "./backlogEvaluation";
 
 describe("backlog upstream evaluation", () => {
@@ -84,5 +88,14 @@ describe("backlog upstream evaluation", () => {
         commit: "abc123",
       }),
     ).toThrow(/identity/);
+  });
+
+  it("promotes backlog patterns to production policy", () => {
+    expect(renderCondensedContext(condenseWorkerEvents("w1", [{ workerId: "w1", kind: "evidence", text: "a.ts:1" }]))).toContain("evidence: a.ts:1");
+    expect(resolvePermissionPattern({ pattern: "ask", mode: "autonomous" })).toBe("allow");
+    expect(resolvePermissionPattern({ pattern: "allow", mode: "autonomous", userOverride: "deny" })).toBe("deny");
+    expect(chooseWorktreeIndexPolicy({ benchmarkVerdict: "adapt", duplicatedBytes: 10 })).toBe("shared-baseline");
+    expect(chooseWorktreeIndexPolicy({ benchmarkVerdict: "adapt", duplicatedBytes: 10, branchDeltaFiles: 99 })).toBe("isolated");
+    expect(retrievalBenchmarkVerdict({ baselineHitRate: 0.5, prefetchHitRate: 0.6, baselineMrr: 0.4, prefetchMrr: 0.4 })).toBe("adopt");
   });
 });

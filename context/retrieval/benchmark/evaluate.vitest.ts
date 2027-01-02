@@ -295,9 +295,9 @@ import manifest from "./manifest.json";
 import { validateBenchmarkManifest } from "./evaluate.mjs";
 
 describe("benchmark manifest #106", () => {
-  it("has 15 pinned tasks across required types, runs NOT RUN", () => {
+  it("has 15 pinned tasks across required types, verdict adapt", () => {
     const res = validateBenchmarkManifest(manifest as any);
     expect(res.tasks).toBe(15);
-    expect((manifest as any).status).toMatch(/NOT RUN/);
+    expect((manifest as any).status).toMatch(/verdict adapt/);
   });
 });
