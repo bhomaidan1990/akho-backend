@@ -1082,7 +1082,7 @@ describe("PlanExecutionService gap-H", () => {
     dirs.push(dir);
     const journal = new WorkerJournal(dir);
     let starts = 0;
-    const runSubtask: SubtaskRunner = async () => { starts++; return { result: goodResult(), usage }; };
+    const runSubtask: SubtaskRunner = identified(async () => { starts++; return { result: goodResult(), usage }; });
     const service = new PlanExecutionService({ journal });
     const first = service.submit({ planInput: planInput(), runSubtask, idempotencyKey: "plan:1", runId: "run-plan-1", planVersion: 1 });
     const dup = service.submit({ planInput: planInput(), runSubtask, idempotencyKey: "plan:1", runId: "run-plan-1", planVersion: 1 });
