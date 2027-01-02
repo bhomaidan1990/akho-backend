@@ -203,6 +203,213 @@ describe("Agent-Reach local research adapter", () => {
     expect(remaining()).toBe(0);
   });
 
+  it("supports the public YouTube read and subtitle actions without browser consent", async () => {
+    const readRunner = sequenceRunner([
+      versionResponse(),
+      channelsResponse(
+        "youtube",
+        [actionCapability("read", ["target"], [], ["yt-dlp"])],
+      ),
+      resultResponse("youtube", "read", "yt-dlp", [
+        {
+          title: "Video metadata",
+          url: "https://www.youtube.com/watch?v=abcdefghijk",
+          text: "Video description, not captions.",
+        },
+      ]),
+    ]);
+    const read = await executeAgentReachResearch(
+      {
+        channel: "youtube",
+        action: "read",
+        target: "abcdefghijk",
+      },
+      extras(),
+      readRunner.runner,
+    );
+    expect(readRunner.calls[2].args).toEqual([
+      "youtube",
+      "read",
+      "abcdefghijk",
+      "--timeout",
+      "45",
+    ]);
+    expect(read[0].content).toContain("not a transcript");
+
+    const subtitleRunner = sequenceRunner([
+      versionResponse(),
+      channelsResponse(
+        "youtube",
+        [actionCapability("subtitle", ["target"], [["lang", "str"]], ["yt-dlp"])],
+      ),
+      resultResponse("youtube", "subtitle", "yt-dlp", [
+        {
+          title: "Available captions",
+          url: "https://youtu.be/abcdefghijk",
+          text: "Caption track.",
+        },
+      ]),
+    ]);
+    const subtitle = await executeAgentReachResearch(
+      {
+        channel: "youtube",
+        action: "subtitle",
+        target: "abcdefghijk",
+        lang: "en",
+      },
+      extras(),
+      subtitleRunner.runner,
+    );
+    expect(subtitleRunner.calls[2].args).toEqual([
+      "youtube",
+      "subtitle",
+      "abcdefghijk",
+      "--lang",
+      "en",
+      "--timeout",
+      "120",
+    ]);
+    expect(subtitle[0].content).toContain("full subtitle track");
+  });
+
+  it("supports public Reddit post reading without importing browser cookies", async () => {
+    const { runner, calls } = sequenceRunner([
+      versionResponse(),
+      channelsResponse("reddit", [redditRead]),
+      resultResponse("reddit", "read", "jina", [
+        {
+          title: "Public Reddit post",
+          url: "https://www.reddit.com/r/agents/comments/abc123/example/",
+          author: "author",
+          text: "Public post content.",
+        },
+      ]),
+    ]);
+    const result = await executeAgentReachResearch(
+      {
+        channel: "reddit",
+        action: "read",
+        target: "https://www.reddit.com/r/agents/comments/abc123/example/",
+      },
+      extras(),
+      runner,
+    );
+    expect(calls.map(({ args }) => args[2] ?? args.slice(2))).toEqual([
+      [],
+      ["reddit"],
+      [
+        "https://www.reddit.com/r/agents/comments/abc123/example/",
+        "--backend",
+        "public-web",
+        "--timeout",
+        "45",
+      ],
+    ]);
+    expect(result[0].content).toContain(
+      "public Reddit page text; comments are not assumed complete",
+    );
+    expect(calls.some(({ args }) => args[0] === "browser")).toBe(false);
+  });
+
+  it("supports Reddit subreddit listing only after explicit profile consent", async () => {
+    const { runner, calls } = sequenceRunner([
+      versionResponse(),
+      channelsResponse("reddit", [redditSubreddit]),
+      envelope({
+        action: "browser profiles",
+        result: { profiles: [{ id: "reddit-profile", dedicated: false }] },
+      }),
+      envelope({
+        action: "browser use",
+        result: { source_profile: "reddit-profile" },
+      }),
+      resultResponse("reddit", "subreddit", "opencli", [
+        {
+          title: "Example post",
+          url: "https://www.reddit.com/r/python/comments/abc123/example/",
+          text: "Subreddit post snippet.",
+        },
+      ]),
+    ]);
+    const result = await executeAgentReachResearch(
+      {
+        channel: "reddit",
+        action: "subreddit",
+        name: "python",
+        limit: 2,
+        allowBrowserSessionReuse: true,
+        browserProfileId: "reddit-profile",
+      },
+      extras(),
+      runner,
+    );
+    expect(calls.map(({ args }) => args)).toEqual([
+      ["version"],
+      ["channels", "reddit"],
+      ["browser", "profiles"],
+      ["browser", "use", "reddit-profile"],
+      [
+        "reddit",
+        "subreddit",
+        "python",
+        "--limit",
+        "2",
+        "--backend",
+        "opencli",
+        "--timeout",
+        "45",
+      ],
+    ]);
+    expect(result[0].content).toContain("Backend: opencli");
+  });
+
+  it("supports Bilibili public search, read and hot-list actions without browser consent", async () => {
+    const cases = [
+      {
+        action: "search",
+        value: { query: "robotics", limit: 2 },
+        capability: actionCapability("search", ["query"], [["limit", "int"]], ["bili-cli"]),
+        args: ["bilibili", "search", "robotics", "--limit", "2", "--timeout", "45"],
+      },
+      {
+        action: "read",
+        value: { target: "BV1xx411c7mD" },
+        capability: actionCapability("read", ["target"], [], ["bili-cli"]),
+        args: ["bilibili", "read", "BV1xx411c7mD", "--timeout", "45"],
+      },
+      {
+        action: "hot",
+        value: { limit: 3 },
+        capability: actionCapability("hot", [], [["limit", "int"]], ["bili-cli"]),
+        args: ["bilibili", "hot", "--limit", "3", "--timeout", "45"],
+      },
+    ] as const;
+    for (const testCase of cases) {
+      const { runner, calls } = sequenceRunner([
+        versionResponse(),
+        channelsResponse("bilibili", [testCase.capability]),
+        resultResponse("bilibili", testCase.action, "bili-cli", [
+          {
+            title: "Bilibili item",
+            url: "https://www.bilibili.com/video/BV1xx411c7mD",
+            text: "Public result text.",
+          },
+        ]),
+      ]);
+      await executeAgentReachResearch(
+        {
+          channel: "bilibili",
+          action: testCase.action as any,
+          ...testCase.value,
+        },
+        extras(),
+        runner,
+      );
+      expect(calls[2].args).toEqual(testCase.args);
+      expect(calls.some(({ args }) => args[0] === "browser")).toBe(false);
+    }
+  });
+
   it("uses Reddit public-web for search without listing or selecting a browser profile", async () => {
     const { runner, calls } = sequenceRunner([
       versionResponse(),
