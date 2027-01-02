@@ -7,6 +7,8 @@ export type ToolSetting = {
   requiresPlan?: boolean;
   transport?: boolean;
   askOutsideAutonomous?: boolean;
+  /** Argument flags whose true value always requires a user approval, including Autonomous mode. */
+  explicitApprovalWhenArgs?: readonly string[];
 };
 export type ToolModeAccessOverrides = Partial<Record<ToolMode, readonly ToolAccess[]>>;
 export type ToolLike = {
@@ -32,6 +34,11 @@ export const TOOL_SETTINGS: Record<string, ToolSetting> = {
   grep_search: { access: "read", risk: "read" },
   file_glob_search: { access: "read", risk: "read" },
   search_web: { access: "read", risk: "network" },
+  agent_reach_research: {
+    access: "read",
+    risk: "network",
+    explicitApprovalWhenArgs: ["allowBrowserSessionReuse", "allowQuotaUse"],
+  },
   view_diff: { access: "read", risk: "read" },
   ls: { access: "read", risk: "read" },
   fetch_url_content: { access: "read", risk: "network" },
