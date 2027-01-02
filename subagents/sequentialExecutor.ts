@@ -1484,8 +1484,6 @@ export class PlanExecutionService implements PlanActCaller {
         if (typeof w.attempt === "number") latestAttempt.set(w.workerId, w.attempt);
       }
     }
-      }
-    }
     const terminal = new Set(["completed", "blocked", "failed", "cancelled", "interrupted", "unknown"]);
     const settled = events.some((e) => e.payload.planExecutionSettled === true) ||
       (subtaskIds.length > 0 && subtaskIds.every((id) => terminal.has(latestStatus.get(id) ?? "")));
