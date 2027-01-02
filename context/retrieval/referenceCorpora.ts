@@ -12,6 +12,7 @@ export interface ResolvedPinnedReferenceCorpus {
   repositoryUrl: string;
   localPath: string;
   indexDirectory: string;
+  /** Root-relative directory allowlist; entries are normalized without trailing separators. */
   includePaths?: string[];
   commit: string;
   license: string;
