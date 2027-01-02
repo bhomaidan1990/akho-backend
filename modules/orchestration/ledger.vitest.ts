@@ -451,7 +451,7 @@ describe("review fixes stage3", () => {
         usage: { contextTokens: 10, toolCalls: 1, tokens: 5, wallMs: 1 },
       };
     };
-    const service = new PlanExecutionService({});
+    const service = new PlanExecutionService({ journal: tempJournal().journal });
     const result = await service.submit({
       planInput, runSubtask: runner as never,
       idempotencyKey: "stall-freeze", runId: "run-stall-freeze",
@@ -530,7 +530,7 @@ describe("review fixes stage3", () => {
         usage: { contextTokens: 10, toolCalls: 1, tokens: 5, wallMs: 1 },
       };
     };
-    const result = await new PlanExecutionService({}).submit({
+    const result = await new PlanExecutionService({ journal: tempJournal().journal }).submit({
       planInput, runSubtask: runner as never, idempotencyKey: "stall-reject", runId: "run-stall-reject",
       limits: { maxContextTokens: 32000, maxToolCalls: 32, maxTimeSeconds: 1200 },
       replan: { propose: () => planInput },
