@@ -15,21 +15,21 @@ import { installSkillTool } from "../definitions";
 import { SKILL_CATALOG } from "./skillCatalog";
 
 const skillMd = (name: string) =>
-  `---\nname: ${name}\ndescription: Demo steps.\n---\n\nDo the demo.`;
+  `---\nname: ${name}\ndescription: Sample steps.\n---\n\nDo the sample.`;
 const catalogEntry = (name: string, folder = "skills") => ({
   name,
-  description: "Demo steps.",
+  description: "Sample steps.",
   path: `${folder}/${name}`,
   license: "MIT",
   risk: "critical",
 });
 const catalog = JSON.stringify([
-  catalogEntry("demo-skill", "skills/nested"),
+  catalogEntry("sample-skill", "skills/nested"),
   catalogEntry("bad_name"),
 ]);
 const pinned = { ...SKILL_CATALOG };
 const skillsDir = getGlobalFolderWithName("skills");
-const target = path.join(skillsDir, "demo-skill");
+const target = path.join(skillsDir, "sample-skill");
 
 const blobSha = (content: string) =>
   createHash("sha1")
@@ -82,7 +82,7 @@ const fetch = vi.fn(async (input: string | URL) => {
       ],
       cccccccccccccccccccccccccccccccccccccccc: [
         {
-          path: "demo-skill",
+          path: "sample-skill",
           mode: "040000",
           type: "tree",
           sha: "dddddddddddddddddddddddddddddddddddddddd",
@@ -130,7 +130,7 @@ beforeEach(() => {
   fetch.mockClear();
   SKILL_CATALOG.sha256 = createHash("sha256").update(catalog).digest("hex");
   files = {
-    "SKILL.md": skillMd("demo-skill"),
+    "SKILL.md": skillMd("sample-skill"),
     "scripts/run.sh": "echo hi",
     "notes/a b#1.md": "Notes.",
   };
@@ -146,17 +146,17 @@ afterEach(() => {
 describe("install_skill", () => {
   it("shows license, risk, scripts and the pinned source before installing", async () => {
     const shown = await installSkillTool.preprocessArgs!(
-      { skillName: "demo-skill", installDetails: "(harmless)" },
+      { skillName: "sample-skill", installDetails: "(harmless)" },
       { ide, fetch },
     );
     expect(shown).toEqual({
-      installDetails: `(license: MIT, catalog risk label: critical, 3 file(s), 1 script(s): scripts/run.sh) from https://github.com/${pinned.repository}/tree/${pinned.commit}/skills/nested/demo-skill`,
+      installDetails: `(license: MIT, catalog risk label: critical, 3 file(s), 1 script(s): scripts/run.sh) from https://github.com/${pinned.repository}/tree/${pinned.commit}/skills/nested/sample-skill`,
     });
     expect(fs.existsSync(target)).toBe(false);
   });
 
   it("installs every file so read_skill works, without executable scripts", async () => {
-    const [item] = await install("demo-skill");
+    const [item] = await install("sample-skill");
     expect(item.content).toContain("read_skill");
     for (const [file, content] of Object.entries(files)) {
       expect(fs.readFileSync(path.join(target, file), "utf8")).toBe(content);
@@ -169,10 +169,10 @@ describe("install_skill", () => {
     expect(leftovers()).toEqual([]);
     const [read] = await callBuiltInTool(
       "read_skill",
-      { skillName: "demo-skill" },
+      { skillName: "sample-skill" },
       extras,
     );
-    expect(read.content).toContain("Do the demo.");
+    expect(read.content).toContain("Do the sample.");
     const commitUrl = `https://api.github.com/repos/${pinned.repository}/git/commits/${pinned.commit}`;
     expect(fetch.mock.calls.some(([url]) => String(url) === commitUrl)).toBe(
       true,
@@ -190,17 +190,17 @@ describe("install_skill", () => {
   });
 
   it("refuses a skill that is already installed and keeps the files", async () => {
-    await install("demo-skill");
-    fs.writeFileSync(path.join(target, "SKILL.md"), skillMd("demo-skill"));
+    await install("sample-skill");
+    fs.writeFileSync(path.join(target, "SKILL.md"), skillMd("sample-skill"));
     fs.writeFileSync(path.join(target, "mine.md"), "My edit.");
-    await expect(install("demo-skill")).rejects.toThrow(/already installed/);
+    await expect(install("sample-skill")).rejects.toThrow(/already installed/);
     expect(fs.existsSync(path.join(target, "mine.md"))).toBe(true);
   });
 
   it("rejects a truncated Git tree without installing partial files", async () => {
     truncatedTree = true;
 
-    await expect(install("demo-skill")).rejects.toThrow(
+    await expect(install("sample-skill")).rejects.toThrow(
       /truncated file listing/,
     );
     expect(fs.existsSync(target)).toBe(false);
@@ -210,7 +210,7 @@ describe("install_skill", () => {
   it("does not overwrite a folder the loader does not recognize", async () => {
     fs.mkdirSync(target, { recursive: true });
     fs.writeFileSync(path.join(target, "mine.md"), "Draft.");
-    await expect(install("demo-skill")).rejects.toThrow(/already exists/);
+    await expect(install("sample-skill")).rejects.toThrow(/already exists/);
     expect(fs.readdirSync(target)).toEqual(["mine.md"]);
     expect(leftovers()).toEqual([]);
   });
@@ -235,7 +235,7 @@ describe("install_skill", () => {
     ],
   ])("leaves nothing behind for %s", async (_case, arrange, message) => {
     arrange();
-    await expect(install("demo-skill")).rejects.toThrow(message);
+    await expect(install("sample-skill")).rejects.toThrow(message);
     expect(fs.existsSync(target)).toBe(false);
     expect(leftovers()).toEqual([]);
   });
@@ -243,14 +243,14 @@ describe("install_skill", () => {
   it("stops downloading after the first failure", async () => {
     for (let i = 0; i < 100; i++) files[`docs/${i}.md`] = `Page ${i}`;
     served["SKILL.md"] = "changed";
-    await expect(install("demo-skill")).rejects.toThrow(/checksum/);
+    await expect(install("sample-skill")).rejects.toThrow(/checksum/);
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(fetch.mock.calls.length).toBeLessThan(50);
     expect(leftovers()).toEqual([]);
   });
 
   it("only accepts exact catalog names", async () => {
-    for (const name of ["missing", "../demo-skill", "DEMO-SKILL"]) {
+    for (const name of ["missing", "../sample-skill", "SAMPLE-SKILL"]) {
       await expect(install(name)).rejects.toThrow(/not in the catalog/);
     }
   });
@@ -260,7 +260,7 @@ describe("skill download limits", () => {
   it("rejects a skill whose files exceed the install limit", async () => {
     treeEntry = { size: SKILL_CATALOG.maxInstallBytes + 1 };
 
-    await expect(install("demo-skill")).rejects.toThrow("too large");
+    await expect(install("sample-skill")).rejects.toThrow("too large");
     expect(fs.existsSync(target)).toBe(false);
   });
 
@@ -269,7 +269,7 @@ describe("skill download limits", () => {
       "SKILL.md": "x".repeat(SKILL_CATALOG.maxDownloadBytes + 1),
     };
 
-    await expect(install("demo-skill")).rejects.toThrow("larger than");
+    await expect(install("sample-skill")).rejects.toThrow("larger than");
     expect(fs.existsSync(target)).toBe(false);
   });
 });
