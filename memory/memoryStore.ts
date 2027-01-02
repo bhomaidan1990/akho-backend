@@ -16,6 +16,10 @@ import type {
   MemoryFact,
   MemoryScope,
   MemorySuggestion,
+  MemoryWriteMetadata,
+  MemoryRecallOptions,
+  MemoryProvenance,
+  MemoryEvidenceStatus,
 } from "../internal/contracts/memory";
 
 export type { MemoryFact };
@@ -80,14 +84,93 @@ function validateFactText(text: string): string {
   return trimmed;
 }
 
-function isValidFact(value: any): value is MemoryFact {
-  return (
-    value &&
-    typeof value.id === "string" &&
-    typeof value.text === "string" &&
-    typeof value.createdAt === "number" &&
-    typeof value.updatedAt === "number"
-  );
+function normalizeFact(value: any): MemoryFact | undefined {
+  if (
+    !value ||
+    typeof value.id !== "string" ||
+    typeof value.text !== "string" ||
+    typeof value.createdAt !== "number" ||
+    !Number.isFinite(value.createdAt) ||
+    typeof value.updatedAt !== "number" ||
+    !Number.isFinite(value.updatedAt)
+  ) {
+    return undefined;
+  }
+  const validFrom =
+    typeof value.validFrom === "number" && Number.isFinite(value.validFrom)
+      ? value.validFrom
+      : value.createdAt;
+  const statusValues: MemoryEvidenceStatus[] = [
+    "user_confirmed",
+    "model_proposed",
+    "agent_inferred",
+    "legacy_unverified",
+  ];
+  const evidenceStatus = statusValues.includes(value.evidenceStatus)
+    ? value.evidenceStatus
+    : ["gui", "tool", "automatic", "session"].includes(value.source)
+      ? "user_confirmed"
+      : "legacy_unverified";
+  const provenance = value.provenance &&
+    typeof value.provenance.kind === "string" &&
+    typeof value.provenance.recordedAt === "number" &&
+    Number.isFinite(value.provenance.recordedAt)
+    ? value.provenance
+    : {
+        kind:
+          value.source === "automatic"
+            ? "direct_user_input"
+            : value.source === "session"
+              ? "session_review"
+              : value.source === "tool"
+                ? "memory_tool"
+                : value.source === "gui"
+                  ? "settings"
+                  : "legacy_record",
+        recordedAt: value.createdAt,
+        ...(typeof value.sessionId === "string"
+          ? { sessionId: value.sessionId }
+          : {}),
+      };
+  const confidence =
+    typeof value.confidence === "number" && Number.isFinite(value.confidence)
+      ? Math.min(1, Math.max(0, value.confidence))
+      : evidenceStatus === "user_confirmed"
+        ? 1
+        : 0.5;
+  return {
+    ...value,
+    validFrom,
+    evidenceStatus,
+    confidence,
+    provenance,
+    ...(typeof value.validTo === "number" && Number.isFinite(value.validTo)
+      ? { validTo: value.validTo }
+      : { validTo: undefined }),
+  };
+}
+
+function validAt(fact: MemoryFact, asOf: number): boolean {
+  const validFrom = fact.validFrom ?? fact.createdAt;
+  return validFrom <= asOf && (fact.validTo === undefined || asOf < fact.validTo);
+}
+
+function writeProvenance(
+  source: string,
+  now: number,
+  options: MemoryWriteMetadata,
+): MemoryProvenance {
+  return options.provenance ?? {
+    kind:
+      source === "automatic"
+        ? "direct_user_input"
+        : source === "session"
+          ? "session_review"
+          : source === "tool"
+            ? "memory_tool"
+            : "settings",
+    recordedAt: now,
+  };
 }
 
 function durableFact(input: string, stored = false) {
@@ -152,11 +235,24 @@ export class MemoryStore {
   }
 
   private file(scope: MemoryScope) {
-    if (scope === "workspace") return this.filepath;
+    if (scope === "workspace" || scope === "project") return this.filepath;
     if (scope === "personal")
       return path.join(path.dirname(this.filepath), "personal.json");
     if (scope === "legacy")
       return path.join(path.dirname(this.filepath), "..", "memory.json");
+    const scoped = /^(agent|task):([A-Za-z0-9][A-Za-z0-9._-]{0,79})$/.exec(scope);
+    if (scoped) {
+      const digest = crypto
+        .createHash("sha256")
+        .update(scoped[2])
+        .digest("hex")
+        .slice(0, 32);
+      return path.join(
+        path.dirname(this.filepath),
+        "scoped",
+        `${scoped[1]}-${digest}.json`,
+      );
+    }
     throw new Error("Unknown memory scope");
   }
 
@@ -181,7 +277,10 @@ export class MemoryStore {
         enabledAt: parsed.enabledAt ?? 0,
         sessions: parsed.sessions ?? {},
         suggestions: parsed.suggestions ?? [],
-        facts: facts.filter(isValidFact),
+        facts: facts.flatMap((fact: unknown) => {
+          const normalized = normalizeFact(fact);
+          return normalized ? [normalized] : [];
+        }),
       };
     } catch (e) {
       // Never silently destroy user data: move the corrupt file aside.
@@ -204,7 +303,7 @@ export class MemoryStore {
     const tmp = `${filepath}.tmp-${process.pid}`;
     fs.writeFileSync(
       tmp,
-      JSON.stringify({ version: 1, ...data }, undefined, 2),
+      JSON.stringify({ version: 2, ...data }, undefined, 2),
       {
         mode: 0o600,
       },
@@ -234,25 +333,31 @@ export class MemoryStore {
     if (!this.enabled) throw new Error("Memory is off for this workspace");
   }
 
-  list(query?: string, scope: MemoryScope = "workspace"): MemoryFact[] {
-    const facts = this.read(scope).facts.sort(
-      (a, b) => b.updatedAt - a.updatedAt,
-    );
+  list(
+    query?: string,
+    scope: MemoryScope = "workspace",
+    asOf: number = Date.now(),
+  ): MemoryFact[] {
+    const facts = this.read(scope).facts
+      .filter((fact) => validAt(fact, asOf))
+      .sort((a, b) => b.updatedAt - a.updatedAt);
     const q = query?.trim().toLowerCase();
-    if (!q) {
-      return facts;
-    }
-    const terms = q.split(/\s+/).filter(Boolean);
+    if (!q) return facts;
+    const terms = q.split(/\\s+/).filter(Boolean);
     return facts.filter((fact) => {
       const haystack = fact.text.toLowerCase();
       return terms.every((term) => haystack.includes(term));
     });
   }
 
-  recall(query?: string) {
+  recall(query?: string, options: MemoryRecallOptions = {}) {
     if (!this.enabled) return [];
+    const asOf = Number.isFinite(options.asOf) ? options.asOf! : Date.now();
+    const scopes: MemoryScope[] = options.scope
+      ? [options.scope]
+      : ["workspace", "personal"];
     const seen = new Set<string>();
-    return [...this.list(query), ...this.list(query, "personal")].filter(
+    return scopes.flatMap((scope) => this.list(query, scope, asOf)).filter(
       ({ text }) => {
         const key = text.trim().toLowerCase();
         if (seen.has(key) || detectSecret(text)) return false;
@@ -273,42 +378,54 @@ export class MemoryStore {
     );
     if (previous) {
       if (previous.text.toLowerCase() !== fact.text.toLowerCase())
-        this.update(previous.id, fact.text, "workspace", "automatic");
+        this.update(previous.id, fact.text, "workspace", "automatic", {
+          evidenceStatus: "user_confirmed",
+          provenance: { kind: "direct_user_input", recordedAt: Date.now() },
+        });
     } else {
-      this.add(fact.text, "automatic");
+      this.add(fact.text, "automatic", "workspace", {
+        evidenceStatus: "user_confirmed",
+        provenance: { kind: "direct_user_input", recordedAt: Date.now() },
+      });
     }
   }
+
 
   add(
     text: string,
     source: string = "gui",
     scope: MemoryScope = "workspace",
+    options: MemoryWriteMetadata = {},
   ): MemoryFact {
     const trimmed = validateFactText(text);
     this.requireEnabled();
     if (scope === "legacy") throw new Error("Legacy memory is review only");
     const data = this.read(scope);
-    const { facts } = data;
-    const existing = facts.find(
-      (fact) => fact.text.toLowerCase() === trimmed.toLowerCase(),
+    const now = Date.now();
+    const existing = data.facts.find(
+      (fact) => validAt(fact, now) && fact.text.toLowerCase() === trimmed.toLowerCase(),
     );
-    if (existing) {
-      return existing;
-    }
-    if (facts.length >= MAX_MEMORY_FACTS) {
+    if (existing) return existing;
+    if (data.facts.length >= MAX_MEMORY_FACTS) {
       throw new Error(
         `Memory is full (${MAX_MEMORY_FACTS} facts); delete some facts first`,
       );
     }
-    const now = Date.now();
     const fact: MemoryFact = {
       id: crypto.randomUUID(),
       text: trimmed,
       createdAt: now,
       updatedAt: now,
+      validFrom: options.validFrom ?? now,
       source,
+      evidenceStatus: options.evidenceStatus ?? "user_confirmed",
+      confidence:
+        options.confidence === undefined
+          ? 1
+          : Math.min(1, Math.max(0, options.confidence)),
+      provenance: writeProvenance(source, now, options),
     };
-    facts.push(fact);
+    data.facts.push(fact);
     this.write(scope, data);
     return fact;
   }
@@ -318,29 +435,63 @@ export class MemoryStore {
     text: string,
     scope: MemoryScope = "workspace",
     source = "gui",
+    options: MemoryWriteMetadata = {},
   ): MemoryFact {
     const trimmed = validateFactText(text);
     this.requireEnabled();
+    if (scope === "legacy") throw new Error("Legacy memory is review only");
     const data = this.read(scope);
-    const { facts } = data;
-    const fact = facts.find((f) => f.id === id);
-    if (!fact) {
-      throw new Error(`Memory fact ${id} not found`);
+    const previous = data.facts.find((fact) => fact.id === id);
+    if (!previous || !validAt(previous, Date.now())) {
+      throw new Error(`Active memory fact ${id} not found`);
     }
-    fact.text = trimmed;
-    fact.source = source;
-    fact.updatedAt = Date.now();
+    if (sameText(previous.text, trimmed)) return previous;
+    const now = Math.max(Date.now(), (previous.validFrom ?? previous.createdAt) + 1);
+    previous.validTo = now;
+    previous.updatedAt = now;
+    const fact: MemoryFact = {
+      id: crypto.randomUUID(),
+      text: trimmed,
+      createdAt: now,
+      updatedAt: now,
+      validFrom: options.validFrom ?? now,
+      source,
+      replacesId: previous.id,
+      evidenceStatus: options.evidenceStatus ?? "user_confirmed",
+      confidence:
+        options.confidence === undefined
+          ? 1
+          : Math.min(1, Math.max(0, options.confidence)),
+      provenance: writeProvenance(source, now, options),
+    };
+    data.facts.push(fact);
     this.write(scope, data);
     return fact;
   }
 
   delete(id: string, scope: MemoryScope = "workspace"): boolean {
     const data = this.read(scope);
-    const { facts } = data;
-    const remaining = facts.filter((f) => f.id !== id);
-    if (remaining.length === facts.length) {
-      return false;
+    const target = data.facts.find((fact) => fact.id === id);
+    if (!target) return false;
+    const lineage = new Set<string>([id]);
+    let cursor = target;
+    while (cursor.replacesId) {
+      lineage.add(cursor.replacesId);
+      const parent = data.facts.find((fact) => fact.id === cursor.replacesId);
+      if (!parent || lineage.has(parent.id) && parent.id === cursor.id) break;
+      cursor = parent;
     }
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (const fact of data.facts) {
+        if (fact.replacesId && lineage.has(fact.replacesId) && !lineage.has(fact.id)) {
+          lineage.add(fact.id);
+          changed = true;
+        }
+      }
+    }
+    const remaining = data.facts.filter((fact) => !lineage.has(fact.id));
     this.write(scope, { ...data, facts: remaining });
     return true;
   }
@@ -349,7 +500,16 @@ export class MemoryStore {
     const data = this.read();
     for (const session of Object.values(data.sessions)) session.summary = "";
     this.write("workspace", { ...data, facts: [], suggestions: [] });
+    const scopedDirectory = path.join(path.dirname(this.filepath), "scoped");
+    if (fs.existsSync(scopedDirectory)) {
+      for (const entry of fs.readdirSync(scopedDirectory)) {
+        if (/^(?:agent|task)-[a-f0-9]{32}\\.json$/.test(entry)) {
+          fs.rmSync(path.join(scopedDirectory, entry), { force: true });
+        }
+      }
+    }
   }
+
 
   needsLearning({ sessionId, dateCreated, messageCount }: BaseSessionMetadata) {
     const { enabledAt, sessions } = this.read();
@@ -378,12 +538,23 @@ export class MemoryStore {
     for (const { text, replacesId } of facts) {
       if (known.some((other) => sameText(other, text))) continue;
       known.push(text);
-      const replaced = data.facts.find(({ id }) => id === replacesId);
+      const replaced = data.facts.find(
+        (fact) => fact.id === replacesId && validAt(fact, Date.now()),
+      );
+      const recordedAt = Date.now();
       data.suggestions.push({
         id: crypto.randomUUID(),
         text,
         sessionId,
         sessionTitle: title,
+        createdAt: recordedAt,
+        evidenceStatus: "model_proposed",
+        provenance: {
+          kind: "model_proposal",
+          recordedAt,
+          sessionId,
+          sessionTitle: title,
+        },
         ...(replaced && {
           replaces: { id: replaced.id, text: replaced.text },
         }),
@@ -391,6 +562,7 @@ export class MemoryStore {
     }
     this.write("workspace", data);
   }
+
 
   suggestions() {
     return this.read().suggestions;
@@ -402,18 +574,31 @@ export class MemoryStore {
 
   keepSuggestion(id: string, text?: string): MemoryFact {
     const suggestion = this.findSuggestion(id);
-    const { replaces, sessionId } = suggestion;
+    const { replaces, sessionId, sessionTitle } = suggestion;
     const kept = text ?? suggestion.text;
-    const { id: factId } = this.list().some((fact) => fact.id === replaces?.id)
-      ? this.update(replaces!.id, kept, "workspace", "session")
-      : this.add(kept, "session");
+    const provenance: MemoryProvenance = {
+      kind: "session_review",
+      recordedAt: Date.now(),
+      sessionId,
+      sessionTitle,
+    };
+    const metadata: MemoryWriteMetadata = {
+      evidenceStatus: "user_confirmed",
+      confidence: 1,
+      provenance,
+    };
+    const replaced = this.list().find((fact) => fact.id === replaces?.id);
+    const fact = replaced
+      ? this.update(replaced.id, kept, "workspace", "session", metadata)
+      : this.add(kept, "session", "workspace", metadata);
     const data = this.read();
-    const fact = data.facts.find((item) => item.id === factId)!;
-    fact.sessionId = sessionId;
+    const stored = data.facts.find((item) => item.id === fact.id)!;
+    stored.sessionId = sessionId;
     data.suggestions = data.suggestions.filter((item) => item.id !== id);
     this.write("workspace", data);
-    return fact;
+    return stored;
   }
+
 
   dismissSuggestion(id: string) {
     const { sessionId, text } = this.findSuggestion(id);
@@ -433,10 +618,18 @@ export class MemoryStore {
       (item) => sessionId && item.sessionId !== sessionId,
     );
     for (const fact of data.facts) {
-      if (!sessionId || fact.sessionId === sessionId) delete fact.sessionId;
+      if (!sessionId || fact.sessionId === sessionId || fact.provenance?.sessionId === sessionId) {
+        delete fact.sessionId;
+        if (fact.provenance) {
+          const { sessionId: _sessionId, sessionTitle: _sessionTitle, ...provenance } =
+            fact.provenance;
+          fact.provenance = provenance;
+        }
+      }
     }
     this.write("workspace", data);
   }
+
 
   private findSuggestion(id: string) {
     const suggestion = this.suggestions().find((item) => item.id === id);
