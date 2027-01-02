@@ -83,12 +83,12 @@ export function normalizeReferenceIncludePaths(
   const normalized: string[] = [];
   for (const raw of value) {
     if (typeof raw !== "string") return undefined;
-    const candidate = raw.trim().replace(/\\/g, "/").replace(/\\/+$/, "");
+    const candidate = raw.trim().replace(/\\/g, "/").replace(/\/+$/, "");
     if (
       !candidate ||
       candidate.startsWith("/") ||
       /^[A-Za-z]:/.test(candidate) ||
-      /[\\u0000-\\u001f\\u007f]/.test(candidate) ||
+      /[\u0000-\u001f\u007f]/.test(candidate) ||
       candidate.split("/").some(
         (part) => !part || part === "." || part === "..",
       )
