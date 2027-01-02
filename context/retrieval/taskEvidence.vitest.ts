@@ -496,6 +496,58 @@ describe("task-scoped evidence prefetch", () => {
     expect(result).toContain("license=MIT");
   });
 
+  it("delivers live fallback evidence from real NodeIde ripgrep output", async () => {
+    const { mkdirSync, mkdtempSync, rmSync, writeFileSync } =
+      await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const { pathToFileURL } = await import("node:url");
+    const root = mkdtempSync(join(tmpdir(), "akho-live-evidence-"));
+    try {
+      mkdirSync(join(root, "src"), { recursive: true });
+      writeFileSync(
+        join(root, "src", "worker.ts"),
+        [
+          "const before = true;",
+          "",
+          "export function recoverLease() {",
+          "  return keepalive();",
+          "}",
+          "",
+          "export const releaseLease = () => false;",
+          "",
+        ].join("\n"),
+      );
+      const { NodeIde } = await import("../../host/engine/NodeIde");
+      const { formatGrepSearchResults } = await import("../../util/grepSearch");
+      const ide = new NodeIde(pathToFileURL(root).href);
+      Object.assign(ide, {
+        getBranch: vi.fn(async () => "devel"),
+        getRepoName: vi.fn(async () => "akho-backend"),
+        subprocess: vi.fn(async () => [`${commit}\n`, ""] as [string, string]),
+      });
+      const raw = await ide.getSearchResults("recoverLease|releaseLease", 4);
+      const { formatted } = formatGrepSearchResults(raw);
+      const retrieve = vi.fn(async () => [
+        {
+          name: "Live code search",
+          description: "Keyword matches in workspace files",
+          content: `Live keyword matches:\n${formatted}`,
+        } as ContextItem,
+      ]) as unknown as Parameters<typeof prefetchTaskEvidence>[3];
+      const result = await prefetchTaskEvidence(
+        createExtras(ide as unknown as IDE),
+        "Inspect worker lease recovery.",
+        8_000,
+        retrieve,
+      );
+      expect(result).toContain("src/worker.ts:");
+      expect(result).toContain("recoverLease()");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("caps individual query tokens and total query size", () => {
     const oversized = "x".repeat(1_000);
     const query = buildTaskEvidenceQuery(
