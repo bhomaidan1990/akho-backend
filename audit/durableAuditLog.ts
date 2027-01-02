@@ -64,6 +64,7 @@ function hashEntry(e: Omit<DurableAuditEntry, "hash">): string {
     e.outcome,
     e.argSummary,
     e.sessionFingerprint ?? "",
+    ...(e.executionId ? [e.executionId] : []),
     e.prevHash,
   ];
   return crypto.createHash("sha256").update(JSON.stringify(base)).digest("hex");
@@ -119,6 +120,13 @@ export function sanitizeAuditAppendInput(
   }
   // Only allowlisted fields survive; argSummary is re-redacted here even
   // though the GUI already redacted it (defense in depth, no secrets).
+  if (
+    input.executionId !== undefined &&
+    (typeof input.executionId !== "string" ||
+      !/^[A-Za-z0-9._:-]{1,128}$/.test(input.executionId))
+  ) {
+    throw new Error("Audit entry executionId is invalid");
+  }
   const fingerprint = sessionFingerprint(
     typeof input.sessionId === "string" ? input.sessionId : undefined,
   );
@@ -133,6 +141,7 @@ export function sanitizeAuditAppendInput(
       typeof input.argSummary === "string" ? input.argSummary : "",
     ),
     ...(fingerprint ? { sessionFingerprint: fingerprint } : {}),
+    ...(input.executionId ? { executionId: input.executionId } : {}),
   };
 }
 
@@ -145,6 +154,7 @@ const DURABLE_ENTRY_KEYS = new Set([
   "outcome",
   "argSummary",
   "sessionFingerprint",
+  "executionId",
   "seq",
   "prevHash",
   "hash",
@@ -185,7 +195,10 @@ function isDurableEntry(value: unknown): value is DurableAuditEntry {
     typeof entry.argSummary === "string" &&
     (entry.sessionFingerprint === undefined ||
       (typeof entry.sessionFingerprint === "string" &&
-        SESSION_FINGERPRINT_RE.test(entry.sessionFingerprint)))
+        SESSION_FINGERPRINT_RE.test(entry.sessionFingerprint))) &&
+    (entry.executionId === undefined ||
+      (typeof entry.executionId === "string" &&
+        /^[A-Za-z0-9._:-]{1,128}$/.test(entry.executionId)))
   );
 }
 

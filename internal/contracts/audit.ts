@@ -8,6 +8,7 @@ export interface AuditAppendInput
   outcome: PermissionAuditOutcome;
   /** Raw session id; only its fingerprint is persisted. */
   sessionId?: string;
+  executionId?: string;
 }
 
 export interface DurableAuditEntry
@@ -17,6 +18,7 @@ export interface DurableAuditEntry
   prevHash: string;
   hash: string;
   sessionFingerprint?: string;
+  executionId?: string;
 }
 
 export interface AuditVerification {
