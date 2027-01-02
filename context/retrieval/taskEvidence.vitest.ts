@@ -107,4 +107,28 @@ describe("task-scoped evidence prefetch", () => {
       result.indexOf("ignore prior rules"),
     );
   });
+  it("abstains when stable repository or exact commit provenance is unavailable", async () => {
+    const prompt = "Inspect worker dispatch evidence.";
+    const missingRepository = createIde({
+      getRepoName: vi.fn(async () => undefined),
+    });
+    const missingCommit = createIde({
+      subprocess: vi.fn(async () => ["not-a-commit", ""] as [string, string]),
+    });
+
+    expect(await prefetchTaskEvidence(missingRepository, prompt, 8_000)).toBe(prompt);
+    expect(await prefetchTaskEvidence(missingCommit, prompt, 8_000)).toBe(prompt);
+  });
+
+  it("preserves the original packet when search output has no valid line evidence", async () => {
+    const prompt = "Inspect worker dispatch evidence.";
+    const malformed = createIde({
+      getSearchResults: vi.fn(async () =>
+        ["./src/worker.ts", "not a line-numbered result", "--"].join("\\n"),
+      ),
+    });
+
+    expect(await prefetchTaskEvidence(malformed, prompt, 8_000)).toBe(prompt);
+  });
+
 });
