@@ -1068,7 +1068,7 @@ export function createHttpHandler(ctx: HttpContext) {
           return sendJson(res, 200, { path: relPath, written: true });
         }
       }
-      return sendJson(res, 404, { error: "not found" });
+      return sendJson(res, 404, url.pathname.startsWith("/api/ssh/") ? { error: "not found", state: "unknown-route" } : { error: "not found" });
     } catch (error: any) {
       return sendJson(res, 400, { error: String(error?.message ?? error) });
     }
