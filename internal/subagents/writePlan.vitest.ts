@@ -239,5 +239,13 @@ describe("validateExclusiveWriteScopes", () => {
       validateExclusiveWriteScopes([{ title: "A", paths: ["../outside.ts"] }]),
     ).toContain("workspace-relative");
     expect(validateExclusiveWriteScopes([{ title: "A" }])).toBeUndefined();
+    expect(
+      validateExclusiveWriteScopes([
+        { title: "A", paths: [".continue/plans/plan-1/PLAN.md"] },
+      ]),
+    ).toContain("workspace-relative");
+    expect(
+      validateExclusiveWriteScopes([{ title: "A", paths: [".continue"] }]),
+    ).toContain("workspace-relative");
   });
 });
