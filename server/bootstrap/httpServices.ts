@@ -246,7 +246,13 @@ export function createHttpHandler(ctx: HttpContext) {
           client,
         });
       }
-      if (req.method === "OPTIONS" && req.headers.origin && isAllowedOrigin(req.headers.origin, options.allowedOrigins)) {
+      if (
+        req.method === "OPTIONS" &&
+        (url.pathname === "/api/ssh/connect" ||
+          url.pathname === "/api/ssh/status") &&
+        req.headers.origin &&
+        isAllowedOrigin(req.headers.origin, options.allowedOrigins)
+      ) {
         res.writeHead(204, {
           "access-control-allow-origin": req.headers.origin,
           "access-control-allow-methods": "GET, POST, PUT, DELETE, OPTIONS",
