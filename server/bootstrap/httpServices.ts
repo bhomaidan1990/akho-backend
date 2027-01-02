@@ -391,8 +391,15 @@ export function createHttpHandler(ctx: HttpContext) {
             );
             return {
               ...machine,
+              id: machine.host,
+              label: machine.host,
+              displayName: machine.host,
+              detail: tunnel ? `Connected, ${tunnel.models.length} models` : (last?.error ?? "Disconnected, 0 models"),
               connected: Boolean(tunnel),
+              state: tunnel ? "connected" : (last?.state ?? "disconnected"),
               models: tunnel?.models ?? [],
+              modelIdentities: [],
+              modelInfo: {},
               ...(tunnel
                 ? {
                     inferenceUrl: sshInferenceUrl(machine, tunnel.localPort),
@@ -403,7 +410,6 @@ export function createHttpHandler(ctx: HttpContext) {
                 : {}),
               ...(last
                 ? {
-                    state: last.state,
                     error: last.error,
                     ...(approvalUrl ? { approvalUrl } : {}),
                   }
