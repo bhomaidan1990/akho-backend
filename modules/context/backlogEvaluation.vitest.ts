@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  BACKLOG_GATES,
   BACKLOG_UPSTREAM_PINS,
   condenseWorkerEvents,
   evaluatePermissionPattern,
@@ -84,5 +85,24 @@ describe("backlog upstream evaluation", () => {
         commit: "abc123",
       }),
     ).toThrow(/identity/);
+  });
+  it("records explicit gates with exact blockers for 104, 105, 106 and 110", () => {
+    expect(BACKLOG_GATES.openHandsCondensation104.blocker).toContain(
+      "promotion",
+    );
+    expect(BACKLOG_GATES.openCodePermissions105.promotion).toContain(
+      "Autonomous zero per-call approval",
+    );
+    expect(BACKLOG_GATES.retrievalBenchmark106.blocker).toContain(
+      "verdict pending",
+    );
+    expect(BACKLOG_GATES.worktreeIndexing110.blocker).toContain(
+      "stage-0 benchmark verdict",
+    );
+    for (const gate of Object.values(BACKLOG_GATES)) {
+      expect(gate.status).toBe("gated");
+      expect(gate.blocker.length).toBeGreaterThan(20);
+      expect(gate.promotion.length).toBeGreaterThan(20);
+    }
   });
 });

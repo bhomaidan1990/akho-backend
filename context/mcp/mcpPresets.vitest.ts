@@ -779,7 +779,7 @@ describe("local-swarm-mcp preset", () => {
     expect(policy?.allowedTools).toContain("delegate_task");
     expect(policy?.readOnlyTools).toEqual(LOCAL_SWARM_MODEL_TOOLS);
     expect(policy?.disabledTools).toEqual([
-      expect.objectContaining({ name: "spawn_agent_task", reason: expect.stringContaining("bounded execution engine") }),
+      expect.objectContaining({ name: "spawn_agent_task", reason: expect.stringContaining("native built-in spawn_agent_task") }),
     ]);
     expect(mcpPresetToolPolicy({
       url: "http://machine-b:18091/mcp",

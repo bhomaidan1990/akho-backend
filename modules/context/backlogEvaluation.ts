@@ -117,7 +117,8 @@ export function evaluateWorktreeIndexGate(
   }
   return {
     verdict: "investigate",
-    reason: "measured problem exists, compare shared baseline and isolated namespace",
+    reason:
+      "measured problem exists, compare shared baseline and isolated namespace",
   };
 }
 
@@ -129,7 +130,40 @@ export function worktreeIndexIdentity(input: {
 }): string {
   const parts = [input.commonDir, input.worktreeId, input.branch, input.commit];
   if (parts.some((part) => !part.trim())) {
-    throw new Error("worktree identity requires common-dir, worktree, branch, commit");
+    throw new Error(
+      "worktree identity requires common-dir, worktree, branch, commit",
+    );
   }
   return parts.map((part) => encodeURIComponent(part)).join(":");
 }
+
+export const BACKLOG_GATES = {
+  openHandsCondensation104: {
+    status: "gated",
+    blocker:
+      "P3 backlog, no Belal promotion decision, no production condensation consumer named",
+    promotion:
+      "Belal promotes it, then wire condenseWorkerEvents as a non-canonical projection behind the existing context assembly with isolated worker histories preserved",
+  },
+  openCodePermissions105: {
+    status: "gated",
+    blocker:
+      "P3 backlog, no Belal promotion decision, central registry already owns authorization",
+    promotion:
+      "Belal promotes it, then map allow, ask, deny only as central registry policy inputs with user overrides winning and Autonomous zero per-call approval",
+  },
+  retrievalBenchmark106: {
+    status: "gated",
+    blocker:
+      "paired baseline versus prefetch model runs with identical model, prompt, revisions and acceptance tests have not been run, verdict pending",
+    promotion:
+      "run the 15 task manifest in context/retrieval/benchmark/manifest.json paired per task on a named model config, publish metrics by task type and adopt, adapt, or defer verdict in the issue",
+  },
+  worktreeIndexing110: {
+    status: "gated",
+    blocker:
+      "stage-0 benchmark verdict from 106 missing and no measured duplication, lock contention, or stale-result problem in parallel worktree indexing",
+    promotion:
+      "both gates measured, then evaluateWorktreeIndexGate returns investigate and shared baseline versus isolated namespace is implemented with linked-worktree identity tests",
+  },
+} as const;

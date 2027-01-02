@@ -140,6 +140,7 @@ import { viewSubdirectoryImpl } from "./implementations/viewSubdirectory";
 import { expandToolOutputImpl } from "./implementations/expandToolOutput";
 import { loadToolsImpl } from "./implementations/loadTools";
 import { delegateResearchImpl } from "./implementations/delegateResearch";
+import { spawnAgentTaskImpl } from "./implementations/spawnAgentTask";
 import { delegateWriteImpl } from "./implementations/delegateWrite";
 import { budgetToolErrorMessage, compressContextItems } from "../compression";
 import { delegateStatusImpl } from "./implementations/delegateStatus";
@@ -1603,6 +1604,8 @@ export async function callBuiltInTool(
       return await loadToolsImpl(args, extras);
     case BuiltInToolNames.DelegateResearch:
       return await delegateResearchImpl(args, extras);
+    case BuiltInToolNames.SpawnAgentTask:
+      return await spawnAgentTaskImpl(args, extras);
     case BuiltInToolNames.DelegateWrite:
       return await delegateWriteImpl(args, extras);
     case BuiltInToolNames.DelegateStatus:

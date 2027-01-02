@@ -54,6 +54,7 @@ export function validateAgentReachRequest(req: AgentReachRequest): Required<Pick
   if (!Number.isInteger(limit) || limit < 1 || limit > MAX_LIMIT) throw new Error(`limit must be 1..${MAX_LIMIT}`);
   if (action !== "hot" && !req.queryOrUrl?.trim()) throw new Error("queryOrUrl is required for this action");
   if (req.queryOrUrl && req.queryOrUrl.length > 2048) throw new Error("queryOrUrl too long");
+  if (req.queryOrUrl?.trim().startsWith("-")) throw new Error("queryOrUrl must not start with a flag");
   if (channel === "youtube" && action === "transcribe" && req.quotaConsent !== true) {
     throw new Error("transcribe requires explicit quotaConsent");
   }
@@ -98,14 +99,22 @@ function parseEnvelope(raw: string, channel: string, action: string, limit: numb
     const url = typeof item?.url === "string" ? item.url : typeof item?.sourceUrl === "string" ? item.sourceUrl : undefined;
     if (url && !/^https?:\/\//.test(url)) throw new Error("Agent-Reach returned an invalid source URL");
     const text = typeof item?.text === "string" ? item.text.slice(0, MAX_TEXT) : undefined;
+    const snippet = typeof item?.snippet === "string" ? item.snippet.slice(0, MAX_TEXT) : undefined;
+    const subtitle = typeof item?.subtitle === "string" ? item.subtitle.slice(0, MAX_TEXT) : undefined;
     return {
-      ...item, url, text,
+      ...item, url, text, snippet, subtitle,
       title: typeof item?.title === "string" ? item.title : undefined,
       author: typeof item?.author === "string" ? item.author : undefined,
       publishedAt: typeof item?.publishedAt === "string" ? item.publishedAt : item?.published_at,
-      kind: text ? "full-text" : typeof item?.snippet === "string" ? "snippet" : "metadata",
+      kind: text ? "full-text" : subtitle ? "subtitle" : snippet ? "snippet" : "metadata",
     } as AgentReachItem;
   });
+  if (parsed.channel !== undefined && parsed.channel !== channel) {
+    throw new Error(`Agent-Reach envelope channel mismatch: expected ${channel}, got ${parsed.channel}`);
+  }
+  if (parsed.action !== undefined && parsed.action !== action) {
+    throw new Error(`Agent-Reach envelope action mismatch: expected ${action}, got ${parsed.action}`);
+  }
   return {
     ok: parsed.ok,
     schemaVersion: parsed.schemaVersion ?? parsed.schema_version,
@@ -128,7 +137,7 @@ export async function runAgentReach(
   const binary = deps.binary ?? process.env.AKHO_AGENT_REACH_BIN ?? "agent-reach";
   const opts = { timeoutMs: deps.timeoutMs ?? 60000, maxOutputBytes: 1024 * 1024, signal: deps.signal };
   const version = await runner([binary, "version"], opts);
-  if (version.exitCode !== 0 || !version.stdout.includes(AGENT_REACH_PIN.version)) {
+  if (version.exitCode !== 0 || !new RegExp(`(^|[^0-9.])${AGENT_REACH_PIN.version.replaceAll(".", "\\.")}([^0-9.]|$)`).test(version.stdout)) {
     throw new Error(`Agent-Reach version drift: expected pinned ${AGENT_REACH_PIN.version}, got ${version.stdout.trim() || version.stderr.trim() || "unknown"}`);
   }
   const caps = await runner([binary, "channels"], opts);
@@ -144,7 +153,13 @@ export async function runAgentReach(
   }
   const argv = [binary, valid.channel, valid.action];
   if (valid.queryOrUrl) argv.push(valid.queryOrUrl);
-  if (valid.backend && capText.includes("backend")) argv.push("--backend", valid.backend);
+  if (valid.backend) {
+    if (!capText.includes("backend")) {
+      throw new Error(`Agent-Reach pinned CLI does not advertise backend selection, refusing to run ${valid.channel} ${valid.action} without the ${valid.backend} backend gate`);
+    }
+    argv.push("--backend", valid.backend);
+  }
+  if (capText.includes("limit")) argv.push("--limit", String(valid.limit));
   const run = await runner(argv, opts);
   const result = parseEnvelope(run.stdout, valid.channel, valid.action, valid.limit);
   if (!result.ok || run.exitCode !== 0) {

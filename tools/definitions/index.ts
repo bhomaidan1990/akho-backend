@@ -57,6 +57,7 @@ export {
   browserWaitTool,
 } from "../../internal/tools/definitions/browser";
 export { delegateResearchTool } from "../../internal/tools/definitions/delegateResearch";
+export { spawnAgentTaskTool } from "../../internal/tools/definitions/spawnAgentTask";
 export { delegateWriteTool } from "../../internal/tools/definitions/delegateWrite";
 export { delegateStatusTool } from "../../internal/tools/definitions/delegateStatus";
 export {

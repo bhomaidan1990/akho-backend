@@ -105,7 +105,7 @@ export const LOCAL_SWARM_DISABLED_TOOLS = [
   {
     name: "spawn_agent_task",
     reason:
-      "Withheld by design: local-swarm-mcp is a bounded execution engine, Akho native subagents keep workspace, code and verification work. Use delegate_task or spawn_task for bounded delegated tasks.",
+      "Withheld from local-swarm-mcp by design: it is a bounded execution engine. Use the native built-in spawn_agent_task tool instead, it spawns a capacity-queued read-only Akho worker. Use delegate_write for implementation work.",
   },
 ] as const;
 
