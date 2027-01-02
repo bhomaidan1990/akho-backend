@@ -27,6 +27,7 @@ import {
 import {
   capTotalResults,
   clampMaxWorkers,
+  deriveAttemptId,
   deriveRepairAttemptId,
   emptyWorkerResult,
   workerFleetProvenance,
@@ -65,7 +66,7 @@ import {
   planExecutionService,
   PhaseASubtaskModelAssignment,
 } from "../../subagents/sequentialExecutor";
-import { WorkerJournal } from "../../subagents/journal";
+import { reconcileJournal, WorkerJournal } from "../../subagents/journal";
 import {
   createLocalDelegationSubtaskRunner,
   findLocalSwarmEndpoint,
@@ -87,7 +88,7 @@ import {
   modelOrigin,
   selectRoutedChatConfigWithApproval,
 } from "../../config/chatModelRouting";
-import { asyncRunRegistry, AsyncRunRef } from "../../subagents/registry";
+import { asyncRunRegistry, AsyncRunRef, claimDispatch, durableClaimKey, resolveDispatchClaim } from "../../subagents/registry";
 import {
   activeWorkerToolNames,
   createWorkerToolExecutor,
@@ -1033,6 +1034,7 @@ function uncertainPlanItems(
           workerId: task.id,
           subtaskId: task.id,
           attempt: 1,
+          attemptId: deriveAttemptId(runId, task.id, 1),
           runId,
           title: task.objective.slice(0, 80) || task.id,
           status: "blocked",
@@ -1216,6 +1218,57 @@ function mergeResumeItems(
   return [{ ...retry[0], content: JSON.stringify(merged) }];
 }
 
+
+function reconciledPlanItems(journal: WorkerJournal, runId: string, extras: Parameters<ToolImpl>[1]): ContextItem[] | undefined {
+  const run = reconcileJournal(journal).find((candidate) => candidate.runId === runId);
+  if (!run || run.workers.length === 0) return undefined;
+  const terminal = new Set(["completed", "failed", "cancelled", "timed_out", "budget_exhausted", "blocked", "interrupted"]);
+  const workers = run.workers.map((worker) => {
+    const status = terminal.has(worker.status) ? worker.status : "unknown";
+    return {
+      workerId: worker.workerId,
+      subtaskId: worker.workerId,
+      attempt: run.attempt,
+      attemptId: worker.attemptId ?? deriveAttemptId(runId, worker.workerId, run.attempt),
+      runId,
+      title: worker.title,
+      status,
+      modelTitle: worker.modelTitle ?? "unknown (restored)",
+      modelLocation: worker.modelLocation ?? "unknown",
+      elapsedMs: worker.elapsedMs ?? 0,
+      tokensUsed: worker.tokensUsed ?? 0,
+      contextTokens: worker.contextTokens ?? 0,
+      toolsAllowed: [],
+      toolsCalled: [],
+      validationFailures: 0,
+      waitingReason: worker.waitingReason,
+      scheduling: worker.scheduling,
+      routing: worker.routing,
+      fleet: worker.fleet,
+      result: terminal.has(worker.status) ? worker.result : emptyWorkerResult("blocked", "Worker outcome unknown after restart; duplicate plan was not redispatched.", ["Outcome unknown after restart."]),
+      mode: "read",
+    };
+  });
+  const completed = workers.filter((worker) => worker.status === "completed").length;
+  return [{
+    name: "Delegate Research",
+    description: "Restored plan snapshot from the durable journal. Duplicate dispatch was refused; no new workers started.",
+    content: JSON.stringify({
+      runId,
+      sessionId: extras.sessionId,
+      toolCallId: extras.toolCallId,
+      createdAt: run.createdAt,
+      workers,
+      status: completed === workers.length ? "completed" : "blocked",
+      synthesis: completed === workers.length ? "Restored completed plan from journal." : "Restored plan from journal; non-completed workers are unknown or blocked and were not redispatched. Use Resume to retry only non-completed subtasks.",
+      mode: "decomposed",
+      workersStarted: 0,
+      duplicate: true,
+      blockers: readFleetBlockers(),
+    }),
+  }];
+}
+
 async function delegatePlanImpl(
   planInput: unknown,
   extras: Parameters<ToolImpl>[1],
@@ -1318,7 +1371,45 @@ async function delegatePlanImpl(
       }
     }
   }
-  const inner = delegatePlanImplInner(planInput, extras, options);
+  const journal = new WorkerJournal();
+  const subtaskIds = planInput && typeof planInput === "object" && Array.isArray((planInput as { subtasks?: unknown }).subtasks)
+    ? ((planInput as { subtasks: Record<string, unknown>[] }).subtasks.map((task) => task.id).filter((id): id is string => typeof id === "string"))
+    : [];
+  const runRef = `plan-${extras.toolCallId ?? durableClaimKey(key).slice(-16)}`;
+  let claim: ReturnType<typeof claimDispatch>;
+  try {
+    claim = claimDispatch(journal, { idempotencyKey: key, runRef, workerIds: subtaskIds, parentSessionId: sessionId });
+  } catch (error) {
+    return uncertainPlanItems(planInput, extras, error);
+  }
+  if (!claim.appended) {
+    const winnerRunId = claim.winner?.actualRunId ?? (typeof claim.winner?.claim.payload.runRef === "string" ? claim.winner.claim.payload.runRef : runRef);
+    const restored = reconciledPlanItems(journal, winnerRunId, extras);
+    if (options.resume && restored) {
+      const parsed = parseSnapshotItems(restored);
+      const workers = Array.isArray(parsed?.workers) ? parsed.workers : [];
+      const retryIds = workers.filter((worker: Record<string, unknown>) => worker.status !== "completed").map((worker: Record<string, unknown>) => (worker.subtaskId ?? worker.workerId) as string).filter((id) => typeof id === "string");
+      if (retryIds.length === 0) return remapSnapshotIds(restored, planInput, extras.toolCallId);
+      const planRecord = planInput as { subtasks?: Record<string, unknown>[] };
+      const retryPlan = { ...(planInput as Record<string, unknown>), subtasks: (planRecord.subtasks ?? []).filter((task) => retryIds.includes(task.id as string)).map((task) => ({ ...task, dependencies: (Array.isArray(task.dependencies) ? task.dependencies : []).filter((dep) => retryIds.includes(dep as string)) })) };
+      if (retryPlan.subtasks.length === 0) return remapSnapshotIds(restored, planInput, extras.toolCallId);
+      const resumeKey = `${key}:resume:${[...retryIds].sort().join(",")}:${winnerRunId}`;
+      const resumeRunRef = `${winnerRunId}-resume-${durableClaimKey(resumeKey).slice(-8)}`;
+      let resumeClaim: ReturnType<typeof claimDispatch>;
+      try {
+        resumeClaim = claimDispatch(journal, { idempotencyKey: resumeKey, runRef: resumeRunRef, workerIds: retryIds, parentSessionId: sessionId });
+      } catch (error) {
+        return uncertainPlanItems(planInput, extras, error);
+      }
+      if (!resumeClaim.appended) return remapSnapshotIds(restored, planInput, extras.toolCallId);
+      const retry = await delegatePlanImplInner(retryPlan, extras, { ...options, resume: true, runId: resumeRunRef, journal });
+      const retryParsed = parseSnapshotItems(retry);
+      try { resolveDispatchClaim(journal, { idempotencyKey: resumeKey, runRef: resumeRunRef, state: retryParsed?.mode === "single-agent" && retryParsed.workersStarted === 0 ? "startup_failed" : "started", actualRunId: typeof retryParsed?.runId === "string" ? retryParsed.runId : resumeRunRef }); } catch { /* unresolved stays fail closed */ }
+      return mergeResumeItems(remapSnapshotIds(restored, planInput, extras.toolCallId), retry, extras.toolCallId);
+    }
+    return restored ? remapSnapshotIds(restored, planInput, extras.toolCallId) : uncertainPlanItems(planInput, extras, new Error("A durable dispatch claim for this plan already exists; duplicate execution cannot be ruled out and no workers were redispatched."));
+  }
+  const inner = delegatePlanImplInner(planInput, extras, { ...options, runId: runRef, journal });
   const entry: PlanRunEntry = {
     // Duplicates await a settled blocked snapshot on uncertain
     // failure instead of redispatching; the first caller still
@@ -1344,6 +1435,7 @@ async function delegatePlanImpl(
   try {
     const result = await inner;
     const parsed = parseSnapshotItems(result);
+    try { resolveDispatchClaim(journal, { idempotencyKey: key, runRef, state: parsed?.mode === "single-agent" && parsed.workersStarted === 0 ? "startup_failed" : "started", actualRunId: typeof parsed?.runId === "string" ? parsed.runId : runRef }); } catch { /* unresolved stays fail closed */ }
     if (
       parsed?.mode === "single-agent" &&
       parsed.workersStarted === 0 &&
@@ -1496,6 +1588,7 @@ async function delegatePlanImplInner(
             workerId: task.id,
             subtaskId: task.id,
             attempt: 1,
+            attemptId: deriveAttemptId(fallbackRunId, task.id, 1),
             runId: fallbackRunId,
             title: task.objective.slice(0, 80) || task.id,
             status: "blocked",

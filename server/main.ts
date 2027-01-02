@@ -1151,6 +1151,10 @@ export function createBackendServer(options: ServerOptions) {
       if (tunnel && tunnel.child.exitCode !== null) {
         sshTunnels.delete(key);
         tunnel = undefined;
+        try {
+          purgeSshProviderModels(known.host);
+        } catch {}
+        sshLog(`ssh tunnel exited host=${known.host} models purged`);
       }
       const machine = tunnel
         ? { ...known, ...tunnel.machine, source: known.source }

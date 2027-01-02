@@ -680,6 +680,47 @@ describe("SubagentOrchestrator", () => {
     expect(snapshot.workers[0].validationFailures).toBe(1);
   });
 
+  it("does not verify a fabricated path that only shares a suffix with a read file", async () => {
+    const { orchestrator } = makeOrchestrator(
+      [
+        { tool: "read_file", args: { filepath: "backend/tools/index.ts" } },
+        {
+          tool: "submit_result",
+          args: {
+            summary: "Fabricated suffix",
+            findings: [
+              {
+                claim: "invented",
+                evidence: [
+                  {
+                    path: "mirror/backend/tools/index.ts",
+                    line: 1,
+                    observation: "invented",
+                  },
+                ],
+              },
+            ],
+            filesRead: ["mirror/backend/tools/index.ts"],
+            blockers: [],
+          },
+        },
+      ],
+      { executeTool: async () => "real inspected content" },
+    );
+    const snapshot = await orchestrator.startRun([
+      {
+        title: "Review",
+        prompt: "Review backend. Return exact file evidence.",
+      },
+    ]);
+    expect(JSON.stringify(snapshot.workers[0].result)).not.toContain(
+      "mirror/backend",
+    );
+    expect(snapshot.workers[0].result?.summary).toContain(
+      "no concrete finding",
+    );
+  });
+
   it("completes truthfully from inspected files after empty findings and failed repair", async () => {
     const { orchestrator } = makeOrchestrator(
       [

@@ -2733,7 +2733,11 @@ export class SubagentOrchestrator {
       return evidenceBlockedResult(undefined, [...filesRead]);
     }
     const normalize = (value: string) =>
-      value.replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/$/, "");
+      value
+        .replace(/^file:\/\//, "")
+        .replace(/\\/g, "/")
+        .replace(/^\.\//, "")
+        .replace(/\/$/, "");
     const accessed = [...accessedPaths].map(normalize);
     let unverified = 0;
     let totalEvidence = 0;
@@ -2744,9 +2748,12 @@ export class SubagentOrchestrator {
         const wasAccessed = accessed.some(
           (path) =>
             path === cited ||
-            cited.endsWith(`/${path}`) ||
-            path.endsWith(`/${cited}`) ||
-            cited.startsWith(`${path}/`),
+            (cited.startsWith("/") &&
+              !path.startsWith("/") &&
+              cited.endsWith(`/${path}`)) ||
+            (path.startsWith("/") &&
+              !cited.startsWith("/") &&
+              path.endsWith(`/${cited}`)),
         );
         let lineOk = true;
         if (wasAccessed && this.deps.verifyEvidenceFile) {
