@@ -424,6 +424,7 @@ export function createHttpHandler(ctx: HttpContext) {
               displayName: machine.host,
               detail: tunnel ? (((tunnel.modelIdentities ?? []) as any[]).map((m) => m.displayName).filter(Boolean).join("; ") || `Connected, ${tunnel.models.length} models`) : (last?.error ?? "Disconnected, 0 models"),
               connected: Boolean(tunnel),
+              reconnectable: !tunnel,
               state: tunnel ? "connected" : (last?.state ?? "disconnected"),
               models: tunnel?.models ?? [],
               modelIdentities: tunnel?.modelIdentities ?? [],

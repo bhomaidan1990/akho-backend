@@ -16,6 +16,7 @@ import {
   GITHUB_MCP_TOOLSETS,
   GITHUB_MCP_URL,
   LOCAL_SWARM_ALLOWED_TOOLS,
+  LOCAL_SWARM_MODEL_TOOLS,
   LOCAL_SWARM_MCP_URL,
   isMcpPresetAdded,
   MCP_PRESETS,
@@ -773,12 +774,17 @@ describe("local-swarm-mcp preset", () => {
     expect(LOCAL_SWARM_ALLOWED_TOOLS).toContain("spawn_task");
     expect(LOCAL_SWARM_ALLOWED_TOOLS).not.toContain("spawn_agent_task");
     const policy = mcpPresetToolPolicy({ url: LOCAL_SWARM_MCP_URL });
-    expect(policy?.allowedTools).not.toContain("spawn_task");
-    expect(policy?.allowedTools).not.toContain("delegate_task");
+    expect(policy?.allowedTools).toEqual(LOCAL_SWARM_ALLOWED_TOOLS);
+    expect(policy?.allowedTools).toContain("spawn_task");
+    expect(policy?.allowedTools).toContain("delegate_task");
+    expect(policy?.readOnlyTools).toEqual(LOCAL_SWARM_MODEL_TOOLS);
+    expect(policy?.disabledTools).toEqual([
+      expect.objectContaining({ name: "spawn_agent_task", reason: expect.stringContaining("bounded execution engine") }),
+    ]);
     expect(mcpPresetToolPolicy({
       url: "http://machine-b:18091/mcp",
       inference: { kind: "local-swarm", endpointId: "machine-b:swarm", deviceId: "machine-b:gpu0", modelId: "m-b" },
-    } as any)?.allowedTools).not.toContain("spawn_task");
+    } as any)?.allowedTools).toContain("spawn_task");
     expect(mcpPresetToolPolicy({
       command: "local-swarm-mcp",
       inference: { kind: "local-swarm" },
