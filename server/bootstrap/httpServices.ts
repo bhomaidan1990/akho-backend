@@ -481,7 +481,7 @@ export function createHttpHandler(ctx: HttpContext) {
             purgeSshProviderModels(machine.host);
           } catch {}
           for (const manager of managers.values()) {
-            void manager.restart().catch(() => undefined);
+            void manager.restartWhenIdle().catch(() => undefined);
           }
           return sendJson(res, 200, {
             ok: true,
@@ -700,7 +700,7 @@ export function createHttpHandler(ctx: HttpContext) {
           } catch {}
         }
         for (const manager of managers.values()) {
-          void manager.restart().catch(() => undefined);
+          void manager.restartWhenIdle().catch(() => undefined);
         }
         child.on("exit", () => {
           if (sshTunnels.get(key)?.child !== child) return;
@@ -710,7 +710,7 @@ export function createHttpHandler(ctx: HttpContext) {
             purgeSshProviderModels(machine.host);
           } catch {}
           for (const manager of managers.values()) {
-            void manager.restart().catch(() => undefined);
+            void manager.restartWhenIdle().catch(() => undefined);
           }
         });
         return sendJson(res, 200, {
@@ -743,7 +743,7 @@ export function createHttpHandler(ctx: HttpContext) {
           });
         }
         for (const manager of managers.values()) {
-          void manager.restart().catch(() => undefined);
+          void manager.restartWhenIdle().catch(() => undefined);
         }
         return sendJson(res, 201, { ok: true, names: secrets.names() });
       }
