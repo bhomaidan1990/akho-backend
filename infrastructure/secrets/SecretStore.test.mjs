@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createCipheriv, createHash, randomBytes } from "node:crypto";
 import {
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   statSync,
@@ -206,4 +207,21 @@ test("stale lock with live owner is never reclaimed", async () => {
   } finally {
     sleeper.kill();
   }
+});
+
+
+test("non-ENOENT secrets read error propagates and never overwrites", () => {
+  const dir = mkdtempSync(join(tmpdir(), "akho-secrets-"));
+  mkdirSync(join(dir, "secrets.json"));
+  writeFileSync(join(dir, "secrets.json", "sentinel"), "keep-me");
+  const store = new SecretStoreFile(dir, "token");
+  assert.throws(() => store.names(), /EISDIR|illegal operation/i);
+  assert.throws(() => store.set("EXAMPLE_KEY", "value"), /EISDIR|illegal operation/i);
+  assert.throws(() => store.delete("EXAMPLE_KEY"), /EISDIR|illegal operation/i);
+  assert.throws(() => store.env(), /EISDIR|illegal operation/i);
+  assert.equal(
+    readFileSync(join(dir, "secrets.json", "sentinel"), "utf8"),
+    "keep-me",
+  );
+  assert.equal(existsSync(join(dir, "secrets.key")), false);
 });
