@@ -2,6 +2,7 @@ export type MemoryScope =
   | "workspace"
   | "project"
   | "personal"
+  | "user"
   | "legacy"
   | `agent:${string}`
   | `task:${string}`;
