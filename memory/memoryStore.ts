@@ -84,6 +84,65 @@ function validateFactText(text: string): string {
   return trimmed;
 }
 
+function safeProvenanceText(value: unknown, limit: number): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const text = value.replace(/[\\u0000-\\u001f\\u007f]/g, " ").replace(/\\s+/g, " ").trim();
+  return text ? text.slice(0, limit) : undefined;
+}
+
+function normalizeProvenance(
+  value: unknown,
+  source: unknown,
+  recordedAt: number,
+  fallbackSessionId?: string,
+): MemoryProvenance {
+  const raw = value && typeof value === "object" ? (value as Record<string, unknown>) : {};
+  const kind =
+    safeProvenanceText(raw.kind, 80) ??
+    (source === "automatic"
+      ? "direct_user_input"
+      : source === "session"
+        ? "session_review"
+        : source === "tool"
+          ? "memory_tool"
+          : source === "gui"
+            ? "settings"
+            : "legacy_record");
+  const provenance: MemoryProvenance = {
+    kind,
+    recordedAt:
+      typeof raw.recordedAt === "number" && Number.isFinite(raw.recordedAt)
+        ? raw.recordedAt
+        : recordedAt,
+  };
+  const fields: Array<[keyof MemoryProvenance, unknown, number]> = [
+    ["sessionId", raw.sessionId ?? fallbackSessionId, 120],
+    ["sessionTitle", raw.sessionTitle, 200],
+    ["taskId", raw.taskId, 120],
+    ["runId", raw.runId, 120],
+    ["repository", raw.repository, 200],
+    ["commit", raw.commit, 64],
+    ["path", raw.path, 500],
+  ];
+  for (const [key, value] of fields) {
+    const safe = safeProvenanceText(value, key === "commit" ? 64 : key === "path" ? 500 : 200);
+    if (safe) Object.assign(provenance, { [key]: safe });
+  }
+  for (const key of ["startLine", "endLine"] as const) {
+    const line = raw[key];
+    if (typeof line === "number" && Number.isSafeInteger(line) && line > 0) {
+      provenance[key] = line;
+    }
+  }
+  return provenance;
+}
+
+function normalizedConfidence(value: unknown, fallback: number): number {
+  return typeof value === "number" && Number.isFinite(value)
+    ? Math.min(1, Math.max(0, value))
+    : fallback;
+}
+
 function normalizeFact(value: any): MemoryFact | undefined {
   if (
     !value ||
@@ -111,33 +170,16 @@ function normalizeFact(value: any): MemoryFact | undefined {
     : ["gui", "tool", "automatic", "session"].includes(value.source)
       ? "user_confirmed"
       : "legacy_unverified";
-  const provenance = value.provenance &&
-    typeof value.provenance.kind === "string" &&
-    typeof value.provenance.recordedAt === "number" &&
-    Number.isFinite(value.provenance.recordedAt)
-    ? value.provenance
-    : {
-        kind:
-          value.source === "automatic"
-            ? "direct_user_input"
-            : value.source === "session"
-              ? "session_review"
-              : value.source === "tool"
-                ? "memory_tool"
-                : value.source === "gui"
-                  ? "settings"
-                  : "legacy_record",
-        recordedAt: value.createdAt,
-        ...(typeof value.sessionId === "string"
-          ? { sessionId: value.sessionId }
-          : {}),
-      };
-  const confidence =
-    typeof value.confidence === "number" && Number.isFinite(value.confidence)
-      ? Math.min(1, Math.max(0, value.confidence))
-      : evidenceStatus === "user_confirmed"
-        ? 1
-        : 0.5;
+  const provenance = normalizeProvenance(
+    value.provenance,
+    value.source,
+    value.createdAt,
+    typeof value.sessionId === "string" ? value.sessionId : undefined,
+  );
+  const confidence = normalizedConfidence(
+    value.confidence,
+    evidenceStatus === "user_confirmed" ? 1 : 0.5,
+  );
   const validTo =
     typeof value.validTo === "number" &&
     Number.isFinite(value.validTo) &&
@@ -164,17 +206,7 @@ function writeProvenance(
   now: number,
   options: MemoryWriteMetadata,
 ): MemoryProvenance {
-  return options.provenance ?? {
-    kind:
-      source === "automatic"
-        ? "direct_user_input"
-        : source === "session"
-          ? "session_review"
-          : source === "tool"
-            ? "memory_tool"
-            : "settings",
-    recordedAt: now,
-  };
+  return normalizeProvenance(options.provenance, source, now);
 }
 
 function durableFact(input: string, stored = false) {
@@ -426,10 +458,7 @@ export class MemoryStore {
           : now,
       source,
       evidenceStatus: options.evidenceStatus ?? "user_confirmed",
-      confidence:
-        options.confidence === undefined
-          ? 1
-          : Math.min(1, Math.max(0, options.confidence)),
+      confidence: normalizedConfidence(options.confidence, 1),
       provenance: writeProvenance(source, now, options),
     };
     data.facts.push(fact);
@@ -596,12 +625,16 @@ export class MemoryStore {
     const suggestion = this.findSuggestion(id);
     const { replaces, sessionId, sessionTitle } = suggestion;
     const kept = text ?? suggestion.text;
-    const provenance: MemoryProvenance = {
-      kind: "session_review",
-      recordedAt: Date.now(),
-      sessionId,
-      sessionTitle,
-    };
+    const provenance = normalizeProvenance(
+      {
+        kind: "session_review",
+        recordedAt: Date.now(),
+        sessionId,
+        sessionTitle,
+      },
+      "session",
+      Date.now(),
+    );
     const metadata: MemoryWriteMetadata = {
       evidenceStatus: "user_confirmed",
       confidence: 1,
