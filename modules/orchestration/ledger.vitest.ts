@@ -431,6 +431,7 @@ describe("review fixes stage3", () => {
 
   it("feeds stall into bounded repair or replan instead of only a settle notice", async () => {
     const prompts: string[] = [];
+    const repairs: unknown[] = [];
     const planInput = {
       schemaVersion: 1,
       objective: "Stall feed",
@@ -440,9 +441,10 @@ describe("review fixes stage3", () => {
         budget: { contextTokens: 8000, toolCalls: 8, timeSeconds: 300 },
       })),
     };
-    const runner = async ({ subtask, attemptId, prompt }: never) => {
-      const args = { subtask, attemptId, prompt } as unknown as { subtask: { id: string }; attemptId: string; prompt: string };
+    const runner = async ({ subtask, attemptId, prompt, repair }: never) => {
+      const args = { subtask, attemptId, prompt, repair } as unknown as { subtask: { id: string }; attemptId: string; prompt: string; repair?: unknown };
       prompts.push(args.prompt);
+      repairs.push(args.repair);
       return {
         result: {
           taskId: args.subtask.id, attemptId: args.attemptId, schemaVersion: 1 as const,
@@ -458,6 +460,7 @@ describe("review fixes stage3", () => {
     }).promise;
     expect(result.records).toHaveLength(4);
     expect(prompts.some((prompt) => prompt.includes("Stall recovery"))).toBe(true);
-    expect(prompts.filter((prompt) => prompt.includes("Stall recovery")).length).toBeLessThanOrEqual(2);
+    expect(prompts.filter((prompt) => prompt.includes("Stall recovery")).length).toBe(2);
+    expect(repairs.every((repair) => repair === undefined)).toBe(true);
   });
 });
