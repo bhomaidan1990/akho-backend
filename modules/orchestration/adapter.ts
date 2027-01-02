@@ -176,11 +176,15 @@ export function productionAgentExecutor(runner: SubtaskRunner): AgentExecutor {
         statuses.set(executionId, result.status);
         return result;
       } catch (error) {
-        statuses.set(executionId, "failed");
+        const status =
+          signal.aborted || statuses.get(executionId) === "cancelled"
+            ? "cancelled"
+            : "failed";
+        statuses.set(executionId, status);
         return {
           taskId: task.id,
           attemptId: context.attemptId,
-          status: signal.aborted ? "cancelled" : "failed",
+          status,
           evidence: [],
           blockers: [error instanceof Error ? error.message : String(error)],
         };
