@@ -10,6 +10,7 @@ import {
   buildSubtaskPrompt,
   createPhaseASubtaskRunner,
   executeSequentialPlan as executeSequentialPlanRaw,
+  createPlanActCaller,
   PlanExecutionService,
   SequentialPlanExecutor,
   SubtaskRunner,
@@ -1091,6 +1092,65 @@ describe("per-task model resource admission", () => {
     expect(fences.every((fence) => fence?.() === false)).toBe(true);
   });
 
+});
+
+describe("PlanActCaller gap-H production boundary", () => {
+  it("concurrent and restart duplicates do not redispatch, dependency context only", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "plan-act-caller-"));
+    dirs.push(dir);
+    const prompts = new Map<string, string>();
+    let starts = 0;
+    const runSubtask: SubtaskRunner = async ({ subtask, prompt, attemptId }) => {
+      starts += 1;
+      prompts.set(subtask.id, prompt);
+      return {
+        result: {
+          ...goodResult(`backend/${subtask.id}.ts`),
+          summary: `evidence-${subtask.id}`,
+          taskId: subtask.id,
+          attemptId,
+        },
+        usage,
+      };
+    };
+    const caller = createPlanActCaller(
+      new PlanExecutionService({ journal: new WorkerJournal(dir) }),
+    );
+    const otherCaller = createPlanActCaller(
+      new PlanExecutionService({ journal: new WorkerJournal(dir) }),
+    );
+    const input = {
+      planInput: planInput(),
+      runSubtask,
+      idempotencyKey: "plan-act:caller:1",
+      runId: "run-plan-act-caller",
+      planVersion: 1,
+    };
+    const first = caller.submit(input);
+    const concurrent = otherCaller.submit({
+      ...input,
+      runId: "run-plan-act-caller-duplicate",
+    });
+    expect(concurrent.duplicate).toBe(true);
+    expect(concurrent.runId).toBe(first.runId);
+    await Promise.all([first.promise, concurrent.promise]);
+    expect(starts).toBe(3);
+    expect(prompts.get("b")).toContain("evidence-a");
+    expect(prompts.get("b")).not.toContain("evidence-c");
+
+    const restarted = createPlanActCaller(
+      new PlanExecutionService({ journal: new WorkerJournal(dir) }),
+    );
+    const afterRestart = restarted.submit({
+      ...input,
+      runId: "run-plan-act-caller-restart",
+    });
+    expect(afterRestart.duplicate).toBe(true);
+    expect(afterRestart.runId).toBe(first.runId);
+    const restored = await afterRestart.promise;
+    expect(restored.workersStarted).toBe(0);
+    expect(starts).toBe(3);
+  });
 });
 
 describe("PlanExecutionService gap-H", () => {

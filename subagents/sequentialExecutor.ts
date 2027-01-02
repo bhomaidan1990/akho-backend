@@ -1274,6 +1274,31 @@ export function createPhaseASubtaskRunner(deps: {
   };
 }
 
+// Tool callers depend on this boundary, not a stack-specific plan state machine.
+export interface PlanActCallerInput {
+  planInput: unknown;
+  runSubtask: SubtaskRunner;
+  idempotencyKey: string;
+  runId: string;
+  planVersion?: number;
+  admission?: AdmissionOptions;
+  limits?: DecompositionBudgetLimits;
+  validationOptions?: DecompositionValidationOptions;
+  parentSignal?: AbortSignal;
+  onRepairHistory?: (entry: RepairHistoryEntry) => void;
+  onState?: (records: SubtaskExecutionRecord[]) => void;
+}
+
+export interface PlanActCallerSubmission {
+  runId: string;
+  duplicate: boolean;
+  promise: Promise<SequentialExecutionResult>;
+}
+
+export interface PlanActCaller {
+  submit(input: PlanActCallerInput): PlanActCallerSubmission;
+}
+
 export interface PlanExecutionSnapshot {
   runId: string;
   planVersion: number;
@@ -1284,33 +1309,28 @@ export interface PlanExecutionSnapshot {
   timeline: Array<{ seq: number; type: string; workerId?: string; attemptId?: string; ts: number }>;
 }
 
-export class PlanExecutionService {
+export class PlanExecutionService implements PlanActCaller {
   private readonly runs = new Map<string, { snapshot: PlanExecutionSnapshot; promise: Promise<SequentialExecutionResult> }>();
   private readonly byKey = new Map<string, string>();
 
   constructor(private readonly deps: { journal?: WorkerJournal } = {}) {}
 
-  submit(args: {
-    planInput: unknown;
-    runSubtask: SubtaskRunner;
-    idempotencyKey: string;
-    runId: string;
-    planVersion?: number;
-    admission?: AdmissionOptions;
-    limits?: DecompositionBudgetLimits;
-    validationOptions?: DecompositionValidationOptions;
-    parentSignal?: AbortSignal;
-    onRepairHistory?: (entry: RepairHistoryEntry) => void;
-    onState?: (records: SubtaskExecutionRecord[]) => void;
-  }): { runId: string; duplicate: boolean; promise: Promise<SequentialExecutionResult> } {
+  submit(args: PlanActCallerInput): PlanActCallerSubmission {
     const planVersion = args.planVersion ?? 1;
     const existingRunId = this.byKey.get(args.idempotencyKey);
     if (existingRunId && this.runs.has(existingRunId)) {
       return { runId: existingRunId, duplicate: true, promise: this.runs.get(existingRunId)!.promise };
     }
-    const claim = this.deps.journal?.readAll().find(
-      (event) => event.type === "dispatch_claim" && event.payload.idempotencyKey === args.idempotencyKey && event.payload.planExecution === true,
-    );
+    const claimEvent = {
+      runId: args.runId,
+      attempt: 1,
+      type: "dispatch_claim" as const,
+      payload: { idempotencyKey: args.idempotencyKey, planExecution: true, planVersion, runRef: args.runId },
+    };
+    const isClaim = (event: { type: string; payload: Record<string, unknown> }) =>
+      event.type === "dispatch_claim" && event.payload.idempotencyKey === args.idempotencyKey && event.payload.planExecution === true;
+    const claimResult = this.deps.journal?.appendIfAbsent(claimEvent, (events) => events.some(isClaim));
+    const claim = claimResult && !claimResult.appended ? claimResult.events.find(isClaim) : undefined;
     if (claim) {
       const snapshot = this.restoredSnapshot(claim.runId, planVersion);
       const promise = Promise.resolve<SequentialExecutionResult>({
@@ -1324,12 +1344,6 @@ export class PlanExecutionService {
       this.byKey.set(args.idempotencyKey, claim.runId);
       return { runId: claim.runId, duplicate: true, promise };
     }
-    this.deps.journal?.append({
-      runId: args.runId,
-      attempt: 1,
-      type: "dispatch_claim",
-      payload: { idempotencyKey: args.idempotencyKey, planExecution: true, planVersion, runRef: args.runId },
-    });
     const validation = validateDecompositionPlan(args.planInput, args.limits, args.validationOptions);
     if (validation.ok) {
       this.deps.journal?.recordPlanVersion({
@@ -1442,3 +1456,11 @@ export class PlanExecutionService {
 }
 
 export const planExecutionService = new PlanExecutionService({ journal: new WorkerJournal() });
+
+export function createPlanActCaller(
+  service: PlanExecutionService = planExecutionService,
+): PlanActCaller {
+  return service;
+}
+
+export const planActCaller = createPlanActCaller();
