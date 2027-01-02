@@ -205,6 +205,55 @@ describe("pinned repository index identity and cancellation", () => {
     expect(indexer.currentIndexingState.status).toBe("done");
   });
 
+  test("passes path allowlists through explicit manual refresh", async () => {
+    let seen:
+      | {
+          dirs: string[];
+          branchOverrides?: Record<string, string>;
+          options?: { localOnly?: boolean; includePaths?: string[] };
+        }
+      | undefined;
+    class ScopedIndexer extends CodebaseIndexer {
+      async *refreshDirs(
+        dirs: string[],
+        _signal: AbortSignal,
+        branchOverrides?: Record<string, string>,
+        options?: { localOnly?: boolean; includePaths?: string[] },
+      ) {
+        seen = { dirs, branchOverrides, options };
+        yield {
+          progress: 1,
+          desc: "Indexed permitted paths",
+          status: "done" as const,
+        };
+      }
+    }
+    const configHandler: any = {
+      loadConfig: async () => ({ config: undefined }),
+      onConfigUpdate: () => undefined,
+    };
+    const ide: any = {
+      getIdeSettings: async () => ({}),
+      getWorkspaceDirs: async () => [],
+      getBranch: async () => "main",
+    };
+    const indexer = new ScopedIndexer(configHandler, ide);
+    await indexer.initPromise;
+    const directory = "file:///references/scoped";
+    const includePaths = ["docs", "src/vision"];
+    const indexTag = "ref-aaaaaaaaaaaa-" + "a".repeat(40) + "-bbbbbbbbbbbb";
+    await indexer.refreshCodebaseIndex(
+      [directory],
+      { [directory]: indexTag },
+      { localOnly: true, requireIdle: true, includePaths },
+    );
+    expect(seen).toEqual({
+      dirs: [directory],
+      branchOverrides: { [directory]: indexTag },
+      options: { localOnly: true, requireIdle: true, includePaths },
+    });
+  });
+
   test("targeted cancellation does not abort an unrelated workspace index run", async () => {
     let signal: AbortSignal | undefined;
     class WorkspaceIndexer extends CodebaseIndexer {
