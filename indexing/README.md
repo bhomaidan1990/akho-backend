@@ -25,6 +25,8 @@ All indexes must be returned by `getIndexesToBuild` in [`CodebaseIndexer.ts`](./
 `ChunkCodebaseIndex`: chunks files recursively by code structure, for use in other embeddings providers like `LanceDbIndex`
 `LanceDbIndex`: calculates embeddings for each chunk and adds them to the LanceDB vector database, with metadata going into SQLite. Note that for each branch, a unique table is created in LanceDB.
 
-## Known problems
+## Repository and branch isolation
 
-- `FullTextSearchCodebaseIndex` doesn't differentiate between tags (branch, repo), so results may come from any branch/repo. LanceDB does this by creating separate tables for each tag (see `tableNameForTag`). The chunk index does this with a second table
+Both FTS and vector retrieval are scoped by the complete index tag (directory/repository identity plus branch or immutable pinned-reference identity). FTS applies the tag filter through `chunk_tags`; LanceDB uses the tag-specific table name. The cross-repository regression tests cover two repositories with the same relative file path, different immutable commit tags, stale commits, moved/deleted files, and per-corpus retrieval failures.
+
+Pinned external repositories are opt-in, use an exact commit and manual local-only refresh, and remain separate from the active workspace. See [retrieval documentation](../context/retrieval/README.md#explicit-pinned-reference-repositories) for configuration and approval semantics.
