@@ -111,24 +111,35 @@ async function searchPinnedReferenceCorpora(
   nFinal: number,
   filterDirectory: string | undefined,
   contextBudget: number,
-  configuredOverride?: PinnedReferenceCorpusConfig[],
+  resolvedOverride?: ResolvedPinnedReferenceCorpus[],
 ): Promise<ContextItem[]> {
-  const configured =
-    configuredOverride ?? extras.config.experimental?.referenceCorpora;
-  if (!configured?.length || filterDirectory || !query) return [];
+  if (filterDirectory || !query) return [];
+  const configured = extras.config.experimental?.referenceCorpora;
+  if (!resolvedOverride?.length && !configured?.length) return [];
 
-  const resolution = await resolvePinnedReferenceCorpora(extras.ide, configured);
+  const resolution = resolvedOverride
+    ? { ready: resolvedOverride, skipped: [] }
+    : await resolvePinnedReferenceCorpora(extras.ide, configured);
   const perCorpusLimit = Math.max(
     1,
     Math.ceil(nFinal / Math.max(1, resolution.ready.length)),
   );
   const sections: string[] = [];
+  const failures: Array<{ name: string; reason: string }> = [];
   for (const corpus of resolution.ready) {
     try {
-      const raw = await extras.ide.getSearchResults(
+      if (!extras.ide.searchPinnedReferenceRepository) {
+        failures.push({
+          name: corpus.name,
+          reason: "approved local-root search is unavailable in this host",
+        });
+        continue;
+      }
+      const raw = await extras.ide.searchPinnedReferenceRepository(
         query,
         perCorpusLimit,
         corpus.indexDirectory,
+        corpus.includePaths,
       );
       const filtered = filterGrepResultsToAllowedPaths(
         raw,
@@ -152,13 +163,19 @@ async function searchPinnedReferenceCorpora(
           formatted,
         ].join("\n"),
       );
-    } catch {
-      // A reference checkout failure must not block workspace retrieval.
+    } catch (error) {
+      failures.push({
+        name: corpus.name,
+        reason:
+          "local search failed: " +
+          String(error).replace(/[\r\n]+/g, " ").slice(0, 180),
+      });
     }
   }
-  const warnings = resolution.skipped.map(
-    ({ name, reason }) => "- " + name + ": not searched (" + reason + ")",
-  );
+  const warnings = [
+    ...resolution.skipped,
+    ...failures,
+  ].map(({ name, reason }) => "- " + name + ": not searched (" + reason + ")");
   if (!sections.length && !warnings.length) return [];
   const content = [
     "Pinned reference retrieval (read-only local checkouts):",
@@ -352,7 +369,7 @@ export async function retrieveContextItemsFromEmbeddings(
       referenceNFinal,
       filterDirectory,
       Math.max(256, Math.floor(budget * 0.25)),
-      referenceResolution.ready.map(corpusConfigFromResolved),
+      referenceResolution.ready,
     );
     return [
       ...workspaceLive,
@@ -484,7 +501,7 @@ export async function retrieveContextItemsFromEmbeddings(
   );
   const liveFallbackCorpora = referenceResolution.ready
     .filter((corpus) => !indexedCorpusHits.has(corpus.name))
-    .map(corpusConfigFromResolved);
+    ;
   const budget = Math.min(
     RETRIEVAL_PARAMS.llmSelectPromptTokenBudgetMax,
     Math.floor(contextLength * RETRIEVAL_PARAMS.llmSelectContextBudgetRatio),
