@@ -485,8 +485,15 @@ export class MemoryStore {
     if (scope === "legacy") throw new Error("Legacy memory is review only");
     const data = this.read(scope);
     const now = Date.now();
+    const latestVersionTime = data.facts.reduce(
+      (latest, fact) => Math.max(latest, fact.validFrom ?? fact.createdAt),
+      0,
+    );
+    const validFrom = Math.max(now, latestVersionTime);
     const existing = data.facts.find(
-      (fact) => validAt(fact, now) && fact.text.toLowerCase() === trimmed.toLowerCase(),
+      (fact) =>
+        validAt(fact, validFrom) &&
+        fact.text.toLowerCase() === trimmed.toLowerCase(),
     );
     if (existing) return existing;
     if (data.facts.length >= MAX_MEMORY_FACTS) {
@@ -499,7 +506,7 @@ export class MemoryStore {
       text: trimmed,
       createdAt: now,
       updatedAt: now,
-      validFrom: now,
+      validFrom,
       source,
       evidenceStatus: options.evidenceStatus ?? "user_confirmed",
       confidence: normalizedConfidence(options.confidence, 1),
@@ -528,9 +535,14 @@ export class MemoryStore {
     }
     if (sameText(previous.text, trimmed)) return previous;
     const now = Date.now();
+    const latestVersionTime = data.facts.reduce(
+      (latest, fact) => Math.max(latest, fact.validFrom ?? fact.createdAt),
+      0,
+    );
     const validFrom = Math.max(
       now,
       (previous.validFrom ?? previous.createdAt) + 1,
+      latestVersionTime,
     );
     previous.validTo = validFrom;
     previous.updatedAt = now;
