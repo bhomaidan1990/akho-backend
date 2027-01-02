@@ -941,6 +941,30 @@ describe("backend execution authorization", () => {
   });
 });
 
+describe("MCP indeterminate validation", () => {
+  it("forces ask over Autonomous and remembered allow, valid stays auto", () => {
+    const input = base({
+      mode: "autonomous",
+      autonomousOptedIn: true,
+      toolName: "call_mcp_tool",
+      ruleToolName: "mcp_tool",
+      isMcp: true,
+      basePolicy: "allowedWithoutPermission",
+      rules: [rule({ toolName: "mcp_tool" })],
+    });
+    expect(
+      decidePermission({ ...input, mcpValidationStatus: "indeterminate" }),
+    ).toMatchObject({
+      policy: "allowedWithPermission",
+      reason: "mcp-indeterminate-ask",
+      autoApproved: false,
+    });
+    expect(
+      decidePermission({ ...input, mcpValidationStatus: "valid" }).policy,
+    ).toBe("allowedWithoutPermission");
+  });
+});
+
 describe("#131 delegate_status risk", () => {
   it("inspect is read, cancel is write", () => {
     expect(classifyToolRisk("delegate_status", { args: { action: "inspect" } })).toBe("read");
