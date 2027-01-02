@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import type { WorkerRunSnapshot } from "../internal/subagents/workerResult";
 import {
   deriveAttemptId,
+  stampWorkerAttempt,
   emptyWorkerResult,
   TERMINAL_WORKER_STATUSES,
 } from "../internal/subagents/workerResult";
@@ -409,13 +410,13 @@ export class AsyncRunRegistry {
       .map((worker) => {
         const before = previous.get(worker.workerId);
         if (before && TERMINAL_WORKER_STATUSES.has(before.status)) return before;
-        const attemptId = deriveAttemptId(snapshot.runId, worker.workerId, entry.ref.attempt);
+        const attemptId = worker.attemptId ?? deriveAttemptId(snapshot.runId, worker.workerId, entry.ref.attempt);
         const verified = worker.result?.provenance?.externalTaskId &&
           worker.result.taskId === worker.workerId &&
           worker.result.attemptId === attemptId &&
           worker.result.provenance.attemptId === attemptId;
         if (before?.status === "unknown" && worker.status === "completed" && !verified) return before;
-        return { ...worker, attempt: entry.ref.attempt, attemptId };
+        return stampWorkerAttempt(structuredClone(worker), snapshot.runId, entry.ref.attempt, attemptId);
       });
     for (const workerId of entry.ref.workerIds) {
       const before = previous.get(workerId);
@@ -628,7 +629,7 @@ export class AsyncRunRegistry {
             ? before
             : worker;
         });
-        existing.snapshot = structuredClone({ ...input.snapshot, workers });
+        existing.snapshot = structuredClone({ ...input.snapshot, workers: workers.map((w) => stampWorkerAttempt(structuredClone(w), input.runId ?? input.snapshot.runId, input.attempt, w.attemptId)) });
         existing.ref.workerIds = workers.map((worker) => worker.workerId);
         existing.ref.attemptIds = Object.fromEntries(workers.map((w) => [w.workerId, w.attemptId ?? deriveAttemptId(input.runId ?? input.snapshot.runId, w.workerId, input.attempt)]));
         existing.settled = true;
@@ -647,11 +648,11 @@ export class AsyncRunRegistry {
     };
     const entry: RegistryEntry = {
       ref,
-      snapshot: structuredClone(input.snapshot),
+      snapshot: structuredClone({ ...input.snapshot, workers: input.snapshot.workers.map((w) => stampWorkerAttempt(structuredClone(w), input.runId ?? input.snapshot.runId, input.attempt, w.attemptId)) }),
       settled: true,
       settledAt: Date.now(),
       cancelWorker: () => false,
-      promise: Promise.resolve(structuredClone(input.snapshot)),
+      promise: Promise.resolve(structuredClone({ ...input.snapshot, workers: input.snapshot.workers.map((w) => stampWorkerAttempt(structuredClone(w), input.runId ?? input.snapshot.runId, input.attempt, w.attemptId)) })),
     };
     this.byRef.set(ref.runRef, entry);
     if (input.runId) {

@@ -231,7 +231,12 @@ describe("executeSequentialPlan", () => {
 
   it("repair can succeed on the second bounded attempt", async () => {
     let aCalls = 0;
-    const runner: SubtaskRunner = async ({ subtask, repair }) => {
+    const attemptIds: string[] = [];
+    const runner: SubtaskRunner = async ({ subtask, repair, attemptId, envelope }) => {
+      if (subtask.id === "a") {
+        expect(envelope?.attemptId).toBe(attemptId);
+        attemptIds.push(attemptId ?? "");
+      }
       if (subtask.id === "a" && ++aCalls === 1) {
         expect(repair).toBeUndefined();
         return {
@@ -262,6 +267,10 @@ describe("executeSequentialPlan", () => {
     });
     expect(result.synthesis?.status).toBe("completed");
     expect(result.synthesis?.totals.repairTurns).toBe(1);
+    expect(attemptIds).toHaveLength(2);
+    expect(attemptIds[1]).not.toBe(attemptIds[0]);
+    expect(attemptIds[1]).toContain(":repair:1");
+    expect(result.records.find((r) => r.id === "a")?.result?.attemptId).toBe(attemptIds[1]);
   });
 
   it("worker retries cannot loop past the repair cap", async () => {

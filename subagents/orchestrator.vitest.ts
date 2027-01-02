@@ -19,7 +19,7 @@ import {
   WorkerToolExecutor,
 } from "./orchestrator";
 import { resolveModelOrigin } from "../internal/llm/modelOrigin";
-import { parseWorkerRunSnapshot } from "../internal/subagents/workerResult";
+import { deriveAttemptId, deriveRepairAttemptId, parseWorkerRunSnapshot } from "../internal/subagents/workerResult";
 import { inferenceRequestContext } from "../internal/llm/localInference";
 
 type Turn =
@@ -120,6 +120,7 @@ function makeOrchestrator(
     journal?: WorkerJournal;
     recordDir?: string;
     runId?: string;
+    fence?: () => boolean;
   } = {},
 ) {
   const snapshots: unknown[] = [];
@@ -135,6 +136,7 @@ function makeOrchestrator(
     submitAfterToolSteps: options.submitAfterToolSteps,
     maxContextTokens: options.maxContextTokens,
     journal: options.journal,
+    fence: options.fence,
     onSnapshot: (snapshot) => snapshots.push(snapshot),
   });
   return { orchestrator, snapshots };
@@ -157,6 +159,41 @@ describe("SubagentOrchestrator", () => {
     expect(worker.result?.findings[0].evidence[0].line).toBe(410);
     expect(worker.toolsCalled).toContain("grep_search");
     expect(worker.toolsAllowed.length).toBeLessThanOrEqual(8);
+  });
+
+  it("stamps attemptId on snapshot result and journal gap-A", async () => {
+    const dir = recordDir();
+    const journal = new WorkerJournal(dir);
+    const { orchestrator, snapshots } = makeOrchestrator([submitTurn], { journal, runId: "run-gap-a" });
+    const snapshot = await orchestrator.startRun([{ workerId: "w1", title: "Trace", prompt: "Find" }], { sessionId: "s-a" });
+    const attemptId = deriveAttemptId("run-gap-a", "w1", 1);
+    expect(snapshot.workers[0].attemptId).toBe(attemptId);
+    expect((snapshot.workers[0].result as { attemptId?: string })?.attemptId).toBe(attemptId);
+    expect((snapshots.at(-1) as typeof snapshot).workers[0].attemptId).toBe(attemptId);
+    const events = journal.readAll().filter((e) => e.type === "worker_state");
+    expect(events.length).toBeGreaterThan(0);
+    expect(events.every((e) => (e.payload.workers as Array<{ attemptId?: string }>)[0].attemptId === attemptId)).toBe(true);
+    expect(deriveRepairAttemptId("run-gap-a", "w1", 1, 1)).not.toBe(attemptId);
+    expect(deriveRepairAttemptId("run-gap-a", "w1", 1, 2)).not.toBe(deriveRepairAttemptId("run-gap-a", "w1", 1, 1));
+  });
+
+  it("defers completed publication until sequential fence acceptance gap-B", async () => {
+    const dir = recordDir();
+    const journal = new WorkerJournal(dir);
+    let current = true;
+    const { orchestrator, snapshots } = makeOrchestrator([submitTurn], { journal, runId: "run-gap-b", fence: () => current });
+    const snapshot = await orchestrator.startRun([{ workerId: "w1", title: "Trace", prompt: "Find" }], { sessionId: "s-b" });
+    expect(snapshot.workers[0].status).toBe("completed");
+    const published = snapshots as Array<typeof snapshot>;
+    expect(published.some((snap) => snap.workers[0].status === "completed")).toBe(false);
+    expect(published.at(-1)?.workers[0].status).toBe("verifying");
+    expect(published.at(-1)?.workers[0].result).toBeUndefined();
+    expect(journal.readAll().some((e) => JSON.stringify(e.payload).includes('"completed"'))).toBe(false);
+    current = false;
+    const expired = makeOrchestrator([submitTurn], { journal, runId: "run-gap-b2", fence: () => current });
+    const unknown = await expired.orchestrator.startRun([{ workerId: "w1", title: "Trace", prompt: "Find" }], { sessionId: "s-b2" });
+    expect(unknown.workers[0].status).toBe("unknown");
+    expect(unknown.workers[0].result?.status).toBe("blocked");
   });
 
   it("does not execute a repeated identical read, it forces submit with gathered evidence", async () => {

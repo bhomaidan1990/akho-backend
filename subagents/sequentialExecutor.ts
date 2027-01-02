@@ -27,7 +27,9 @@ import {
 } from "../internal/subagents/repairReplan";
 import {
   deriveAttemptId,
+  deriveRepairAttemptId,
   emptyWorkerResult,
+  stampWorkerAttempt,
   WorkerResult,
   WorkerSnapshot,
   WorkerRoutingTrace,
@@ -75,6 +77,8 @@ export type SubtaskRunner = (args: {
   subtask: DecompositionSubtask;
   prompt: string;
   attempt: number;
+  attemptId?: string;
+  fence?: () => boolean;
   repair?: { errors: string[] };
   signal: AbortSignal;
   envelope?: TaskEnvelope;
@@ -919,6 +923,7 @@ export class SequentialPlanExecutor {
           break;
         }
         this.workersStarted++;
+        record.attemptId = deriveRepairAttemptId(this.runId, id, record.attempt, record.repairTurns);
         const attemptSubtask = repairErrors
           ? this.repairSubtask(effective)
           : effective;
@@ -926,7 +931,7 @@ export class SequentialPlanExecutor {
           runId: this.runId,
           planVersion: this.planVersion,
           taskId: id,
-          attemptId: deriveAttemptId(this.runId, id, record.attempt),
+          attemptId: deriveRepairAttemptId(this.runId, id, record.attempt, record.repairTurns),
           objective: attemptSubtask.objective,
           acceptanceCriteria: attemptSubtask.acceptanceCriteria,
           inputArtifacts: attemptSubtask.files ?? [],
@@ -945,6 +950,8 @@ export class SequentialPlanExecutor {
               ? `${prompt}\n\nYour previous typed result was rejected: ${repairErrors.join("; ")}. Repair budget is small: do not redo the full research. Verify only the cited evidence you need, then submit one corrected typed result with verified file and line evidence and an empty blockers array, or a blocked result naming the blocker.`
               : prompt,
             attempt: record.attempt,
+            attemptId: deriveRepairAttemptId(this.runId, id, record.attempt, record.repairTurns),
+            fence,
             repair: repairErrors ? { errors: repairErrors } : undefined,
             signal: controller.signal,
           });
@@ -975,10 +982,13 @@ export class SequentialPlanExecutor {
               : (record.usage.costUsd ?? 0) + (outcome.usage.costUsd ?? 0),
         };
         this.addUsage(outcome.usage);
+        Object.assign(outcome.result, { taskId: id, attemptId: deriveRepairAttemptId(this.runId, id, record.attempt, record.repairTurns) });
+        if (outcome.worker) stampWorkerAttempt(outcome.worker, this.runId, record.attempt, deriveRepairAttemptId(this.runId, id, record.attempt, record.repairTurns));
         if (fence && !fence()) {
           record.status = "unknown";
           record.decisionReason = "Worker lease expired without heartbeat; outcome unknown, never completed.";
           record.result = emptyWorkerResult("blocked", record.decisionReason, [record.decisionReason]);
+          Object.assign(record.result, { taskId: id, attemptId: deriveRepairAttemptId(this.runId, id, record.attempt, record.repairTurns) });
           break;
         }
         record.result = outcome.result;
@@ -1178,7 +1188,7 @@ export function createPhaseASubtaskRunner(deps: {
   minContextTokens?: number;
   onWorkerSnapshot?: (worker: WorkerSnapshot) => void;
 }): SubtaskRunner {
-  return async ({ subtask, prompt, attempt, signal, onWorkerSnapshot }) => {
+  return async ({ subtask, prompt, attempt, attemptId, fence, signal, onWorkerSnapshot }) => {
     const assignment = deps.modelForSubtask?.(subtask);
     const workerLlm = assignment?.llm ?? deps.llm;
     const tools: Tool[] = workerToolDefinitions(
@@ -1204,6 +1214,8 @@ export function createPhaseASubtaskRunner(deps: {
       recordDir: deps.recordDir,
       journal: deps.journal,
       attempt,
+      attemptId,
+      fence,
       runId: deps.runId,
       verifyEvidenceFile: deps.verifyEvidenceFile,
       onSnapshot: (snapshot) => {
@@ -1351,14 +1363,14 @@ export class PlanExecutionService {
       },
       onState: (records) => {
         snapshot.records = structuredClone(records);
-        try { this.deps.journal?.append({ runId: args.runId, attempt: 1, type: "worker_state", payload: { planExecutionRecords: true, workers: records.map((r) => ({ workerId: r.id, attemptId: deriveAttemptId(args.runId, r.id, r.attempt), attempt: r.attempt, title: r.objective, status: r.status, result: r.result })) } }); } catch { /* journal health surfaces elsewhere */ }
+        try { this.deps.journal?.append({ runId: args.runId, attempt: 1, type: "worker_state", payload: { planExecutionRecords: true, workers: records.map((r) => ({ workerId: r.id, attemptId: r.attemptId ?? deriveRepairAttemptId(args.runId, r.id, r.attempt, r.repairTurns), attempt: r.attempt, title: r.objective, status: r.status, result: r.result })) } }); } catch { /* journal health surfaces elsewhere */ }
         snapshot.repairTurns = records.reduce((sum, r) => sum + r.repairTurns, 0);
         args.onState?.(records);
       },
     }).then((result) => {
       snapshot.records = structuredClone(result.records);
       snapshot.settled = true;
-      try { this.deps.journal?.append({ runId: args.runId, attempt: 1, type: "worker_state", payload: { planExecutionSettled: true, status: "settled", workers: result.records.map((r) => ({ workerId: r.id, attemptId: deriveAttemptId(args.runId, r.id, r.attempt), attempt: r.attempt, title: r.objective, status: r.status, result: r.result })) } }); } catch { /* journal health surfaces elsewhere */ }
+      try { this.deps.journal?.append({ runId: args.runId, attempt: 1, type: "worker_state", payload: { planExecutionSettled: true, status: "settled", attemptIds: Object.fromEntries(result.records.map((r) => [r.id, r.attemptId ?? deriveRepairAttemptId(args.runId, r.id, r.attempt, r.repairTurns)])), workers: result.records.map((r) => ({ workerId: r.id, attemptId: r.attemptId ?? deriveRepairAttemptId(args.runId, r.id, r.attempt, r.repairTurns), attempt: r.attempt, status: r.status, result: r.result })) } }); } catch { /* journal health surfaces elsewhere */ }
       snapshot.repairTurns = result.records.reduce((sum, r) => sum + r.repairTurns, 0);
       return result;
     });
@@ -1429,6 +1441,7 @@ export class PlanExecutionService {
         objective: objectiveById.get(id) ?? id,
         status: (latestStatus.get(id) ?? "unknown") as never,
         attempt: latestAttempt.get(id) ?? 1,
+        attemptId: (latestResult.get(id) as { attemptId?: string } | undefined)?.attemptId ?? deriveRepairAttemptId(runId, id, latestAttempt.get(id) ?? 1, repairHistory.filter((e) => e.subtaskId === id).length),
         result: latestResult.get(id) as never,
         usage: { ...ZERO_USAGE },
         repairTurns: repairHistory.filter((e) => e.subtaskId === id).length,
