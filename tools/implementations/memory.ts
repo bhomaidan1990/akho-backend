@@ -56,7 +56,6 @@ function asOfArg(args: unknown): number | undefined {
 
 const MEMORY_EVIDENCE_STATUSES = [
   "user_confirmed",
-  "model_proposed",
   "agent_inferred",
   "legacy_unverified",
 ] as const;
@@ -85,30 +84,25 @@ function memoryRecallOptions(args: unknown): MemoryRecallOptions {
     throw new Error("minConfidence must be a number between 0 and 1.");
   }
   const asOf = asOfArg(args);
+  const optional = (key: string) => getOptionalStringArg(args, key)?.trim();
+  const source = optional("source");
+  const sessionId = optional("sessionId");
+  const taskId = optional("taskId");
+  const runId = optional("runId");
+  const repository = optional("repository");
+  const path = optional("path");
   return {
     ...(scope ? { scope } : {}),
     ...(asOf === undefined ? {} : { asOf }),
     ...(statusValue
       ? { evidenceStatus: statusValue as MemoryEvidenceStatus }
       : {}),
-    ...(getOptionalStringArg(args, "source")
-      ? { source: getOptionalStringArg(args, "source") }
-      : {}),
-    ...(getOptionalStringArg(args, "sessionId")
-      ? { sessionId: getOptionalStringArg(args, "sessionId") }
-      : {}),
-    ...(getOptionalStringArg(args, "taskId")
-      ? { taskId: getOptionalStringArg(args, "taskId") }
-      : {}),
-    ...(getOptionalStringArg(args, "runId")
-      ? { runId: getOptionalStringArg(args, "runId") }
-      : {}),
-    ...(getOptionalStringArg(args, "repository")
-      ? { repository: getOptionalStringArg(args, "repository") }
-      : {}),
-    ...(getOptionalStringArg(args, "path")
-      ? { path: getOptionalStringArg(args, "path") }
-      : {}),
+    ...(source ? { source } : {}),
+    ...(sessionId ? { sessionId } : {}),
+    ...(taskId ? { taskId } : {}),
+    ...(runId ? { runId } : {}),
+    ...(repository ? { repository } : {}),
+    ...(path ? { path } : {}),
     ...(minConfidence === undefined ? {} : { minConfidence }),
   };
 }
