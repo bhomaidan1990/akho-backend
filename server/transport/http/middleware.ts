@@ -10,10 +10,22 @@ export function isAllowedHost(
   configuredPort: number,
   allowedHosts: string[] = [],
 ): boolean {
-  if (!hostHeader) return false;
+  if (!hostHeader || hostHeader !== hostHeader.trim()) return false;
+  if (/[\s/@?#\\]/.test(hostHeader)) return false;
+  const portMatch = hostHeader.match(/:(\d+)$/);
+  if (!portMatch || String(Number(portMatch[1])) !== portMatch[1]) return false;
+  const hostname = hostHeader.slice(0, -portMatch[0].length);
+  if (!hostname) return false;
+  if (hostname.startsWith("[")) {
+    if (!/^\[[0-9a-fA-F:]+\]$/.test(hostname)) return false;
+  } else if (!/^[A-Za-z0-9.-]+$/.test(hostname) || hostname.includes("..")) {
+    return false;
+  }
   let authority: string;
   try {
-    authority = new URL("http://" + hostHeader).host;
+    const parsed = new URL("http://" + hostHeader);
+    if (parsed.username || parsed.password) return false;
+    authority = parsed.host;
   } catch {
     return false;
   }
@@ -29,8 +41,10 @@ export function isAllowedHost(
     } catch {}
   }
   for (const host of allowedHosts) {
+    if (/[\s/@?#\\]/.test(host)) continue;
     try {
-      allowed.add(new URL("http://" + host).host);
+      const parsed = new URL("http://" + host);
+      if (!parsed.username && !parsed.password) allowed.add(parsed.host);
     } catch {}
   }
   return allowed.has(authority);
