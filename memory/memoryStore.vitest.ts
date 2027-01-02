@@ -521,11 +521,18 @@ describe("MemoryStore", () => {
 
   test("blocks writes, recall and tool access while off", async () => {
     const ide = { getWorkspaceDirs: async () => [dir] };
-    const extras = { ide } as ToolExtras;
+    const extras = { ide, sessionId: "session-write-1" } as ToolExtras;
     const store = await getMemoryStore(ide);
     store.setEnabled(true);
     await rememberFactImpl({ fact: "We use yarn" }, extras);
-    const [{ id }] = store.list();
+    const [written] = store.list();
+    const { id } = written;
+    expect(written.provenance).toEqual(
+      expect.objectContaining({
+        kind: "memory_tool",
+        sessionId: "session-write-1",
+      }),
+    );
     expect((await recallMemoryImpl({}, extras))[0].content).toContain("yarn");
     store.setEnabled(false);
     await expect(
@@ -668,6 +675,7 @@ describe("MemoryStore", () => {
           path: "subagents/authentication.ts",
           startLine: 30,
           endLine: 47,
+          quote: "The legacy adapter remains available only during migration.",
         },
       },
     );
@@ -714,6 +722,7 @@ describe("MemoryStore", () => {
     expect(output).toContain("confidence=0.91");
     expect(output).toContain("akho-backend@");
     expect(output).toContain("subagents/authentication.ts:30-47");
+    expect(output).toContain("quote=The legacy adapter remains available only during migration.");
     expect(output).not.toContain("billing scheduler");
   });
 
