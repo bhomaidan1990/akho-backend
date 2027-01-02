@@ -35,6 +35,7 @@ export const refreshReferenceCorpusImpl: ToolImpl = async (
   await extras.codeBaseIndexer.refreshCodebaseIndex(
     [resolved.indexDirectory],
     { [resolved.indexDirectory]: resolved.indexTag },
+    { localOnly: true },
   );
   const state = extras.codeBaseIndexer.currentIndexingState;
   if (state.status === "failed" || state.status === "disabled") {
