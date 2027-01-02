@@ -1931,6 +1931,7 @@ export interface ExperimentalConfig {
     minContextTokens?: number;
     leaseMs?: number;
     qualificationArtifactPath?: string;
+    allowUnknownQualification?: boolean;
   };
   onlyUseSystemMessageTools?: boolean;
 
