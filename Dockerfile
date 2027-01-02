@@ -1,6 +1,6 @@
 FROM node:24.24.0-bookworm-slim AS build
 RUN apt-get update \
- && apt-get install -y --no-install-recommends python3 python3-venv curl make g++ ca-certificates git \
+ && apt-get install -y --no-install-recommends python3 python3-venv python3-yaml curl make g++ ca-certificates git \
  && rm -rf /var/lib/apt/lists/*
 ENV CI=true PUPPETEER_SKIP_DOWNLOAD=true
 WORKDIR /src
