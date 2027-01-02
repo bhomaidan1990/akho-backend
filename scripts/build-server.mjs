@@ -43,6 +43,7 @@ for (const name of [
 mkdirSync(outDir, { recursive: true });
 const external = [
   "@vscode/sqlite3",
+  "better-sqlite3",
   "@vscode/ripgrep",
   "@lancedb/lancedb",
   "@napi-rs/canvas",
