@@ -27,6 +27,7 @@ import {
 import {
   capTotalResults,
   clampMaxWorkers,
+  deriveRepairAttemptId,
   emptyWorkerResult,
   workerFleetProvenance,
   WorkerRunSnapshot,
@@ -1904,7 +1905,8 @@ async function delegatePlanImplInner(
       const result = record?.result ?? live?.result;
       const rawStatus =
         live && record?.status === "running" ? live.status : status;
-      const effectiveStatus: WorkerStatus =
+      const recordTerminal = !!record && ["completed", "failed", "blocked", "cancelled", "timed_out", "budget_exhausted", "interrupted", "unknown"].includes(record.status);
+      const uncappedStatus: WorkerStatus =
         result &&
         rawStatus !== "queued" &&
         rawStatus !== "running" &&
@@ -1913,6 +1915,8 @@ async function delegatePlanImplInner(
         result.status !== rawStatus
           ? result.status
           : rawStatus;
+      const effectiveStatus: WorkerStatus = !recordTerminal && uncappedStatus === "completed" ? "verifying" : uncappedStatus;
+      const publishedResult = !recordTerminal && result?.status === "completed" ? undefined : result;
       const provenance = result?.provenance;
       const registryEndpoint = workerLlm
         ? globalInferenceRegistry.endpointForSelection(
@@ -1921,6 +1925,7 @@ async function delegatePlanImplInner(
         : undefined;
       const fleet = workerFleetProvenance({
         agentId: task.id,
+        attemptId: (result as { attemptId?: string } | undefined)?.attemptId ?? live?.attemptId ?? deriveRepairAttemptId(runId, task.id, Math.max(1, record?.attempt ?? 1), record?.repairTurns ?? 0),
         task: task.objective,
         status: effectiveStatus,
         machine:
@@ -1958,7 +1963,7 @@ async function delegatePlanImplInner(
           workerLlm?.title ??
           workerLlm?.model ??
           provenance?.modelId,
-        result,
+        result: publishedResult,
         waitingReason: (
           record?.waitingReason ?? live?.fleet?.context?.queueReason
         )?.slice(0, 512),
@@ -1985,6 +1990,7 @@ async function delegatePlanImplInner(
         workerId: task.id,
         subtaskId: task.id,
         attempt: Math.max(1, record?.attempt ?? 1),
+        attemptId: (result as { attemptId?: string } | undefined)?.attemptId ?? live?.attemptId ?? deriveRepairAttemptId(runId, task.id, Math.max(1, record?.attempt ?? 1), record?.repairTurns ?? 0),
         runId,
         title: task.objective.slice(0, 80) || task.id,
         status: effectiveStatus,
@@ -2064,7 +2070,7 @@ async function delegatePlanImplInner(
         ...(fleet ? { fleet } : {}),
         repairAttempts: record?.repairTurns ?? 0,
         decisionReason: record?.decisionReason?.slice(0, 512),
-        result,
+        result: publishedResult,
         mode: "read" as const,
       } satisfies WorkerSnapshot;
     });
@@ -2110,6 +2116,12 @@ async function delegatePlanImplInner(
     },
   ): string => {
     const snapshot = terminal ?? buildSnapshot();
+    for (const worker of snapshot.workers) {
+      worker.attempt = Math.max(1, worker.attempt ?? 1);
+      worker.attemptId = (worker.result as { attemptId?: string } | undefined)?.attemptId ?? worker.attemptId ?? deriveRepairAttemptId(runId, worker.workerId, worker.attempt, worker.repairAttempts ?? 0);
+      worker.runId = runId;
+      if (worker.result) Object.assign(worker.result, { taskId: (worker.result as { taskId?: string }).taskId ?? worker.workerId, attemptId: worker.attemptId });
+    }
     if (journal && !journalError) {
       try {
         journal.append({
@@ -2118,6 +2130,8 @@ async function delegatePlanImplInner(
           payload: {
             workers: snapshot.workers.map((worker) => ({
               workerId: worker.workerId,
+              attemptId: worker.attemptId,
+              attempt: worker.attempt,
               title: worker.title,
               status: worker.status,
               waitingReason: worker.waitingReason,
@@ -2129,6 +2143,7 @@ async function delegatePlanImplInner(
               scheduling: worker.scheduling,
               routing: worker.routing,
               fleet: worker.fleet,
+              result: worker.result,
             })),
           },
         });
