@@ -138,15 +138,19 @@ function normalizeFact(value: any): MemoryFact | undefined {
       : evidenceStatus === "user_confirmed"
         ? 1
         : 0.5;
+  const validTo =
+    typeof value.validTo === "number" &&
+    Number.isFinite(value.validTo) &&
+    value.validTo > validFrom
+      ? value.validTo
+      : undefined;
   return {
     ...value,
     validFrom,
     evidenceStatus,
     confidence,
     provenance,
-    ...(typeof value.validTo === "number" && Number.isFinite(value.validTo)
-      ? { validTo: value.validTo }
-      : { validTo: undefined }),
+    ...(validTo === undefined ? {} : { validTo }),
   };
 }
 
@@ -416,7 +420,10 @@ export class MemoryStore {
       text: trimmed,
       createdAt: now,
       updatedAt: now,
-      validFrom: options.validFrom ?? now,
+      validFrom:
+        typeof options.validFrom === "number" && Number.isFinite(options.validFrom)
+          ? Math.max(now, options.validFrom)
+          : now,
       source,
       evidenceStatus: options.evidenceStatus ?? "user_confirmed",
       confidence:
@@ -446,15 +453,19 @@ export class MemoryStore {
       throw new Error(`Active memory fact ${id} not found`);
     }
     if (sameText(previous.text, trimmed)) return previous;
-    const now = Math.max(Date.now(), (previous.validFrom ?? previous.createdAt) + 1);
-    previous.validTo = now;
+    const now = Date.now();
+    const validFrom =
+      typeof options.validFrom === "number" && Number.isFinite(options.validFrom)
+        ? Math.max(now, options.validFrom)
+        : now;
+    previous.validTo = validFrom;
     previous.updatedAt = now;
     const fact: MemoryFact = {
       id: crypto.randomUUID(),
       text: trimmed,
       createdAt: now,
       updatedAt: now,
-      validFrom: options.validFrom ?? now,
+      validFrom,
       source,
       replacesId: previous.id,
       evidenceStatus: options.evidenceStatus ?? "user_confirmed",
@@ -471,28 +482,58 @@ export class MemoryStore {
 
   delete(id: string, scope: MemoryScope = "workspace"): boolean {
     const data = this.read(scope);
-    const target = data.facts.find((fact) => fact.id === id);
-    if (!target) return false;
+    if (!data.facts.some((fact) => fact.id === id)) return false;
+
+    // Forgetting any version removes its ancestors and every descendant
+    // correction, so historical text cannot survive through a later fact.
     const lineage = new Set<string>([id]);
-    let cursor = target;
-    while (cursor.replacesId) {
-      lineage.add(cursor.replacesId);
-      const parent = data.facts.find((fact) => fact.id === cursor.replacesId);
-      if (!parent || lineage.has(parent.id) && parent.id === cursor.id) break;
-      cursor = parent;
-    }
     let changed = true;
     while (changed) {
       changed = false;
       for (const fact of data.facts) {
-        if (fact.replacesId && lineage.has(fact.replacesId) && !lineage.has(fact.id)) {
+        if (
+          fact.replacesId &&
+          lineage.has(fact.replacesId) &&
+          !lineage.has(fact.id)
+        ) {
           lineage.add(fact.id);
           changed = true;
         }
       }
     }
-    const remaining = data.facts.filter((fact) => !lineage.has(fact.id));
-    this.write(scope, { ...data, facts: remaining });
+    for (const fact of data.facts) {
+      if (lineage.has(fact.id) && fact.replacesId && !lineage.has(fact.replacesId)) {
+        lineage.add(fact.replacesId);
+        changed = true;
+      }
+    }
+    // Complete ancestors first, then descendants from the full ancestry.
+    changed = true;
+    while (changed) {
+      changed = false;
+      for (const fact of data.facts) {
+        if (
+          lineage.has(fact.id) &&
+          fact.replacesId &&
+          !lineage.has(fact.replacesId)
+        ) {
+          lineage.add(fact.replacesId);
+          changed = true;
+        }
+        if (
+          fact.replacesId &&
+          lineage.has(fact.replacesId) &&
+          !lineage.has(fact.id)
+        ) {
+          lineage.add(fact.id);
+          changed = true;
+        }
+      }
+    }
+    this.write(scope, {
+      ...data,
+      facts: data.facts.filter((fact) => !lineage.has(fact.id)),
+    });
     return true;
   }
 
@@ -610,19 +651,44 @@ export class MemoryStore {
 
   forgetSession(sessionId?: string) {
     const data = this.read();
-    const known = Object.keys(data.sessions);
-    if (sessionId ? !known.includes(sessionId) : !known.length) return;
+    const hasReferences =
+      data.suggestions.length > 0 ||
+      data.facts.some(
+        (fact) =>
+          fact.sessionId !== undefined ||
+          fact.provenance?.sessionId !== undefined,
+      );
+    if (
+      sessionId
+        ? !data.sessions[sessionId] &&
+          !data.suggestions.some((item) => item.sessionId === sessionId) &&
+          !data.facts.some(
+            (fact) =>
+              fact.sessionId === sessionId ||
+              fact.provenance?.sessionId === sessionId,
+          )
+        : !Object.keys(data.sessions).length && !hasReferences
+    ) {
+      return;
+    }
     if (sessionId) delete data.sessions[sessionId];
     else data.sessions = {};
     data.suggestions = data.suggestions.filter(
       (item) => sessionId && item.sessionId !== sessionId,
     );
     for (const fact of data.facts) {
-      if (!sessionId || fact.sessionId === sessionId || fact.provenance?.sessionId === sessionId) {
+      if (
+        !sessionId ||
+        fact.sessionId === sessionId ||
+        fact.provenance?.sessionId === sessionId
+      ) {
         delete fact.sessionId;
         if (fact.provenance) {
-          const { sessionId: _sessionId, sessionTitle: _sessionTitle, ...provenance } =
-            fact.provenance;
+          const {
+            sessionId: _sessionId,
+            sessionTitle: _sessionTitle,
+            ...provenance
+          } = fact.provenance;
           fact.provenance = provenance;
         }
       }
@@ -642,8 +708,16 @@ export function forgetSessionMemory(sessionId?: string) {
   const dir = path.join(path.dirname(getMemoryFilePath()), "memory");
   if (!fs.existsSync(dir)) return;
   for (const name of fs.readdirSync(dir)) {
-    if (/^[0-9a-f]{64}\.json$/.test(name))
-      new MemoryStore(path.join(dir, name)).forgetSession(sessionId);
+    if (!/^[0-9a-f]{64}\.json$/.test(name)) continue;
+    const workspacePath = path.join(dir, name);
+    new MemoryStore(workspacePath).forgetSession(sessionId);
+    const scopedDirectory = path.join(path.dirname(workspacePath), "scoped");
+    if (!fs.existsSync(scopedDirectory)) continue;
+    for (const scopedName of fs.readdirSync(scopedDirectory)) {
+      if (/^(?:agent|task)-[a-f0-9]{32}\.json$/.test(scopedName)) {
+        new MemoryStore(path.join(scopedDirectory, scopedName)).forgetSession(sessionId);
+      }
+    }
   }
 }
 
