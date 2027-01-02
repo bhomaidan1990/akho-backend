@@ -165,15 +165,11 @@ function itemLineRange(
 
 function codeBlockContent(content: string): string {
   const fence = String.fromCharCode(96).repeat(3);
-  const end = content.lastIndexOf(fence);
-  const start = end > 0 ? content.lastIndexOf(fence, end - 1) : -1;
-  if (start >= 0 && end > start) {
-    const lineBreak = content.indexOf("\n", start + fence.length);
-    if (lineBreak >= 0 && lineBreak < end) {
-      return content.slice(lineBreak + 1, end).trimEnd().slice(0, 900);
-    }
-  }
-  return content.trim().slice(0, 900);
+  const escapedFence = fence.replace(/\`/g, "\\\`");
+  const block = content.match(
+    new RegExp("(?:^|\\n)" + escapedFence + "[^\\n]*\\n([\\s\\S]*)\\n" + escapedFence + "$"),
+  );
+  return (block?.[1] ?? content).trim().slice(0, 900);
 }
 
 function evidenceGroup(
