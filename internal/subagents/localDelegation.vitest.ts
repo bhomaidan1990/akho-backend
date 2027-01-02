@@ -189,7 +189,7 @@ describe("LocalDelegationAdapter", () => {
       if (tool === "wait_task") return ++waits === 1 ? { state: "running" } : { state: "completed", result: "done" };
       throw new Error(tool);
     }, {}, { onHeartbeat: () => heartbeats++, heartbeatIntervalMs: 10 });
-    const request = { kind: "summarization" as const, prompt: "sum", risk: "low" as const };
+    const request = { kind: "summarization" as const, prompt: "sum", risk: "low" as const, backend: "test" };
     await adapter.submit("w-live", request);
     await expect(adapter.wait("w-live", request, 1000)).resolves.toMatchObject({ ok: true, text: "done" });
     expect(heartbeats).toBeGreaterThanOrEqual(2);
