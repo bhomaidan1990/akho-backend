@@ -721,3 +721,20 @@ describe("planner executor routing", () => {
     ).toThrow(/distinct/);
   });
 });
+
+describe("review fixes stage4 fallback classification", () => {
+  it("does not fall back on malformed pinned model metadata", () => {
+    const planner = fakeModel({ title: "Planner Model", model: "planner", contextLength: 65536, routing: { tier: "strong" } });
+    const malformed = fakeModel({ title: "Malformed Executor", model: "bad", contextLength: 65536, routing: { tier: "bogus" } });
+    const good = fakeModel({ title: "Executor Model", model: "executor", contextLength: 65536, routing: { tier: "fast" } });
+    expect(() => selectPlannerExecutorRouting(
+      fakeConfig([planner, malformed, good], { routing: true }),
+      {
+        plannerSessionId: "planner-session", executorSessionId: "executor-session",
+        plannerPinnedModelKey: "Planner Model", executorPinnedModelKey: "Malformed Executor",
+        plannerRequirements: plainRequirements, executorRequirements: toolRequirements,
+        fallback: "automatic",
+      },
+    )).toThrow(/malformed/);
+  });
+});
