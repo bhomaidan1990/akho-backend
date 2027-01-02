@@ -213,6 +213,32 @@ describe("old config tolerance after feature removal", () => {
   });
 });
 
+describe("Agent-Reach research opt-in config", () => {
+  it("preserves explicit enablement and leaves omission disabled", () => {
+    expect(
+      experimentalConfigYamlSchema.parse({
+        enableAgentReachResearch: true,
+      }),
+    ).toEqual({ enableAgentReachResearch: true });
+    expect(
+      experimentalConfigYamlSchema.parse({
+        enableAgentReachResearch: false,
+      }),
+    ).toEqual({ enableAgentReachResearch: false });
+    expect(
+      experimentalConfigYamlSchema.parse({}).enableAgentReachResearch,
+    ).toBeUndefined();
+  });
+
+  it("rejects non-boolean Agent-Reach opt-in values", () => {
+    expect(
+      experimentalConfigYamlSchema.safeParse({
+        enableAgentReachResearch: "true",
+      }).success,
+    ).toBe(false);
+  });
+});
+
 describe("experimental tool output compression config", () => {
   it("keeps toolOutputCompression through YAML validation", () => {
     const toolOutputCompression = {
