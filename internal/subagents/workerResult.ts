@@ -99,6 +99,8 @@ const LEGAL_TRANSITIONS: Record<WorkerStatus, readonly WorkerStatus[]> = {
 export interface WorkerTransitionVerification {
   attemptId: string;
   externalTaskId: string;
+  expectedAttemptId: string;
+  expectedExternalTaskId: string;
   accepted: true;
 }
 
@@ -108,7 +110,7 @@ export function canTransitionWorker(
   verification?: WorkerTransitionVerification,
 ): boolean {
   if (from === "unknown" && to === "completed") {
-    return !!verification?.accepted && !!verification.attemptId && !!verification.externalTaskId;
+    return !!verification?.accepted && !!verification.expectedAttemptId && verification.attemptId === verification.expectedAttemptId && !!verification.expectedExternalTaskId && verification.externalTaskId === verification.expectedExternalTaskId;
   }
   return LEGAL_TRANSITIONS[from].includes(to);
 }

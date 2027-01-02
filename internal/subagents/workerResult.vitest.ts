@@ -30,7 +30,10 @@ describe("worker lifecycle transitions", () => {
     expect(canTransitionWorker("verifying", "completed")).toBe(true);
     expect(canTransitionWorker("running", "unknown")).toBe(true);
     expect(canTransitionWorker("unknown", "completed")).toBe(false);
-    expect(canTransitionWorker("unknown", "completed", { attemptId: "a1", externalTaskId: "ext-1", accepted: true })).toBe(true);
+    expect(canTransitionWorker("unknown", "completed", { attemptId: "a1", externalTaskId: "ext-1", expectedAttemptId: "", expectedExternalTaskId: "", accepted: true })).toBe(false);
+    expect(canTransitionWorker("unknown", "completed", { attemptId: "a1", externalTaskId: "ext-1", expectedAttemptId: "a1", expectedExternalTaskId: "ext-1", accepted: true })).toBe(true);
+    expect(canTransitionWorker("unknown", "completed", { attemptId: "stale", externalTaskId: "ext-1", expectedAttemptId: "a1", expectedExternalTaskId: "ext-1", accepted: true })).toBe(false);
+    expect(canTransitionWorker("unknown", "completed", { attemptId: "a1", externalTaskId: "ext-stale", expectedAttemptId: "a1", expectedExternalTaskId: "ext-1", accepted: true })).toBe(false);
     expect(canTransitionWorker("unknown", "running")).toBe(false);
     expect(canTransitionWorker("unknown", "queued")).toBe(false);
   });
