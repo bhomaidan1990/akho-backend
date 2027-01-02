@@ -165,7 +165,7 @@ export class SecretStoreFile implements SecretStore {
     atomicWrite0600(this.file, JSON.stringify(all, null, 2) + "\n");
   }
   names(): string[] {
-    return Object.keys(this.read()).sort();
+    return this.withLock(() => Object.keys(this.read()).sort());
   }
   set(name: string, value: string) {
     if (!/^[A-Z][A-Z0-9_]{0,127}$/.test(name)) {
@@ -185,16 +185,18 @@ export class SecretStoreFile implements SecretStore {
     });
   }
   env(): Record<string, string> {
-    const out: Record<string, string> = {};
-    for (const [name, packed] of Object.entries(
-      this.migrateLegacy(this.read()),
-    )) {
-      try {
-        out[name] = this.decrypt(packed, this.key());
-      } catch {
-        console.error(`akho-backend: cannot decrypt secret ${name}`);
+    return this.withLock(() => {
+      const out: Record<string, string> = {};
+      for (const [name, packed] of Object.entries(
+        this.migrateLegacy(this.read()),
+      )) {
+        try {
+          out[name] = this.decrypt(packed, this.key());
+        } catch {
+          console.error(`akho-backend: cannot decrypt secret ${name}`);
+        }
       }
-    }
-    return out;
+      return out;
+    });
   }
 }
