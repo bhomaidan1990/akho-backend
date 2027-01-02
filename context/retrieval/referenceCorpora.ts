@@ -59,8 +59,8 @@ function normalizedRepositoryUrl(value: string): string | undefined {
       return undefined;
     }
     const pathname = url.pathname
-      .replace(/\\/+$/, "")
-      .replace(/\\.git$/i, "")
+      .replace(/\/+$/, "")
+      .replace(/\.git$/i, "")
       .toLowerCase();
     if (!pathname || pathname === "/") return undefined;
     return `https://${url.host.toLowerCase()}${pathname}`;
@@ -71,7 +71,7 @@ function normalizedRepositoryUrl(value: string): string | undefined {
 
 function cleanLabel(value: unknown, maxLength: number): string | undefined {
   if (typeof value !== "string") return undefined;
-  const normalized = value.replace(/[\\u0000-\\u001f\\u007f]/g, " ").replace(/\\s+/g, " ").trim();
+  const normalized = value.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim();
   return normalized ? normalized.slice(0, maxLength) : undefined;
 }
 
