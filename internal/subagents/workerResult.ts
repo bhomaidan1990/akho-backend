@@ -20,6 +20,25 @@ export function deriveAttemptId(runId: string, workerId: string, attempt: number
   return `attempt:${encodeURIComponent(runId)}:${encodeURIComponent(workerId)}:${Math.max(1, Math.floor(attempt) || 1)}`;
 }
 
+export function deriveRepairAttemptId(runId: string, workerId: string, attempt: number, repairTurn: number): string {
+  const turn = Math.max(0, Math.floor(repairTurn) || 0);
+  const base = deriveAttemptId(runId, workerId, attempt);
+  return turn > 0 ? `${base}:repair:${turn}` : base;
+}
+
+export function stampWorkerAttempt<T extends { workerId: string; attempt?: number; attemptId?: string; runId?: string; result?: unknown; fleet?: WorkerFleetProvenance }>(worker: T, runId: string, attempt: number, attemptId?: string): T {
+  worker.attempt = Math.max(1, Math.floor(attempt) || 1);
+  worker.attemptId = attemptId ?? worker.attemptId ?? deriveAttemptId(runId, worker.workerId, worker.attempt);
+  worker.runId = runId;
+  if (worker.result && typeof worker.result === "object") {
+    const result = worker.result as { taskId?: string; attemptId?: string; provenance?: { attemptId?: string } };
+    Object.assign(result, { taskId: result.taskId ?? worker.workerId, attemptId: worker.attemptId });
+    if (result.provenance && !result.provenance.attemptId) result.provenance.attemptId = worker.attemptId;
+  }
+  if (worker.fleet) worker.fleet = { ...worker.fleet, attemptId: worker.attemptId };
+  return worker;
+}
+
 export const workerStatusSchema = z.enum([
   "queued",
   "running",
@@ -1153,6 +1172,7 @@ export function normalizeWorkerFleetContext(
 
 export interface WorkerFleetProvenance {
   agentId: string;
+  attemptId?: string;
   machine: string;
   origin: "local" | "ssh" | "remote" | "cloud" | "unknown";
   endpointId?: string;
@@ -1171,6 +1191,7 @@ export interface WorkerFleetProvenance {
 
 export function workerFleetProvenance(args: {
   agentId: string;
+  attemptId?: string;
   task: string;
   status: WorkerStatus;
   machine?: string;
@@ -1202,6 +1223,7 @@ export function workerFleetProvenance(args: {
   );
   return {
     agentId,
+    ...(bounded(args.attemptId, 512) ? { attemptId: bounded(args.attemptId, 512) } : {}),
     machine,
     origin: args.origin,
     ...(bounded(args.endpointId, 512)
@@ -1462,6 +1484,7 @@ export const workerSnapshotSchema = z.object({
   fleet: z
     .object({
       agentId: z.string().min(1).max(128),
+      attemptId: z.string().min(1).max(512).optional(),
       machine: z.string().min(1).max(128),
       origin: z.enum(["local", "ssh", "remote", "cloud", "unknown"]),
       endpointId: z.string().min(1).max(512).optional(),
