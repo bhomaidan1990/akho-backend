@@ -545,7 +545,12 @@ export class NodeIde extends FileSystemIde {
         ["origin", origin],
         ["working-tree status", status],
       ] as const) {
-        if (result.code !== 0 || result.killReason || result.truncated) {
+        if (
+          result.code !== 0 ||
+          result.killReason ||
+          result.truncated.stdout ||
+          result.truncated.stderr
+        ) {
           throw new Error(
             `Could not safely inspect the pinned reference ${label}: ${result.stderr || "Git command failed or exceeded its limit"}`,
           );
