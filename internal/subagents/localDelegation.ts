@@ -326,6 +326,7 @@ export interface DelegationDurableState {
 }
 
 export interface LocalDelegationAdapterOptions {
+  fence?: () => boolean;
   scopeId?: string;
   durableState?: DelegationDurableState;
 }
@@ -438,7 +439,8 @@ export class LocalDelegationAdapter {
     detail: string,
   ): boolean {
     try {
-      this.hooks.onState?.(workerId, state, detail);
+      const published = state === "completed" && this.options.fence && !this.options.fence() ? "interrupted" : state;
+      this.hooks.onState?.(workerId, published, detail);
       return true;
     } catch (error) {
       this.persistenceMap().set(
@@ -498,7 +500,15 @@ export class LocalDelegationAdapter {
     eligibilityReason: string,
   ): Promise<string> {
     const key = this.key(workerId);
+    if (this.options.fence && !this.options.fence()) {
+      this.safeState(workerId, "interrupted", "Worker lease expired before spawn_task; outcome unknown, never completed.");
+      throw new Error("Worker lease expired before spawn_task; outcome unknown, never completed.");
+    }
     this.safeState(workerId, "pending", eligibilityReason);
+    if (this.options.fence && !this.options.fence()) {
+      this.safeState(workerId, "interrupted", "Worker lease expired in spawn_task window; outcome unknown, never completed.");
+      throw new Error("Worker lease expired in spawn_task window; outcome unknown, never completed.");
+    }
     const result = await this.callTool("spawn_task", {
       prompt: request.prompt,
       ...(request.backend ? { backend: request.backend } : {}),
@@ -519,6 +529,12 @@ export class LocalDelegationAdapter {
       throw new Error("Delegated submission returned no external task id.");
     }
     this.registerExternal(workerId, externalTaskId);
+    if (this.options.fence && !this.options.fence()) {
+      const cancelled = await this.cancelExternal(externalTaskId);
+      if (cancelled) this.cancelledSet().add(key);
+      this.safeState(workerId, "interrupted", "Worker lease expired in spawn_task window; external task cancellation attempted, outcome unknown, never completed.");
+      throw new Error("Worker lease expired in spawn_task window; outcome unknown, never completed.");
+    }
     try {
       this.hooks.onExternalId?.(workerId, externalTaskId);
     } catch (error) {
