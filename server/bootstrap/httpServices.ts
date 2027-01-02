@@ -181,7 +181,12 @@ export function createHttpHandler(ctx: HttpContext) {
       const url = new URL(req.url ?? "/", "http://localhost");
       const route = matchRoute(url.pathname, req.method);
       if (
-        !isAllowedHost(req.headers.host, options.allowedOrigins, options.host)
+        !isAllowedHost(
+          req.headers.host,
+          options.allowedOrigins,
+          options.host,
+          options.port,
+        )
       ) {
         return sendJson(res, 403, { error: "untrusted request host" });
       }

@@ -7,21 +7,27 @@ export function isAllowedHost(
   hostHeader: string | undefined,
   allowedOrigins: string[],
   configuredHost: string,
+  configuredPort: number,
 ): boolean {
   if (!hostHeader) return false;
-  let hostname: string;
+  let authority: string;
   try {
-    hostname = new URL(`http://${hostHeader}`).hostname;
+    authority = new URL("http://" + hostHeader).host;
   } catch {
     return false;
   }
-  const allowed = new Set(["localhost", "127.0.0.1", "::1", configuredHost]);
+  const allowed = new Set<string>();
+  for (const host of ["localhost", "127.0.0.1", "[::1]", configuredHost]) {
+    const bare =
+      host.startsWith("[") || !host.includes(":") ? host : "[" + host + "]";
+    allowed.add(bare + ":" + configuredPort);
+  }
   for (const origin of allowedOrigins) {
     try {
-      allowed.add(new URL(origin).hostname);
+      allowed.add(new URL(origin).host);
     } catch {}
   }
-  return allowed.has(hostname);
+  return allowed.has(authority);
 }
 
 export function secretEqual(presented: string, expected: string): boolean {

@@ -1,0 +1,210 @@
+import { createServer, request } from "node:http";
+import { describe, expect, it } from "vitest";
+
+import { createHttpHandler } from "./httpServices";
+
+const TOKEN = "test-token";
+const ORIGIN = "http://127.0.0.1:8090";
+
+async function withServer(run: (port: number) => Promise<void>) {
+  const options = {
+    host: "127.0.0.1",
+    port: 0,
+    token: TOKEN,
+    allowedOrigins: [ORIGIN],
+    ollamaUrl: "",
+    sshConfigPath: "/nonexistent",
+  };
+  const handler = createHttpHandler({
+    options,
+    registry: { list: () => [{ id: "ws-1" }] },
+    pairing: {
+      code: "ABCD2345",
+      expiresAt: Date.now() + 60_000,
+      attempts: 0,
+      used: false,
+    },
+    clients: new Map(),
+    managers: new Map(),
+    shellRuns: new Map(),
+    terminals: new Map(),
+    sshLastResult: new Map(),
+    sshTunnels: new Map(),
+    toolLogs: [],
+    toolLog: () => {},
+    toolStatus: () => ({}),
+    githubAuth: () => ({ state: "unknown", detail: "" }),
+    startIndex: () => {},
+    knownSshMachines: () => [],
+    saveSshMachine: () => {},
+    ollamaParallelFile: "/nonexistent",
+    ollamaParallelSettings: () => ({}),
+    validateOllamaParallel: (input: never) => input,
+    ollamaParallelFor: () => ({}),
+    ollamaParallelHealth: async () => ({}),
+    ollamaParallelWarning: () => "",
+    retireWorkspaces: async () => {},
+  } as never);
+  const server = createServer(handler);
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  options.port = (server.address() as { port: number }).port;
+  try {
+    await run(options.port);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+}
+
+function call(
+  port: number,
+  {
+    method = "GET",
+    path,
+    headers = {},
+    body,
+  }: {
+    method?: string;
+    path: string;
+    headers?: Record<string, string>;
+    body?: string;
+  },
+): Promise<{ status: number; text: string }> {
+  return new Promise((resolve, reject) => {
+    const req = request(
+      { host: "127.0.0.1", port, method, path, headers },
+      (res) => {
+        let text = "";
+        res.on("data", (chunk) => (text += chunk));
+        res.on("end", () => resolve({ status: res.statusCode ?? 0, text }));
+      },
+    );
+    req.on("error", reject);
+    if (body) req.write(body);
+    req.end();
+  });
+}
+
+const bearer = { authorization: `Bearer ${TOKEN}` };
+
+describe("http pipeline", () => {
+  it("enforces host authority including port", async () => {
+    await withServer(async (port) => {
+      expect((await call(port, { path: "/healthz" })).status).toBe(200);
+      const wrongPort = await call(port, {
+        path: "/healthz",
+        headers: { host: `127.0.0.1:${port + 1}` },
+      });
+      expect(wrongPort.status).toBe(403);
+      const wrongHost = await call(port, {
+        path: "/healthz",
+        headers: { host: `evil.example:${port}` },
+      });
+      expect(wrongHost.status).toBe(403);
+      const noPort = await call(port, {
+        path: "/healthz",
+        headers: { host: "localhost" },
+      });
+      expect(noPort.status).toBe(403);
+    });
+  });
+
+  it("pairing and health exceptions stay narrow", async () => {
+    await withServer(async (port) => {
+      const browserPairing = await call(port, {
+        method: "POST",
+        path: "/api/pairing/exchange",
+        headers: { origin: ORIGIN, "content-type": "application/json" },
+        body: JSON.stringify({ code: "ABCD2345" }),
+      });
+      expect(browserPairing.status).toBe(403);
+      const wrongCode = await call(port, {
+        method: "POST",
+        path: "/api/pairing/exchange",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ code: "ZZZZ9999" }),
+      });
+      expect(wrongCode.status).toBe(401);
+      const paired = await call(port, {
+        method: "POST",
+        path: "/api/pairing/exchange",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ code: "abcd-2345" }),
+      });
+      expect(paired.status).toBe(200);
+      expect(JSON.parse(paired.text).token).toBe(TOKEN);
+    });
+  });
+
+  it("origin, mutation, and preflight rules", async () => {
+    await withServer(async (port) => {
+      expect((await call(port, { path: "/api/nope" })).status).toBe(401);
+      expect(
+        (await call(port, { path: "/api/nope", headers: bearer })).status,
+      ).toBe(404);
+      expect(
+        (
+          await call(port, {
+            path: "/api/nope",
+            headers: { ...bearer, origin: "http://evil.example" },
+          })
+        ).status,
+      ).toBe(403);
+      expect(
+        (
+          await call(port, {
+            method: "POST",
+            path: "/api/nope",
+            headers: { "x-akho-token": TOKEN },
+            body: "{}",
+          })
+        ).status,
+      ).toBe(403);
+      expect(
+        (
+          await call(port, {
+            method: "POST",
+            path: "/api/nope",
+            headers: bearer,
+            body: "{}",
+          })
+        ).status,
+      ).toBe(404);
+      expect(
+        (
+          await call(port, {
+            method: "POST",
+            path: "/api/nope",
+            headers: { ...bearer, origin: ORIGIN },
+            body: "{}",
+          })
+        ).status,
+      ).toBe(404);
+      expect(
+        (
+          await call(port, {
+            method: "OPTIONS",
+            path: "/api/nope",
+            headers: {
+              origin: "http://evil.example",
+              "access-control-request-method": "POST",
+              ...bearer,
+            },
+          })
+        ).status,
+      ).toBe(403);
+      expect(
+        (
+          await call(port, {
+            method: "OPTIONS",
+            path: "/api/nope",
+            headers: {
+              origin: ORIGIN,
+              "access-control-request-method": "POST",
+            },
+          })
+        ).status,
+      ).toBe(401);
+    });
+  });
+});
