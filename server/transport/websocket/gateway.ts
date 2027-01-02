@@ -79,6 +79,7 @@ export function createWebSocketGateway(deps: WebSocketGatewayDeps) {
         options.allowedOrigins,
         options.host,
         options.port,
+        options.allowedHosts ?? [],
       )
     ) {
       socket.write("HTTP/1.1 403 Forbidden\r\n\r\n");
