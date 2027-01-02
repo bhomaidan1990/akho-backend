@@ -101,6 +101,13 @@ export const LOCAL_SWARM_MODEL_TOOLS = [
   "scratch_list",
 ] as const;
 export const LOCAL_SWARM_MAX_TOOL_OUTPUT_CHARS = 32_000;
+export const LOCAL_SWARM_DISABLED_TOOLS = [
+  {
+    name: "spawn_agent_task",
+    reason:
+      "Withheld by design: local-swarm-mcp is a bounded execution engine, Akho native subagents keep workspace, code and verification work. Use delegate_task or spawn_task for bounded delegated tasks.",
+  },
+] as const;
 
 export const GITHUB_MCP_URL = "https://api.githubcopilot.com/mcp/";
 export const GITHUB_MCP_SECRET_NAME = "GITHUB_MCP_TOKEN";
@@ -255,6 +262,7 @@ export interface McpPresetToolPolicy {
   allowedTools?: readonly string[];
   /** Preset-declared read-only tools, as data, for Plan mode. */
   readOnlyTools?: readonly string[];
+  disabledTools?: readonly { name: string; reason: string }[];
   /** When set, tool output is truncated to this many characters. */
   maxOutputChars?: number;
   callTimeoutMs?: number;
@@ -401,7 +409,9 @@ export function mcpPresetToolPolicy(server: {
   if (!server.command && server.inference?.kind === "local-swarm") {
     return {
       id: "local-swarm-mcp",
-      allowedTools: LOCAL_SWARM_MODEL_TOOLS,
+      allowedTools: LOCAL_SWARM_ALLOWED_TOOLS,
+      readOnlyTools: LOCAL_SWARM_MODEL_TOOLS,
+      disabledTools: LOCAL_SWARM_DISABLED_TOOLS,
       maxOutputChars: LOCAL_SWARM_MAX_TOOL_OUTPUT_CHARS,
       callTimeoutMs: 180_000,
       outputNotice:
@@ -463,7 +473,9 @@ export function mcpPresetToolPolicy(server: {
   ) {
     return {
       id: "local-swarm-mcp",
-      allowedTools: LOCAL_SWARM_MODEL_TOOLS,
+      allowedTools: LOCAL_SWARM_ALLOWED_TOOLS,
+      readOnlyTools: LOCAL_SWARM_MODEL_TOOLS,
+      disabledTools: LOCAL_SWARM_DISABLED_TOOLS,
       maxOutputChars: LOCAL_SWARM_MAX_TOOL_OUTPUT_CHARS,
       callTimeoutMs: 180_000,
       outputNotice:

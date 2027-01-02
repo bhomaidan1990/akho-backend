@@ -146,6 +146,16 @@ describe("MultiMachineInferenceRegistry", () => {
     r.upsert(ep("a", 0, 1));
     expect(r.models(now)).toHaveLength(1);
   });
+  it("spreads workers across instances by endpoint plus UUID capacity", () => {
+    const r = new MultiMachineInferenceRegistry();
+    r.upsert({ ...ep("host", 1, 10, 32768), capacity: 2, models: [
+      { id: "m", instanceId: "uuid-a", contextTokens: 32768, parallelSlots: 1, active: 1 },
+      { id: "m", instanceId: "uuid-b", contextTokens: 32768, parallelSlots: 1, active: 0 },
+    ] } as never);
+    const route = r.route({ priority: "background", idempotent: true, minContextTokens: 32768 }, now);
+    expect(route?.instanceId).toBe("uuid-b");
+    expect(route?.reason).toContain("instance uuid-b");
+  });
   it("filters context and stale endpoints", () => {
     const r = new MultiMachineInferenceRegistry();
     r.upsert(ep("small", 0, 1, 4096));
