@@ -112,6 +112,31 @@ describe("capability lifecycle", () => {
     expect(result.ok).toBe(false);
     expect(execute).not.toHaveBeenCalled();
   });
+
+  it("observer exceptions never interrupt capability execution", async () => {
+    for (const observe of [
+      () => {
+        throw new Error("observer boom");
+      },
+      () => Promise.reject(new Error("async observer boom")),
+    ]) {
+      const execute = vi.fn(async () => "ok");
+      const result = await runCapabilityLifecycle({
+        registry: new CapabilityRegistry(),
+        discover: async () => [descriptor],
+        kind: "tool",
+        name: "read_file",
+        authorization,
+        execute,
+        observe: observe as never,
+      });
+      expect(result.ok).toBe(true);
+      expect(execute).toHaveBeenCalledOnce();
+      expect(result.events.map((event) => event.stage)).toEqual([
+        ...CAPABILITY_LIFECYCLE_STAGES,
+      ]);
+    }
+  });
 });
 
 describe("authorization invariant", () => {
