@@ -4,7 +4,7 @@ import { test } from "node:test";
 
 import { validatePluginPins } from "./check-plugin-pin.mjs";
 
-const pin = "455e63da2443849fd49534bededbeaf64a18641a";
+const pin = "dd964bfb2269dc8b1507907a9c1ebe61832114ae";
 const docker = `ARG AKHO_PLUGINS_VERSION=0.1.1\nARG AKHO_PLUGINS_SHA=${pin}\nARG AKHO_PLUGINS_VERSION=0.1.1\nARG AKHO_PLUGINS_SHA=${pin}\n`;
 const ci = `ref: ${pin}\n`;
 
