@@ -635,40 +635,44 @@ export async function prefetchTaskEvidence(
   const pinnedFallback = items.find(
     (item) => item.name === "Pinned repository references (keyword fallback)",
   );
-  for (const corpus of references) {
-    const corpusItems = items.filter((item) =>
-      itemLineRange(item.name, true)?.referenceName?.toLowerCase() ===
-      corpus.name.toLowerCase(),
-    );
-    const indexedGroups = corpusItems.flatMap((item) =>
-      indexedReferenceEvidence(item, corpus),
-    );
-    const indexedBranch = corpusItems
-      .map((item) =>
-        item.content.match(/^branch:\s+([^;\n]+)/m)?.[1]?.trim(),
-      )
-      .find((branch) => !!branch);
-    const indexedTag = corpusItems
-      .map((item) => item.description.match(/(?:^| · )(ref-[^ ·]+)/)?.[1])
-      .find((tag) => !!tag);
-    const fallbackResults = pinnedFallbackEvidence(pinnedFallback, [corpus]);
-    const referenceGroups = indexedGroups.length
-      ? indexedGroups
-      : fallbackResults.flatMap((result) => result.groups);
-    const referenceBranch =
-      indexedBranch ?? fallbackResults[0]?.branch ?? "detached";
-    const evidence = await verifyRepositoryGroups(
-      "reference",
-      corpus.repositoryUrl,
-      referenceBranch,
-      corpus.commit,
-      referenceGroups,
-      corpus.license,
-      indexedTag,
-      extras.ide.readFile.bind(extras.ide),
-    ).catch(() => undefined);
-    if (evidence) sources.push(evidence);
-  }
+  const referenceEvidence = await Promise.all(
+    references.map(async (corpus) => {
+      const corpusItems = items.filter((item) =>
+        itemLineRange(item.name, true)?.referenceName?.toLowerCase() ===
+        corpus.name.toLowerCase(),
+      );
+      const indexedGroups = corpusItems.flatMap((item) =>
+        indexedReferenceEvidence(item, corpus),
+      );
+      const indexedBranch = corpusItems
+        .map((item) =>
+          item.content.match(/^branch:\s+([^;\n]+)/m)?.[1]?.trim(),
+        )
+        .find((branch) => !!branch);
+      const indexedTag = corpusItems
+        .map((item) => item.description.match(/(?:^| · )(ref-[^ ·]+)/)?.[1])
+        .find((tag) => !!tag);
+      const fallbackResults = pinnedFallbackEvidence(pinnedFallback, [corpus]);
+      const referenceGroups = indexedGroups.length
+        ? indexedGroups
+        : fallbackResults.flatMap((result) => result.groups);
+      const referenceBranch =
+        indexedBranch ?? fallbackResults[0]?.branch ?? "detached";
+      return verifyRepositoryGroups(
+        "reference",
+        corpus.repositoryUrl,
+        referenceBranch,
+        corpus.commit,
+        referenceGroups,
+        corpus.license,
+        indexedTag,
+        extras.ide.readFile.bind(extras.ide),
+      ).catch(() => undefined);
+    }),
+  );
+  sources.push(
+    ...referenceEvidence.flatMap((evidence) => (evidence ? [evidence] : [])),
+  );
 
   if (!sources.length) return prompt;
 
