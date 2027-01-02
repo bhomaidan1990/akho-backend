@@ -11,7 +11,6 @@ import {
   Tool,
 } from "../../index.js";
 import {
-  assembleChatContext,
   preloadedSkills,
   assembleContextWithMemory,
   skillDeclaresPreload,
@@ -21,6 +20,7 @@ import {
   MEMORY_BLOCK_HEADING,
   SKILL_BLOCK_HEADING,
 } from "./assembly";
+import { assembleChatContext } from "../../context/defaultContextPorts";
 import { llmStreamChat } from "../../llm/streamChat";
 import { MemoryFact } from "../../memory/memoryStore";
 

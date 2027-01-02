@@ -108,7 +108,9 @@ const specifiersOf = (file) => {
     if (
       (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
       node.moduleSpecifier &&
-      ts.isStringLiteral(node.moduleSpecifier)
+      ts.isStringLiteral(node.moduleSpecifier) &&
+      !node.importClause?.isTypeOnly &&
+      !node.isTypeOnly
     )
       specs.push(node.moduleSpecifier.text);
     else if (
@@ -206,9 +208,21 @@ const cycleGroups = (nodes) => {
   for (const node of nodes) if (!indices.has(node)) strongConnect(node);
   return groups;
 };
-const baselineCycles = cycleGroups(new Set(graph.keys())).sort((a, b) =>
+const allCycleGroups = cycleGroups(new Set(graph.keys())).sort((a, b) =>
   a.join("\n").localeCompare(b.join("\n")),
 );
+const baselineCycles = allCycleGroups.filter(
+  (group) => !group.some((file) => isArch(file)),
+);
+for (const group of allCycleGroups) {
+  if (!group.some((file) => isArch(file))) continue;
+  const kind = group.every((file) => isArch(file))
+    ? "architecture cycle"
+    : "cross-boundary cycle";
+  errors.push(
+    `NEW VIOLATION ${kind} (${group.length} files): ${group.join(" -> ")} (architecture cycles always fail, baseline cannot accept them)`,
+  );
+}
 const baselinePath = "scripts/architecture-baseline.json";
 if (process.env.ARCH_CHECK_WRITE_BASELINE === "1") {
   writeFileSync(

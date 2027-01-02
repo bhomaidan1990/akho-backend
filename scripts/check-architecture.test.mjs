@@ -60,7 +60,7 @@ test("checker rejects architecture cycle and legacy import", () => {
   try {
     const result = run(dir);
     assert.equal(result.status, 1);
-    assert.match(result.stderr, /untracked cycle group/);
+    assert.match(result.stderr, /architecture cycle/);
     assert.match(result.stderr, /imports legacy area/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -89,7 +89,7 @@ test("checker rejects cycle crossing architecture and legacy boundary", () => {
   try {
     const result = run(dir);
     assert.equal(result.status, 1);
-    assert.match(result.stderr, /untracked cycle group/);
+    assert.match(result.stderr, /cross-boundary cycle/);
     assert.match(result.stderr, /modules\/a\.ts/);
     assert.match(result.stderr, /legacy\/b\.ts/);
   } finally {
@@ -120,5 +120,40 @@ test("checker passes only baseline-tracked cycle groups", () => {
     assert.match(result.stdout, /1 tracked baseline cycle groups/);
   } finally {
     rmSync(tracked, { recursive: true, force: true });
+  }
+});
+
+test("architecture cycle in baseline still fails", () => {
+  const dir = fixture({
+    "modules/a.ts": 'import "./b";\n',
+    "modules/b.ts": 'import "./a";\n',
+    "scripts/architecture-baseline.json": JSON.stringify({
+      legacyCycleGroups: [["modules/a.ts", "modules/b.ts"]],
+    }),
+  });
+  try {
+    const result = run(dir);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /architecture cycle/);
+    assert.match(result.stderr, /baseline cannot accept/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("cross-boundary cycle in baseline still fails", () => {
+  const dir = fixture({
+    "modules/a.ts": 'import "../legacy/b";\n',
+    "legacy/b.ts": 'import "../modules/a";\n',
+    "scripts/architecture-baseline.json": JSON.stringify({
+      legacyCycleGroups: [["legacy/b.ts", "modules/a.ts"]],
+    }),
+  });
+  try {
+    const result = run(dir);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /cross-boundary cycle/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

@@ -423,36 +423,6 @@ function isPlainSubmission(
   );
 }
 
-/**
- * Core-side entry point used by both chat paths. A memory read failure
- * must never break chat: it degrades to no injection.
- */
-export async function assembleChatContext(
-  original: ChatMessage[],
-  ide: IDE,
-  model: Pick<ILLM, "compileChatMessages" | "model">,
-  options: LLMFullCompletionOptions,
-  composerText?: string,
-  mode: "compile" | "stream" | "precompiled" = "compile",
-  window?: ChatContextWindow,
-  recallText?: string,
-): Promise<ChatMessage[]> {
-  const ports = (await import("./adapters")).defaultContextPorts();
-  return assembleChatContextWithPorts(
-    {
-      messages: original,
-      ide,
-      model,
-      options,
-      composerText,
-      mode,
-      window,
-      recallText,
-    },
-    ports,
-  );
-}
-
 export async function assembleChatContextWithPorts(
   inputs: AssemblyInputs,
   ports: ContextAssemblyPorts,

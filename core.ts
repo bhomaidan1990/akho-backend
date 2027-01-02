@@ -73,10 +73,8 @@ import {
 import { ChatDescriber, pickTitleModel } from "./util/chatDescriber";
 import { compactConversation } from "./util/conversationCompaction";
 import { GlobalContext } from "./util/GlobalContext";
-import {
-  assembleChatContext,
-  recalledMemory,
-} from "./modules/context/assembly";
+import { assembleChatContext } from "./context/defaultContextPorts";
+import { recalledMemory } from "./modules/context/assembly";
 import { learnFromSessions } from "./memory/learnFromSessions";
 import { forgetSessionMemory, getMemoryStore } from "./memory/memoryStore";
 import { getDurableAuditLog } from "./audit/durableAuditLog";
@@ -2168,29 +2166,30 @@ export class Core {
           definitionFingerprint: argsFingerprint(definition),
         };
       }
-      const authorization = authorizeCapabilityTool({
-        sessionMode: bound?.sessionMode,
-        toolModeAccess:
-          freshAuthorization?.toolModeAccess ?? bound?.toolModeAccess,
-        hasPlan:
-          freshAuthorization?.hasPlan ??
-          bound?.hasPlan ??
-          Boolean(persisted?.plan),
-        targetTool,
-        mode: permissionMode,
-        autonomousOptedIn: resolvedAutonomousOptedIn,
-        toolName: tool.function.name,
-        ruleToolName: mcpTool?.function.name,
-        args: toolArgs,
-        argsFingerprint: ruleArgs ? argsFingerprint(ruleArgs) : undefined,
-        mcpScope,
-        basePolicy,
-        defaultToolPolicy:
-          targetTool?.defaultToolPolicy ?? tool.defaultToolPolicy,
-        rules: freshAuthorization?.permissionRules ?? bound?.permissionRules,
-        readonly: tool.readonly,
-        uri: tool.uri,
-        isMcp: Boolean(mcpTool),
+      const authorization = authorizeCapabilityTool(
+        {
+          sessionMode: bound?.sessionMode,
+          toolModeAccess:
+            freshAuthorization?.toolModeAccess ?? bound?.toolModeAccess,
+          hasPlan:
+            freshAuthorization?.hasPlan ??
+            bound?.hasPlan ??
+            Boolean(persisted?.plan),
+          targetTool,
+          mode: permissionMode,
+          autonomousOptedIn: resolvedAutonomousOptedIn,
+          toolName: tool.function.name,
+          ruleToolName: mcpTool?.function.name,
+          args: toolArgs,
+          argsFingerprint: ruleArgs ? argsFingerprint(ruleArgs) : undefined,
+          mcpScope,
+          basePolicy,
+          defaultToolPolicy:
+            targetTool?.defaultToolPolicy ?? tool.defaultToolPolicy,
+          rules: freshAuthorization?.permissionRules ?? bound?.permissionRules,
+          readonly: tool.readonly,
+          uri: tool.uri,
+          isMcp: Boolean(mcpTool),
         },
         sessionId && toolArgs
           ? {
