@@ -25,7 +25,7 @@ describe("MultiMachineInferenceRegistry", () => {
   it("qualification and heartbeat gate background routing gap-E", () => {
     const r = new MultiMachineInferenceRegistry();
     r.upsert({ ...ep("unqualified", 0, 1), models: [{ id: "m", contextTokens: 32768, qualification: "unqualified", supervisedOnly: true }] } as never);
-    r.upsert({ ...ep("qualified", 0, 900), models: [{ id: "m", contextTokens: 32768, qualification: "qualified" }] } as never);
+    r.upsert({ ...ep("qualified", 0, 900), models: [{ id: "m", contextTokens: 32768, qualification: "qualified", qualificationExpiresAt: now + 60000 }] } as never);
     r.upsert({ ...ep("stale-heartbeat", 0, 1), lastHeartbeat: now - 120000, models: [{ id: "m", contextTokens: 32768, qualification: "qualified" }] } as never);
     const route = r.route({ priority: "background", idempotent: true }, now);
     expect(route?.endpoint.id).toBe("qualified");

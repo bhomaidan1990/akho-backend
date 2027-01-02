@@ -973,7 +973,8 @@ export class MultiMachineInferenceRegistry {
           explicitChoiceOverride ?? request.explicitQualificationOverride === true;
         const qualification = model.qualification ?? "unknown";
         const qualificationExpired =
-          model.qualificationExpiresAt !== undefined && model.qualificationExpiresAt <= now;
+          qualification === "qualified" &&
+          (model.qualificationExpiresAt === undefined || model.qualificationExpiresAt <= now);
         if (
           request.priority === "background" &&
           !explicitChoice &&
@@ -2007,7 +2008,8 @@ export function parseQualificationArtifact(
   const schemaVersion = artifact.schemaVersion ?? artifact.schema_version;
   if (schemaVersion !== undefined && schemaVersion !== 1) return out;
   const generatedAt = artifactTime(artifact.generatedAt ?? artifact.generated_at);
-  const expiresAt = artifactTime(artifact.expiresAt ?? artifact.expires_at);
+  const expiresAt = artifactTime(artifact.expiresAt ?? artifact.expires_at) ??
+    (generatedAt !== undefined ? generatedAt + 30 * 24 * 3600_000 : undefined);
   const stale =
     generatedAt === undefined ||
     generatedAt > now ||
