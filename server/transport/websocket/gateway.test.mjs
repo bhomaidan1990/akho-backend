@@ -11,13 +11,15 @@ async function startGateway() {
   const clients = new Map();
   const requestClients = new Map();
   const sent = [];
-  const wss = createWebSocketGateway({
-    server,
-    options: {
+  const options = {
       token: "test-token",
       allowedOrigins: ["http://127.0.0.1:8090"],
       host: "127.0.0.1",
-    },
+      port: 0,
+    };
+  const wss = createWebSocketGateway({
+    server,
+    options,
     registry: {
       list: () => [{ id: "ws1" }],
       get: (id) => (id === "ws1" ? { id } : undefined),
@@ -39,7 +41,8 @@ async function startGateway() {
     schemaVersion: 1,
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  return { server, wss, clients, sent, port: server.address().port };
+  options.port = server.address().port;
+  return { server, wss, clients, sent, port: options.port };
 }
 
 function connect(port, headers) {
@@ -68,6 +71,11 @@ test("gateway rejects bad host, bad origin, and missing auth", async () => {
     assert.equal(badOrigin.opened, false);
     const noAuth = await connect(port, { origin: "http://127.0.0.1:8090" });
     assert.equal(noAuth.opened, false);
+    const wrongPort = await connect(port, {
+      authorization: "Bearer test-token",
+      host: "127.0.0.1:" + (port + 1),
+    });
+    assert.equal(wrongPort.opened, false);
   } finally {
     wss.close();
     server.closeAllConnections();

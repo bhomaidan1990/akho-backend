@@ -33,7 +33,12 @@ export interface GatewayManager {
 
 export interface WebSocketGatewayDeps {
   server: Server;
-  options: { token: string; allowedOrigins: string[]; host: string };
+  options: {
+    token: string;
+    allowedOrigins: string[];
+    host: string;
+    port: number;
+  };
   registry: {
     list(): GatewayWorkspace[];
     get(id: string): GatewayWorkspace | undefined;
@@ -68,7 +73,12 @@ export function createWebSocketGateway(deps: WebSocketGatewayDeps) {
     const url = new URL(req.url ?? "/", "http://localhost");
     const origin = req.headers.origin;
     if (
-      !isAllowedHost(req.headers.host, options.allowedOrigins, options.host)
+      !isAllowedHost(
+        req.headers.host,
+        options.allowedOrigins,
+        options.host,
+        options.port,
+      )
     ) {
       socket.write("HTTP/1.1 403 Forbidden\r\n\r\n");
       socket.destroy();
