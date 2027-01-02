@@ -148,7 +148,7 @@ function evidenceGroups(item: ContextItem, directory: string): SearchGroup[] {
   // indexing is disabled or unavailable. Preserve those path/line citations.
   if (item.name !== "Live code search") return [];
   const content = item.content.replace(
-    /^Live keyword matches(?: \\(truncated\\))?:\\n/,
+    /^Live keyword matches(?: \(truncated\))?:\n/,
     "",
   );
   const groups: SearchGroup[] = [];
@@ -165,7 +165,7 @@ function evidenceGroups(item: ContextItem, directory: string): SearchGroup[] {
     currentPath = undefined;
     currentLines = [];
   };
-  for (const line of content.split(/\\r?\\n/)) {
+  for (const line of content.split(/\r?\n/)) {
     if (line.startsWith("./")) {
       flush();
       currentPath = line.slice(2).trim();
