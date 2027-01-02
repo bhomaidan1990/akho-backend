@@ -27,7 +27,6 @@ export type PinnedReferenceCorpusSkipReason =
   | "wrong_repository_origin"
   | "wrong_commit"
   | "dirty_working_tree"
-  | "verification_timeout"
   | "inspection_unavailable"
   | "inspection_failed"
   | "duplicate_corpus";
