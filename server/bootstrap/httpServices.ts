@@ -741,7 +741,7 @@ export function createHttpHandler(ctx: HttpContext) {
         });
       }
       if (url.pathname === "/api/secrets" && req.method === "GET") {
-        return sendJson(res, 200, { names: secrets.names() });
+        return sendJson(res, 200, { names: secrets.names().filter((name) => !/^BROWSER_(DESKTOP_|PAIRING_|GRANTS_|STOP_LATCH$|LAST_START_ID$)/.test(name)) });
       }
       if (url.pathname === "/api/secrets" && req.method === "POST") {
         const body = JSON.parse(await readBody(req));
@@ -755,12 +755,12 @@ export function createHttpHandler(ctx: HttpContext) {
         for (const manager of managers.values()) {
           void manager.restartWhenIdle().catch(() => undefined);
         }
-        return sendJson(res, 201, { ok: true, names: secrets.names() });
+        return sendJson(res, 201, { ok: true, names: secrets.names().filter((name) => !/^BROWSER_(DESKTOP_|PAIRING_|GRANTS_|STOP_LATCH$|LAST_START_ID$)/.test(name)) });
       }
       if (url.pathname === "/api/secrets" && req.method === "DELETE") {
         const body = JSON.parse(await readBody(req));
         secrets.delete(String(body?.name ?? ""));
-        return sendJson(res, 200, { ok: true, names: secrets.names() });
+        return sendJson(res, 200, { ok: true, names: secrets.names().filter((name) => !/^BROWSER_(DESKTOP_|PAIRING_|GRANTS_|STOP_LATCH$|LAST_START_ID$)/.test(name)) });
       }
       if (url.pathname === "/api/tools-status" && req.method === "GET") {
         return sendJson(res, 200, toolStatus());

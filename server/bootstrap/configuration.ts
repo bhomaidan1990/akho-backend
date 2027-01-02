@@ -31,6 +31,10 @@ export interface ServerOptions {
   allowedHosts: string[];
 }
 
+function normalizeUrl(raw: string): string {
+  return raw ? (/^https?:\/\//.test(raw) ? raw : `http://${raw}`).replace(/\/+$/, "") : "";
+}
+
 export function loadOptions(
   env: NodeJS.ProcessEnv = process.env,
 ): ServerOptions {
@@ -71,20 +75,8 @@ export function loadOptions(
   const hostPathPrefix = resolve(
     env.AKHO_HOST_PATH ?? (hostRoot === "/host" ? "/" : hostRoot),
   );
-  const ollamaRaw = env.AKHO_LEGACY_OLLAMA === "1" ? (env.OLLAMA_URL ?? env.OLLAMA_HOST ?? "") : "";
-  const ollamaUrl = ollamaRaw
-    ? (/^https?:\/\//.test(ollamaRaw)
-        ? ollamaRaw
-        : `http://${ollamaRaw}`
-      ).replace(/\/+$/, "")
-    : "";
-  const llamarackRaw = (env.AKHO_LLAMARACK_URL ?? "").trim();
-  const llamarackUrl = llamarackRaw
-    ? (/^https?:\/\//.test(llamarackRaw)
-        ? llamarackRaw
-        : `http://${llamarackRaw}`
-      ).replace(/\/+$/, "")
-    : "";
+  const ollamaUrl = normalizeUrl(env.AKHO_LEGACY_OLLAMA === "1" ? (env.OLLAMA_URL ?? env.OLLAMA_HOST ?? "") : "");
+  const llamarackUrl = normalizeUrl((env.AKHO_LLAMARACK_URL ?? "").trim());
   const sshConfigPath = resolve(
     env.AKHO_SSH_CONFIG ?? join(env.HOME ?? "/tmp", ".ssh", "config"),
   );
