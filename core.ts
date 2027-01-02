@@ -211,7 +211,10 @@ import { AgentRuntime } from "./modules/agents/AgentRuntime";
 import { AgentSession } from "./modules/agents/AgentSession";
 import { ConversationService } from "./modules/agents/ConversationService";
 import { authorizeCapabilityTool } from "./modules/capabilities/execution/ToolAuthorization";
-import { runCapabilityLifecycle } from "./modules/capabilities/lifecycle";
+import {
+  runCapabilityLifecycle,
+  type AuthorizedDecision,
+} from "./modules/capabilities/lifecycle";
 import { CapabilityRegistry } from "./modules/capabilities/registry";
 import { makeCapabilityId } from "./modules/capabilities/types";
 import type { PermissionDecision } from "./internal/tools/permissions/permissionModes";
@@ -2051,7 +2054,7 @@ export class Core {
       permissionMode === "autonomous" ||
       freshAuthorization?.autonomousOptedIn === true ||
       (freshAuthorization === undefined && bound?.autonomousOptedIn === true);
-    let capabilityDecision: PermissionDecision | undefined;
+    let capabilityDecision: AuthorizedDecision | undefined;
     {
       let targetTool;
       let toolArgs: Record<string, unknown> | undefined;
@@ -2195,7 +2198,7 @@ export class Core {
             }
           : undefined,
       );
-      capabilityDecision = authorization.decision;
+      capabilityDecision = authorization.authorized;
       const execution = authorization;
       if (!execution.allowed) {
         return gateFailure(

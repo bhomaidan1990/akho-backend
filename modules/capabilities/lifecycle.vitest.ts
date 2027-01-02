@@ -34,7 +34,9 @@ describe("capability lifecycle", () => {
   it("actually discovers, registers, resolves, and selects the winner", async () => {
     const registry = new CapabilityRegistry();
     const discover = vi.fn(async () => [shadowed, descriptor]);
-    const execute = vi.fn(async (selected: CapabilityDescriptor) => selected.id);
+    const execute = vi.fn(
+      async (selected: CapabilityDescriptor) => selected.id,
+    );
     const result = await runCapabilityLifecycle({
       registry,
       discover,
@@ -89,7 +91,11 @@ describe("capability lifecycle", () => {
     const result = await runCapabilityLifecycle({
       registry: new CapabilityRegistry(),
       discover: async () => [
-        { ...descriptor, id: "tool:builtin:run_terminal_command", name: "run_terminal_command" },
+        {
+          ...descriptor,
+          id: "tool:builtin:run_terminal_command",
+          name: "run_terminal_command",
+        },
       ],
       kind: "tool",
       name: "run_terminal_command",
@@ -101,6 +107,44 @@ describe("capability lifecycle", () => {
         basePolicy: "allowedWithPermission" as const,
         sessionMode: "agent" as const,
       },
+      execute,
+    });
+    expect(result.ok).toBe(false);
+    expect(execute).not.toHaveBeenCalled();
+  });
+});
+
+describe("authorization invariant", () => {
+  it("forged supplied decision never executes", async () => {
+    const execute = vi.fn(async () => "ok");
+    const forged = {
+      decision: {
+        policy: "allowedWithoutPermission",
+        risk: "low",
+        reason: "allowed",
+        autoApproved: true,
+      },
+      reason: "allowed",
+    };
+    const result = await runCapabilityLifecycle({
+      registry: new CapabilityRegistry(),
+      discover: async () => [descriptor],
+      kind: "tool",
+      name: "read_file",
+      decision: forged as never,
+      execute,
+    });
+    expect(result.ok).toBe(false);
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it("missing authorization never executes", async () => {
+    const execute = vi.fn(async () => "ok");
+    const result = await runCapabilityLifecycle({
+      registry: new CapabilityRegistry(),
+      discover: async () => [descriptor],
+      kind: "tool",
+      name: "read_file",
       execute,
     });
     expect(result.ok).toBe(false);

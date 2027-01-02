@@ -29,15 +29,32 @@ export interface CapabilityLifecycleEvent {
   detail?: string;
 }
 
+export interface AuthorizedDecision {
+  readonly decision: PermissionDecision;
+  readonly reason: string;
+}
+
+const authorizedDecisions = new WeakSet<AuthorizedDecision>();
+
+export function markAuthorizedDecision(
+  decision: PermissionDecision,
+  approval?: ToolApproval,
+): AuthorizedDecision | undefined {
+  const gate = authorizeToolExecution(decision, approval);
+  if (!gate.allowed) return undefined;
+  const authorized = Object.freeze({ decision, reason: gate.reason });
+  authorizedDecisions.add(authorized);
+  return authorized;
+}
+
 export interface CapabilityLifecycleInput<T> {
   registry: CapabilityRegistry;
   discover: () =>
-    | readonly CapabilityDescriptor[]
-    | Promise<readonly CapabilityDescriptor[]>;
+    readonly CapabilityDescriptor[] | Promise<readonly CapabilityDescriptor[]>;
   kind: CapabilityKind;
   name: string;
   authorization?: ToolAuthorizationInput;
-  decision?: PermissionDecision;
+  decision?: AuthorizedDecision;
   approval?: ToolApproval;
   activate?: (descriptor: CapabilityDescriptor) => Promise<void> | void;
   execute: (descriptor: CapabilityDescriptor) => Promise<T> | T;
@@ -97,11 +114,21 @@ export async function runCapabilityLifecycle<T>(
   }
   emit("select", descriptor.id, descriptor.provenance.source);
   const decision =
-    input.decision ??
-    decideToolAuthorization(input.authorization as ToolAuthorizationInput);
+    input.decision?.decision ??
+    (input.authorization
+      ? decideToolAuthorization(input.authorization)
+      : undefined);
+  if (!decision) {
+    const reason = "capability execution requires authorization";
+    emit("permission", descriptor.id, reason);
+    emit("observability", descriptor.id, reason);
+    return { ok: false, reason, descriptor, events };
+  }
   emit("permission", descriptor.id, decision.policy);
   const gate = input.decision
-    ? { allowed: true, reason: decision.reason }
+    ? authorizedDecisions.has(input.decision)
+      ? { allowed: true, reason: input.decision.reason }
+      : { allowed: false, reason: "supplied decision was not authorized" }
     : authorizeToolExecution(decision, input.approval);
   if (!gate.allowed) {
     emit("observability", descriptor.id, gate.reason);
