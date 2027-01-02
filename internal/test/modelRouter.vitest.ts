@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
+  assertExecutorCapability,
+  buildExecutorPacket,
+  createRoleAccounting,
   explainRoutingDecision,
+  recordRoleUsage,
+  RoleModelIdentity,
   MAX_TRACE_CANDIDATES,
   preferredTierForRequirements,
   replayRoutingTrace,
@@ -541,5 +546,156 @@ describe("routing trace and explanation (issue #14)", () => {
     expect(d.modelId).toBe("local-fast");
     expect(d.trace.approvalState).toBe("denied");
     expect(d.trace.excluded[0].reasons).toContain("cloud approval denied");
+  });
+});
+
+describe("planner executor packet and accounting", () => {
+  const planner: RoleModelIdentity = {
+    role: "planner",
+    sessionId: "planner-session",
+    modelId: "planner-model",
+    origin: "local",
+    contextLength: 65536,
+    toolUse: true,
+    healthy: true,
+    pricing: { inputPerMillion: 1, outputPerMillion: 2 },
+  };
+  const executor: RoleModelIdentity = {
+    role: "executor",
+    sessionId: "executor-session",
+    modelId: "executor-model",
+    origin: "local",
+    contextLength: 65536,
+    toolUse: true,
+    imageInput: true,
+    healthy: true,
+  };
+  const packetInput = (model: RoleModelIdentity) =>
+    ({
+      ledger: { runId: "run-1", planId: "plan-hash", planVersion: 2 },
+      approvedObjective: "Approved objective",
+      task: {
+        id: "a",
+        objective: "Do the approved task",
+        filesInScope: ["src/a.ts"],
+        acceptanceCriteria: ["tests pass"],
+        requiredCapabilities: ["read_file"],
+        dependencies: [],
+      },
+      architectureDecisions: ["reuse existing routing"],
+      constraints: ["no scope expansion"],
+      dependencyArtifacts: [],
+      executor: model,
+      conversationHistory: [{ role: "user", content: "secret inventory" }],
+      fullInventory: ["every file"],
+    }) as never;
+
+  it("packet contains only approved scope, never planner history or inventory", () => {
+    const packet = buildExecutorPacket(packetInput(executor));
+    expect(packet.ledger).toEqual({
+      runId: "run-1",
+      planId: "plan-hash",
+      planVersion: 2,
+    });
+    expect(JSON.stringify(packet)).not.toContain("secret inventory");
+    expect(JSON.stringify(packet)).not.toContain("fullInventory");
+    expect(packet.modelContext.effectiveContextTokens).toBe(65536);
+  });
+
+  it("changing executor model does not change approved task scope", () => {
+    const first = buildExecutorPacket(packetInput(executor));
+    const second = buildExecutorPacket(
+      packetInput({
+        ...executor,
+        sessionId: "other-session",
+        modelId: "other-model",
+        contextLength: 32768,
+      }),
+    );
+    expect(second.scopeHash).toBe(first.scopeHash);
+    expect(second.approvedObjective).toBe(first.approvedObjective);
+    expect(second.task).toEqual(first.task);
+    expect(second.architectureDecisions).toEqual(first.architectureDecisions);
+    expect(second.constraints).toEqual(first.constraints);
+    expect(second.modelContext.executorModelId).toBe("other-model");
+  });
+
+  it("capability checks fail closed on tools, vision, health, floor, and measured capacity", () => {
+    expect(() =>
+      assertExecutorCapability(
+        { ...executor, toolUse: undefined },
+        { requiresTools: true },
+      ),
+    ).toThrow(/tool-use capability/);
+    expect(() =>
+      assertExecutorCapability(
+        { ...executor, imageInput: false },
+        { requiresVision: true },
+      ),
+    ).toThrow(/image-input capability/);
+    expect(() =>
+      assertExecutorCapability({ ...executor, healthy: undefined }),
+    ).toThrow(/health is not confirmed/);
+    expect(() =>
+      assertExecutorCapability({ ...executor, contextLength: 8192 }),
+    ).toThrow(/below required 32768/);
+    expect(() =>
+      assertExecutorCapability(executor, { measuredCapacityTokens: 16384 }),
+    ).toThrow(/measured capacity|below required/);
+    expect(
+      assertExecutorCapability(executor, { measuredCapacityTokens: 40000 }),
+    ).toBe(40000);
+  });
+
+  it("rejects unverified dependency artifacts and escaping files", () => {
+    const input = packetInput(executor) as Record<string, unknown>;
+    expect(() =>
+      buildExecutorPacket({
+        ...(input as object),
+        dependencyArtifacts: [
+          {
+            taskId: "dep",
+            summary: "done",
+            evidence: [{ observation: "maybe", verified: false }],
+          },
+        ],
+      } as never),
+    ).toThrow(/must be verified/);
+    expect(() =>
+      buildExecutorPacket({
+        ...(input as object),
+        task: {
+          ...(input.task as object),
+          filesInScope: ["../outside.ts"],
+        },
+      } as never),
+    ).toThrow(/workspace relative/);
+  });
+
+  it("token and cost accounting stay separate per role and session", () => {
+    const accounting = createRoleAccounting(planner, executor, {
+      inputTokens: 1000000,
+      outputTokens: 500000,
+    });
+    expect(accounting.planner.usage.costUsd).toBe(2);
+    expect(accounting.executor.usage).toMatchObject({
+      inputTokens: 0,
+      outputTokens: 0,
+    });
+    expect(accounting.executor.usage.costUsd).toBeUndefined();
+    const next = recordRoleUsage(accounting, executor, {
+      inputTokens: 10,
+      outputTokens: 5,
+      toolCalls: 1,
+    });
+    expect(next.planner).toEqual(accounting.planner);
+    expect(next.executor.usage.inputTokens).toBe(10);
+    expect(next.executor.usage.costUsd).toBeUndefined();
+    expect(() =>
+      recordRoleUsage(accounting, { ...executor, sessionId: "wrong" }, {}),
+    ).toThrow(/identity mismatch/);
+    expect(() =>
+      createRoleAccounting(planner, { ...executor, sessionId: planner.sessionId }),
+    ).toThrow(/distinct/);
   });
 });

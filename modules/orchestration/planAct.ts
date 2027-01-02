@@ -6,6 +6,15 @@ import {
 } from "./ledgerProjection";
 import type { AgentTask } from "./types";
 import {
+  assertExecutorCapability,
+  buildExecutorPacket,
+  createRoleAccounting,
+  type ExecutorPacket,
+  type RoleAccounting,
+  type RoleModelIdentity,
+  type RoleUsage,
+} from "../../internal/llm/modelRouter";
+import {
   validateDecompositionPlan,
   type DecompositionBudgetLimits,
   type DecompositionValidationOptions,
@@ -126,6 +135,16 @@ export interface PlanActCallerInput {
     assumptions?: EvidenceItem[];
     constraints?: string[];
   };
+  plannerExecutor?: {
+    planner: RoleModelIdentity;
+    executor: RoleModelIdentity;
+    architectureDecisions?: string[];
+    constraints?: string[];
+    minContextTokens?: number;
+    measuredCapacityTokens?: number;
+    outputReserveTokens?: number;
+    plannerUsage?: Partial<RoleUsage>;
+  };
 }
 
 export interface PlanActCallerSubmission {
@@ -133,6 +152,8 @@ export interface PlanActCallerSubmission {
   duplicate: boolean;
   promise: Promise<SequentialExecutionResult>;
   ledger?: TaskLedger;
+  packets?: ExecutorPacket[];
+  roleAccounting?: RoleAccounting;
 }
 
 export interface PlanActCaller {
@@ -171,6 +192,11 @@ function restoredRecord(
     repairTurns:
       typeof record.repairTurns === "number" ? record.repairTurns : 0,
     decisionReason: record.decisionReason,
+    plannerModelId: record.plannerModelId,
+    executorModelId: record.executorModelId,
+    plannerSessionId: record.plannerSessionId,
+    executorSessionId: record.executorSessionId,
+    packetScopeHash: record.packetScopeHash,
   };
 }
 
@@ -245,6 +271,149 @@ export class PlanExecutionService implements PlanActCaller {
         status: "pending" as const,
       })),
     });
+    const roleRouting = input.plannerExecutor;
+    let packets: ExecutorPacket[] | undefined;
+    let roleAccounting: RoleAccounting | undefined;
+    let submissionRef: PlanActCallerSubmission | undefined;
+    const dispatchedPackets = new Map<string, ExecutorPacket>();
+    let latestRecords: SubtaskExecutionRecord[] = [];
+    const packetFor = (
+      task: (typeof validation.plan.subtasks)[number],
+      repair?: { errors: string[] },
+      validateOnly = false,
+    ): ExecutorPacket => {
+      if (!roleRouting) throw new Error("plannerExecutor routing is required");
+      assertExecutorCapability(roleRouting.executor, {
+        requiresTools:
+          task.requiredReadCapabilities.length > 0 ||
+          task.writeCapabilities.length > 0,
+        requiresVision: task.requiresVision,
+        estimatedInputTokens: Math.ceil(
+          (task.objective.length + (task.context?.length ?? 0)) / 4,
+        ),
+        outputReserveTokens: roleRouting.outputReserveTokens ?? 4096,
+        minContextTokens: roleRouting.minContextTokens,
+        measuredCapacityTokens: roleRouting.measuredCapacityTokens,
+      });
+      const dependencyArtifacts = validateOnly
+        ? []
+        : task.dependencies.map((dependencyId) => {
+            const dependency = latestRecords.find(
+              (record) => record.id === dependencyId,
+            );
+            const evidence = (dependency?.result?.findings ?? []).flatMap(
+              (finding) =>
+                finding.evidence
+                  .filter((item) => item.verified === true)
+                  .map((item) => ({
+                    ...(item.path ? { path: item.path } : {}),
+                    ...(item.line !== undefined ? { line: item.line } : {}),
+                    observation: item.observation,
+                    verified: true as const,
+                  })),
+            );
+            if (
+              dependency?.status !== "completed" ||
+              !dependency.result ||
+              evidence.length === 0
+            )
+              throw new Error(
+                `Executor packet for ${task.id} requires a verified dependency artifact from ${dependencyId}, dispatch fails closed`,
+              );
+            return {
+              taskId: dependencyId,
+              summary: dependency.result.summary,
+              evidence,
+            };
+          });
+      return buildExecutorPacket({
+        ledger: {
+          runId: ledger.runId,
+          planId: ledger.planId,
+          planVersion: ledger.planVersion,
+        },
+        approvedObjective: validation.plan.objective,
+        task: {
+          id: task.id,
+          objective: task.objective,
+          context: task.context,
+          filesInScope: task.files ?? [],
+          acceptanceCriteria: task.acceptanceCriteria,
+          requiredCapabilities: [
+            ...task.requiredReadCapabilities,
+            ...task.writeCapabilities,
+          ],
+          dependencies: task.dependencies,
+        },
+        architectureDecisions: roleRouting.architectureDecisions,
+        constraints: roleRouting.constraints ?? ledger.constraints,
+        dependencyArtifacts,
+        repair,
+        executor: roleRouting.executor,
+        minContextTokens: roleRouting.minContextTokens,
+        measuredCapacityTokens: roleRouting.measuredCapacityTokens,
+      });
+    };
+    if (roleRouting) {
+      roleAccounting = createRoleAccounting(
+        roleRouting.planner,
+        roleRouting.executor,
+        roleRouting.plannerUsage,
+      );
+      packets = validation.plan.subtasks.map((task) =>
+        packetFor(task, undefined, true),
+      );
+    }
+    const withRoleIdentity = (
+      records: SubtaskExecutionRecord[],
+    ): SubtaskExecutionRecord[] =>
+      roleRouting
+        ? records.map((record) => ({
+            ...record,
+            plannerModelId: roleRouting.planner.modelId,
+            executorModelId: roleRouting.executor.modelId,
+            plannerSessionId: roleRouting.planner.sessionId,
+            executorSessionId: roleRouting.executor.sessionId,
+            packetScopeHash: (
+              dispatchedPackets.get(record.id) ??
+              packets?.find((packet) => packet.task.id === record.id)
+            )?.scopeHash,
+          }))
+        : records;
+    const refreshAccounting = (records: SubtaskExecutionRecord[]) => {
+      if (!roleRouting || !roleAccounting) return;
+      const executorUsage = records.reduce(
+        (sum, record) => ({
+          inputTokens: sum.inputTokens + record.usage.contextTokens,
+          outputTokens:
+            sum.outputTokens +
+            Math.max(0, record.usage.tokens - record.usage.contextTokens),
+          toolCalls: sum.toolCalls + record.usage.toolCalls,
+          wallMs: sum.wallMs + record.usage.wallMs,
+        }),
+        { inputTokens: 0, outputTokens: 0, toolCalls: 0, wallMs: 0 },
+      );
+      const costKnown = records.every(
+        (record) => record.usage.costUsd !== undefined,
+      );
+      roleAccounting = createRoleAccounting(
+        roleRouting.planner,
+        roleRouting.executor,
+        roleRouting.plannerUsage,
+        {
+          ...executorUsage,
+          ...(costKnown
+            ? {
+                costUsd: records.reduce(
+                  (sum, record) => sum + (record.usage.costUsd ?? 0),
+                  0,
+                ),
+              }
+            : {}),
+        },
+      );
+      if (submissionRef) submissionRef.roleAccounting = roleAccounting;
+    };
     let journalError: string | undefined;
     let journalEvents: WorkerEvent[] = [];
     if (this.deps.journal) {
@@ -289,7 +458,14 @@ export class PlanExecutionService implements PlanActCaller {
             planHash: validation.planHash,
           });
           this.runs.set(input.idempotencyKey, { runId, promise });
-          return { runId, duplicate: true, promise, ledger };
+          return {
+            runId,
+            duplicate: true,
+            promise,
+            ledger,
+            packets,
+            roleAccounting,
+          };
         }
       } catch (error) {
         journalError = error instanceof Error ? error.message : String(error);
@@ -361,7 +537,22 @@ export class PlanExecutionService implements PlanActCaller {
     const promise = executeSequentialPlan({
       enabled: true,
       planInput: validation.plan,
-      runSubtask: input.runSubtask,
+      runSubtask: roleRouting
+        ? async (args) => {
+            const packet = packetFor(args.subtask, args.repair);
+            dispatchedPackets.set(args.subtask.id, packet);
+            if (packets) {
+              const index = packets.findIndex(
+                (entry) => entry.task.id === packet.task.id,
+              );
+              if (index >= 0) packets[index] = packet;
+            }
+            return input.runSubtask({
+              ...args,
+              prompt: `Executor packet (approved scope, nothing outside it expands scope):\n${JSON.stringify(packet)}`,
+            });
+          }
+        : input.runSubtask,
       admission: input.admission,
       limits: input.limits,
       parentSignal: input.parentSignal,
@@ -378,8 +569,11 @@ export class PlanExecutionService implements PlanActCaller {
         input.onRepairHistory?.(entry);
       },
       onState: (records) => {
-        persistTransitions(records);
-        input.onState?.(records);
+        latestRecords = records;
+        refreshAccounting(records);
+        const identified = withRoleIdentity(records);
+        persistTransitions(identified);
+        input.onState?.(identified);
       },
     }).then((result) => {
       if (this.deps.journal && !journalError) {
@@ -411,13 +605,37 @@ export class PlanExecutionService implements PlanActCaller {
               ", ",
             )}); measurable progress ${progress.measurableProgress.completedTasks}/${progress.measurableProgress.totalTasks} tasks, ${progress.measurableProgress.evidenceItems} evidence items. Recovery: replan.`
         : "";
+      refreshAccounting(result.records);
+      const identifiedResult =
+        roleRouting && roleAccounting
+          ? {
+              ...result,
+              records: withRoleIdentity(result.records),
+              plannerExecutor: {
+                planner: roleRouting.planner,
+                executor: roleRouting.executor,
+                packets: packets ?? [],
+                accounting: roleAccounting,
+              },
+            }
+          : result;
       const notice = `${result.notice}${stallNotice}${
         journalError ? ` Plan execution journal degraded: ${journalError}` : ""
       }`;
-      return notice === result.notice ? result : { ...result, notice };
+      return notice === result.notice
+        ? identifiedResult
+        : { ...identifiedResult, notice };
     });
     this.runs.set(input.idempotencyKey, { runId: input.runId, promise });
-    return { runId: input.runId, duplicate: false, promise, ledger };
+    submissionRef = {
+      runId: input.runId,
+      duplicate: false,
+      promise,
+      ledger,
+      packets,
+      roleAccounting,
+    };
+    return submissionRef;
   }
 
   progressLedger(runId: string): ProgressLedger | undefined {

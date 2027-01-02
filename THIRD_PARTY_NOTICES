@@ -6,3 +6,10 @@ Magentic-One TaskLedger and ProgressLedger design concept (Stage 3, issue #100)
 - License: code MIT (LICENSE-CODE), documentation CC-BY-4.0 (LICENSE)
 - Use in Akho: concept port only. No upstream code, prompts, or text copied. Akho-native TypeScript in modules/orchestration/ledger.ts, ledgerProjection.ts, and stallDetection.ts. No upstream runtime or dependency added.
 - Akho proprietary license in LICENSE is unchanged and applies to Akho code.
+
+Aider architect/editor routing pattern (Stage 4, issue #101)
+- Upstream: Aider-AI/aider at commit 5dc9490bb35f9729ef2c95d00a19ccd30c26339c
+- Paths consulted: aider/coders/architect_coder.py
+- License: Apache-2.0
+- Use in Akho: concept adaptation only, planner proposes and executor applies inside existing Akho model routing. No upstream code or text copied, no Aider runtime or dependency added. Akho-native TypeScript in internal/llm/modelRouter.ts, config/chatModelRouting.ts, and modules/orchestration/planAct.ts.
+- Akho proprietary license in LICENSE is unchanged and applies to Akho code.

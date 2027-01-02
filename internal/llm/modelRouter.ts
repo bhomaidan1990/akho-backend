@@ -627,7 +627,9 @@ export function routeModel(input: RoutingInput): RoutingDecision {
   const eligible = input.models.filter((m) => {
     const reasons = exclusionReasons(m, r);
     if (preferredPresent && m.providerRank === 2 && !r.allowLegacyFallback) {
-      reasons.push("legacy provider fallback not enabled while a preferred provider is configured; reconnect the preferred provider, explicitly select the legacy model, or enable allowLegacyProviderFallback");
+      reasons.push(
+        "legacy provider fallback not enabled while a preferred provider is configured; reconnect the preferred provider, explicitly select the legacy model, or enable allowLegacyProviderFallback",
+      );
     }
     if (approval === "denied" && needsCloudApproval(m)) {
       reasons.push("cloud approval denied");
@@ -696,4 +698,412 @@ export function routeModel(input: RoutingInput): RoutingDecision {
           ? "approved"
           : "not-required",
   );
+}
+
+export type PlannerExecutorRole = "planner" | "executor";
+
+export interface RoleModelIdentity {
+  role: PlannerExecutorRole;
+  sessionId: string;
+  modelId: string;
+  origin?: ModelOrigin;
+  contextLength?: number;
+  toolUse?: boolean;
+  imageInput?: boolean;
+  healthy?: boolean;
+  pricing?: RoutableModel["pricing"];
+  source?: RoutingDecision["source"];
+  fallbackFromModelId?: string;
+}
+
+export interface ExecutorDependencyArtifact {
+  taskId: string;
+  summary: string;
+  evidence: Array<{
+    path?: string;
+    line?: number;
+    observation: string;
+    verified: true;
+  }>;
+}
+
+export interface ExecutorPacket {
+  packetVersion: 1;
+  ledger: { runId: string; planId: string; planVersion: number };
+  approvedObjective: string;
+  task: {
+    id: string;
+    objective: string;
+    context?: string;
+    filesInScope: string[];
+    acceptanceCriteria: string[];
+    requiredCapabilities: string[];
+    dependencies: string[];
+  };
+  architectureDecisions: string[];
+  constraints: string[];
+  dependencyArtifacts: ExecutorDependencyArtifact[];
+  repair?: { errors: string[] };
+  modelContext: {
+    executorModelId: string;
+    executorSessionId: string;
+    minContextTokens: number;
+    effectiveContextTokens: number;
+  };
+  scopeHash: string;
+}
+
+export interface ExecutorPacketInput {
+  ledger: ExecutorPacket["ledger"];
+  approvedObjective: string;
+  task: ExecutorPacket["task"];
+  architectureDecisions?: string[];
+  constraints?: string[];
+  dependencyArtifacts?: ExecutorDependencyArtifact[];
+  repair?: { errors: string[] };
+  executor: RoleModelIdentity;
+  minContextTokens?: number;
+  measuredCapacityTokens?: number;
+}
+
+export const DEFAULT_EXECUTOR_MIN_CONTEXT_TOKENS = 32768;
+
+function packetText(value: unknown, label: string, max: number): string {
+  if (typeof value !== "string" || !value.trim() || value.length > max)
+    throw new Error(`Executor packet ${label} must be non-empty bounded text`);
+  return value.trim();
+}
+
+function packetList(
+  value: string[] | undefined,
+  label: string,
+  maxItems: number,
+  maxChars: number,
+): string[] {
+  const list = value ?? [];
+  if (!Array.isArray(list) || list.length > maxItems)
+    throw new Error(`Executor packet ${label} exceeds ${maxItems} items`);
+  return list.map((item) => packetText(item, label, maxChars));
+}
+
+function scopeHashOf(scope: unknown): string {
+  const text = JSON.stringify(scope);
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return `scope-v1-${hash.toString(16).padStart(8, "0")}`;
+}
+
+export function assertExecutorCapability(
+  executor: RoleModelIdentity,
+  requirements: {
+    requiresTools?: boolean;
+    requiresVision?: boolean;
+    estimatedInputTokens?: number;
+    outputReserveTokens?: number;
+    minContextTokens?: number;
+    measuredCapacityTokens?: number;
+  } = {},
+): number {
+  if (!executor || executor.role !== "executor")
+    throw new Error("Executor capability check requires an executor identity");
+  packetText(executor.sessionId, "executor sessionId", 200);
+  packetText(executor.modelId, "executor modelId", 300);
+  if (executor.healthy !== true)
+    throw new Error(
+      `Executor model ${executor.modelId} health is not confirmed, dispatch fails closed`,
+    );
+  if (requirements.requiresTools && executor.toolUse !== true)
+    throw new Error(
+      `Executor model ${executor.modelId} tool-use capability is missing or unknown, dispatch fails closed`,
+    );
+  if (requirements.requiresVision && executor.imageInput !== true)
+    throw new Error(
+      `Executor model ${executor.modelId} image-input capability is missing or unknown, dispatch fails closed`,
+    );
+  const floor =
+    requirements.minContextTokens ?? DEFAULT_EXECUTOR_MIN_CONTEXT_TOKENS;
+  if (!Number.isSafeInteger(floor) || floor < 1)
+    throw new Error("Executor minContextTokens must be a positive integer");
+  const estimated = requirements.estimatedInputTokens ?? 0;
+  const reserve = requirements.outputReserveTokens ?? 0;
+  if (
+    !validNonNegative(estimated) ||
+    !validNonNegative(reserve) ||
+    (requirements.measuredCapacityTokens !== undefined &&
+      !validNonNegative(requirements.measuredCapacityTokens))
+  )
+    throw new Error("Executor token and capacity inputs must be non-negative");
+  const required = Math.max(floor, estimated + reserve);
+  if (
+    executor.contextLength === undefined ||
+    !Number.isFinite(executor.contextLength) ||
+    executor.contextLength <= 0
+  )
+    throw new Error(
+      `Executor model ${executor.modelId} context length is unknown, dispatch fails closed`,
+    );
+  const effective = Math.min(
+    executor.contextLength,
+    requirements.measuredCapacityTokens ?? executor.contextLength,
+  );
+  if (effective < required)
+    throw new Error(
+      `Executor model ${executor.modelId} effective context ${effective} is below required ${required} (floor ${floor}, capped by trained max and measured capacity); queue or choose another model, no dispatch`,
+    );
+  return effective;
+}
+
+export function buildExecutorPacket(
+  input: ExecutorPacketInput,
+): ExecutorPacket {
+  const minContextTokens =
+    input.minContextTokens ?? DEFAULT_EXECUTOR_MIN_CONTEXT_TOKENS;
+  const effectiveContextTokens = assertExecutorCapability(input.executor, {
+    minContextTokens,
+    measuredCapacityTokens: input.measuredCapacityTokens,
+  });
+  const runId = packetText(input.ledger?.runId, "ledger runId", 200);
+  const planId = packetText(input.ledger?.planId, "ledger planId", 200);
+  if (
+    !Number.isSafeInteger(input.ledger?.planVersion) ||
+    input.ledger.planVersion < 1
+  )
+    throw new Error("Executor packet ledger planVersion must be positive");
+  const filesInScope = packetList(
+    input.task?.filesInScope,
+    "filesInScope",
+    40,
+    300,
+  );
+  for (const file of filesInScope) {
+    if (file.startsWith("/") || file.split("/").includes(".."))
+      throw new Error(
+        `Executor packet file must stay workspace relative: ${file}`,
+      );
+  }
+  const dependencyArtifacts = (input.dependencyArtifacts ?? []).map(
+    (artifact) => {
+      if (!Array.isArray(artifact?.evidence) || artifact.evidence.length > 32)
+        throw new Error("Executor packet dependency evidence is unbounded");
+      return {
+        taskId: packetText(artifact.taskId, "dependency taskId", 200),
+        summary: packetText(artifact.summary, "dependency summary", 2000),
+        evidence: artifact.evidence.map((item) => {
+          if (item?.verified !== true)
+            throw new Error(
+              "Executor packet dependency artifacts must be verified",
+            );
+          const path =
+            item.path === undefined
+              ? undefined
+              : packetText(item.path, "evidence path", 300);
+          if (path && (path.startsWith("/") || path.split("/").includes("..")))
+            throw new Error(
+              `Executor packet evidence path must stay workspace relative: ${path}`,
+            );
+          if (
+            item.line !== undefined &&
+            (!Number.isSafeInteger(item.line) || item.line < 1)
+          )
+            throw new Error("Executor packet evidence line must be positive");
+          return {
+            ...(path ? { path } : {}),
+            ...(item.line !== undefined ? { line: item.line } : {}),
+            observation: packetText(
+              item.observation,
+              "evidence observation",
+              1000,
+            ),
+            verified: true as const,
+          };
+        }),
+      };
+    },
+  );
+  if (dependencyArtifacts.length > 16)
+    throw new Error("Executor packet dependency artifacts exceed 16 items");
+  const task = {
+    id: packetText(input.task?.id, "task id", 200),
+    objective: packetText(input.task?.objective, "task objective", 2000),
+    ...(input.task?.context
+      ? { context: packetText(input.task.context, "task context", 12000) }
+      : {}),
+    filesInScope,
+    acceptanceCriteria: packetList(
+      input.task?.acceptanceCriteria,
+      "acceptanceCriteria",
+      32,
+      1000,
+    ),
+    requiredCapabilities: packetList(
+      input.task?.requiredCapabilities,
+      "requiredCapabilities",
+      32,
+      200,
+    ),
+    dependencies: packetList(input.task?.dependencies, "dependencies", 32, 200),
+  };
+  if (task.acceptanceCriteria.length === 0)
+    throw new Error("Executor packet requires acceptance criteria");
+  const scope = {
+    approvedObjective: packetText(
+      input.approvedObjective,
+      "approvedObjective",
+      2000,
+    ),
+    task,
+    architectureDecisions: packetList(
+      input.architectureDecisions,
+      "architectureDecisions",
+      32,
+      1000,
+    ),
+    constraints: packetList(input.constraints, "constraints", 32, 1000),
+    dependencyArtifacts,
+  };
+  const packet: ExecutorPacket = {
+    packetVersion: 1,
+    ledger: { runId, planId, planVersion: input.ledger.planVersion },
+    ...scope,
+    ...(input.repair
+      ? {
+          repair: {
+            errors: packetList(input.repair.errors, "repair errors", 16, 1000),
+          },
+        }
+      : {}),
+    modelContext: {
+      executorModelId: input.executor.modelId,
+      executorSessionId: input.executor.sessionId,
+      minContextTokens,
+      effectiveContextTokens,
+    },
+    scopeHash: scopeHashOf(scope),
+  };
+  return Object.freeze(packet);
+}
+
+export interface RoleUsage {
+  inputTokens: number;
+  outputTokens: number;
+  toolCalls: number;
+  wallMs: number;
+  costUsd?: number;
+}
+
+export interface RoleAccountingBucket {
+  role: PlannerExecutorRole;
+  sessionId: string;
+  modelId: string;
+  usage: RoleUsage;
+}
+
+export interface RoleAccounting {
+  planner: RoleAccountingBucket;
+  executor: RoleAccountingBucket;
+}
+
+function checkedUsage(usage: Partial<RoleUsage> | undefined): RoleUsage {
+  const fields = [
+    "inputTokens",
+    "outputTokens",
+    "toolCalls",
+    "wallMs",
+  ] as const;
+  const checked = {} as RoleUsage;
+  for (const field of fields) {
+    const value = usage?.[field] ?? 0;
+    if (!validNonNegative(value))
+      throw new Error(`Role usage ${field} must be non-negative`);
+    checked[field] = value;
+  }
+  if (usage?.costUsd !== undefined) {
+    if (!validNonNegative(usage.costUsd))
+      throw new Error("Role usage costUsd must be non-negative");
+    checked.costUsd = usage.costUsd;
+  }
+  return checked;
+}
+
+function usageCost(
+  identity: RoleModelIdentity,
+  usage: RoleUsage,
+): number | undefined {
+  if (usage.costUsd !== undefined) return usage.costUsd;
+  const pricing = identity.pricing;
+  if (
+    !validNonNegative(pricing?.inputPerMillion) ||
+    !validNonNegative(pricing?.outputPerMillion)
+  )
+    return undefined;
+  return (
+    (usage.inputTokens * (pricing?.inputPerMillion ?? 0) +
+      usage.outputTokens * (pricing?.outputPerMillion ?? 0)) /
+    1_000_000
+  );
+}
+
+function bucket(
+  identity: RoleModelIdentity,
+  usage: Partial<RoleUsage> | undefined,
+): RoleAccountingBucket {
+  const checked = checkedUsage(usage);
+  const costUsd = usageCost(identity, checked);
+  return {
+    role: identity.role,
+    sessionId: identity.sessionId,
+    modelId: identity.modelId,
+    usage: { ...checked, ...(costUsd !== undefined ? { costUsd } : {}) },
+  };
+}
+
+export function createRoleAccounting(
+  planner: RoleModelIdentity,
+  executor: RoleModelIdentity,
+  plannerUsage?: Partial<RoleUsage>,
+  executorUsage?: Partial<RoleUsage>,
+): RoleAccounting {
+  if (planner.role !== "planner" || executor.role !== "executor")
+    throw new Error("Role accounting requires planner and executor identities");
+  if (!planner.sessionId.trim() || planner.sessionId === executor.sessionId)
+    throw new Error("Planner and executor sessions must be distinct");
+  return {
+    planner: bucket(planner, plannerUsage),
+    executor: bucket(executor, executorUsage),
+  };
+}
+
+export function recordRoleUsage(
+  accounting: RoleAccounting,
+  identity: RoleModelIdentity,
+  usage: Partial<RoleUsage>,
+): RoleAccounting {
+  const current = accounting[identity.role];
+  if (
+    current.sessionId !== identity.sessionId ||
+    current.modelId !== identity.modelId
+  )
+    throw new Error(
+      `Role accounting identity mismatch for ${identity.role}, usage was not recorded`,
+    );
+  const added = checkedUsage(usage);
+  const addedCost = usageCost(identity, added);
+  const costUsd =
+    current.usage.costUsd !== undefined && addedCost !== undefined
+      ? current.usage.costUsd + addedCost
+      : undefined;
+  const next: RoleAccountingBucket = {
+    ...current,
+    usage: {
+      inputTokens: current.usage.inputTokens + added.inputTokens,
+      outputTokens: current.usage.outputTokens + added.outputTokens,
+      toolCalls: current.usage.toolCalls + added.toolCalls,
+      wallMs: current.usage.wallMs + added.wallMs,
+      ...(costUsd !== undefined ? { costUsd } : {}),
+    },
+  };
+  return { ...accounting, [identity.role]: next };
 }
