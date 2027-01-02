@@ -1184,6 +1184,8 @@ export interface ConfigDependentToolParams {
   enableExperimentalTools: boolean;
   enableToolOutputCompression?: boolean;
   enableSkillCatalog?: boolean;
+  /** Optional, pinned local Agent-Reach read-only YouTube/Reddit/Bilibili research adapter. Off by default. */
+  enableAgentReachResearch?: boolean;
   enableSubagentsPhaseA?: boolean;
   enableSubagentsPhaseB?: boolean;
   enableSubagentsPhaseC?: boolean;
