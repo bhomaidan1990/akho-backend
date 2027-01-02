@@ -15,6 +15,14 @@ const chunk = (index: number, count: number, data: string) => ({
 });
 
 describe("sessionChunks", () => {
+  it("rejects corrupted chunk and final checksum, accepts legacy no-checksum", () => {
+    const parts = splitSessionJson("hello session");
+    expect(parts[0].checksum).toMatch(/^[0-9a-f]{16}$/);
+    expect(() => new SessionTransfers().addChunk("s", "t", { ...parts[0], data: "tampered" })).toThrow(/checksum/);
+    expect(() => new SessionTransfers().addChunk("s", "t", { ...parts[0], totalChecksum: "0".repeat(16) })).toThrow(/checksum/);
+    expect(new SessionTransfers().addChunk("s", "t", { index: 0, count: 1, data: "legacy" })?.serialized).toBe("legacy");
+  });
+
   it("round-trips a >8MB serialized session", () => {
     const serialized = JSON.stringify({ content: "x".repeat(9_000_000) });
     const transfers = new SessionTransfers();

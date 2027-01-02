@@ -985,7 +985,7 @@ async function delegateWritePlanImpl(
         extras,
         {
           subtaskId: subtask.id,
-          runId: phaseBWriteWorkerRunId(runId, subtask.id),
+          runId: phaseBWriteWorkerRunId(runId, subtask.id, subtaskAttempt),
           attempt: subtaskAttempt,
           budget: subtask.budget,
           readCapabilities: [...subtask.requiredReadCapabilities],

@@ -45,6 +45,8 @@ export function resolveAutoCompactSettings(
 // Recompute share against current effective window, stored percent goes stale.
 export function shouldAutoCompact(args: {
   contextPercentage: number | undefined;
+  usedTokens?: number;
+  currentWindow?: number;
   settings: AutoCompactSettings;
   historyLength: number;
   messagesSinceSummary: number;
@@ -55,15 +57,15 @@ export function shouldAutoCompact(args: {
     return false;
   }
   const percentage =
-    args.contextPercentage ??
-    (args.estimatedTokens !== undefined &&
-    args.effectiveWindowTokens !== undefined &&
-    args.effectiveWindowTokens > 0
-      ? args.estimatedTokens / args.effectiveWindowTokens
-      : undefined);
-  if (percentage === undefined) {
-    return false;
-  }
+    args.usedTokens !== undefined && args.currentWindow !== undefined && Number.isFinite(args.usedTokens) && args.usedTokens >= 0 && Number.isSafeInteger(args.currentWindow) && args.currentWindow > 0
+      ? args.usedTokens / args.currentWindow
+      : args.contextPercentage ??
+        (args.estimatedTokens !== undefined &&
+        args.effectiveWindowTokens !== undefined &&
+        args.effectiveWindowTokens > 0
+          ? args.estimatedTokens / args.effectiveWindowTokens
+          : undefined);
+  if (percentage === undefined || !Number.isFinite(percentage)) return false;
   const heavy = percentage >= Math.max(args.settings.threshold, 0.95);
   if (!heavy && (args.historyLength < 4 || args.messagesSinceSummary < 4)) {
     return false;
@@ -82,6 +84,7 @@ export function effectiveContextPercentage(args: {
       }
     | undefined;
   currentWindow: number | undefined;
+  storedWindow?: number;
 }): number | undefined {
   const { breakdown, currentWindow } = args;
   if (
@@ -95,6 +98,8 @@ export function effectiveContextPercentage(args: {
       (breakdown.outputReserve ?? 0);
     return required / currentWindow;
   }
+  if (args.storedWindow && currentWindow && args.storedWindow !== currentWindow) return undefined;
+  if (breakdown?.contextLength && currentWindow && breakdown.contextLength !== currentWindow) return undefined;
   return args.storedPercentage;
 }
 

@@ -7,6 +7,7 @@ import {
   errorNotice,
   redactSecrets,
 } from "../util/errorReport.js";
+import { sanitizeAssistantText } from "../util/messageContent.js";
 
 describe("error taxonomy", () => {
   it.each([
@@ -108,13 +109,16 @@ describe("redactSecrets", () => {
     "GITHUB_TOKEN=fake-value-1",
     "https://user:fake-value-1@host/path",
     "use sk-abcdefghijkl now",
+    "use sk-proj-abcdefghijkl now",
+    "xapp-abcdefghijkl",
+    "-----BEGIN PRIVATE KEY-----\nfake-value-1",
     "glpat-abcdefghijklmnopqrst",
     "-----BEGIN PRIVATE KEY-----\nfake-value-1\n-----END PRIVATE KEY-----",
   ])("removes the secret from %s", (text) => {
     const out = redactSecrets(text);
     expect(out).toContain("[redacted]");
     expect(out).not.toMatch(
-      /fake-value-1|abcdef123456|sk-abcdefghijkl|glpat-abc/,
+      /fake-value-1|abcdef123456|sk-(proj-)?abcdefghijkl|glpat-abc|xapp-abc/,
     );
   });
 
@@ -124,5 +128,15 @@ describe("redactSecrets", () => {
     "The secret of good tests is small steps",
   ])("keeps ordinary text: %s", (text) => {
     expect(redactSecrets(text)).toBe(text);
+  });
+});
+
+describe("sanitizeAssistantText", () => {
+  it("keeps ordinary JSON examples, strips real call payloads and fragments", () => {
+    expect(sanitizeAssistantText('Example [TOOL_CALLS] {"name":"Ada"} done')).toContain('{"name":"Ada"}');
+    expect(sanitizeAssistantText('[TOOL_CALLS] {"name":"read","arguments":{}}after')).toBe("after");
+    expect(sanitizeAssistantText("CALLS]foo]hello")).toBe("hello");
+    expect(sanitizeAssistantText("hello [TOOL_CALL")).toBe("hello ");
+    expect(sanitizeAssistantText("hello [/TOOL_CALL")).toBe("hello ");
   });
 });

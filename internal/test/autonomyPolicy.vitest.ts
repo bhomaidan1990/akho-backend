@@ -10,11 +10,12 @@ import {
 describe("autonomy audit gate (deny paths)", () => {
   it("auto-approval requires a successful durable audit append", () => {
     expect(auditRequiredBeforeExecution("allowedWithoutPermission")).toBe(true);
-    expect(applyAuditGate("allowedWithoutPermission", true)).toEqual({
+    expect(applyAuditGate("allowedWithoutPermission", { durable: true, entryId: "audit-1" })).toEqual({
       policy: "allowedWithoutPermission",
       outcome: "auto-approved",
       downgraded: false,
     });
+    expect(applyAuditGate("allowedWithoutPermission", true).downgraded).toBe(true);
     // Audit unavailable/corrupt: degrade to ask-first, never execute.
     expect(applyAuditGate("allowedWithoutPermission", false)).toEqual({
       policy: "allowedWithPermission",
@@ -34,7 +35,7 @@ describe("autonomy audit gate (deny paths)", () => {
       outcome: "ask",
       downgraded: false,
     });
-    expect(applyAuditGate("disabled", true).policy).toBe("disabled");
+    expect(applyAuditGate("disabled", { durable: true, entryId: "audit-1" }).policy).toBe("disabled");
   });
 
   it("missing settings fail closed to Manual without opt-in", () => {
@@ -81,7 +82,7 @@ describe("autonomy audit gate properties", () => {
         ),
         fc.boolean(),
         (policy, auditOk) => {
-          const result = applyAuditGate(policy, auditOk);
+          const result = applyAuditGate(policy, auditOk ? { durable: true, entryId: "audit-1" } : false);
 
           if (policy === "disabled") {
             expect(result.policy).toBe("disabled");
