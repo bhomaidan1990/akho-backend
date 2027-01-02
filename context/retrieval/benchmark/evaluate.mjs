@@ -428,7 +428,7 @@ async function main() {
       label +
         " versus current Akho retrieval (" +
         comparison.queries +
-        " paired tasks):",
+        " evaluated tasks):",
     );
     console.log("| Metric | Baseline | Candidate | Delta |");
     console.log("| --- | ---: | ---: | ---: |");
@@ -437,16 +437,18 @@ async function main() {
       ["Recall@K", "recall"],
       ["MRR@K", "mrr"],
     ]) {
+      const format = (value) =>
+        field === "hitRate" ? percent(value) : value.toFixed(3);
       console.log(
         "| " +
           name +
           " | " +
-          percent(comparison.baseline[field]) +
+          format(comparison.baseline[field]) +
           " | " +
-          percent(comparison.candidate[field]) +
+          format(comparison.candidate[field]) +
           " | " +
           (comparison.delta[field] >= 0 ? "+" : "") +
-          percent(comparison.delta[field]) +
+          format(comparison.delta[field]) +
           " |",
       );
     }
