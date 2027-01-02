@@ -75,8 +75,8 @@ function workspaceContext(uri = "file:///work/akho-backend/src/orchestrator.ts")
     uri,
     "orchestrator.ts (12-15)",
     fence + "src/orchestrator.ts\n" +
-      "const worker = dispatch(task);\n" +
-      "submit(worker);\n" +
+      "12: const worker = dispatch(task);\n" +
+      "15: submit(worker);\n" +
       fence,
   );
 }
