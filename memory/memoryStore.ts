@@ -347,7 +347,7 @@ export class MemoryStore {
       .sort((a, b) => b.updatedAt - a.updatedAt);
     const q = query?.trim().toLowerCase();
     if (!q) return facts;
-    const terms = q.split(/\\s+/).filter(Boolean);
+    const terms = q.split(/\s+/).filter(Boolean);
     return facts.filter((fact) => {
       const haystack = fact.text.toLowerCase();
       return terms.every((term) => haystack.includes(term));
@@ -492,27 +492,6 @@ export class MemoryStore {
       changed = false;
       for (const fact of data.facts) {
         if (
-          fact.replacesId &&
-          lineage.has(fact.replacesId) &&
-          !lineage.has(fact.id)
-        ) {
-          lineage.add(fact.id);
-          changed = true;
-        }
-      }
-    }
-    for (const fact of data.facts) {
-      if (lineage.has(fact.id) && fact.replacesId && !lineage.has(fact.replacesId)) {
-        lineage.add(fact.replacesId);
-        changed = true;
-      }
-    }
-    // Complete ancestors first, then descendants from the full ancestry.
-    changed = true;
-    while (changed) {
-      changed = false;
-      for (const fact of data.facts) {
-        if (
           lineage.has(fact.id) &&
           fact.replacesId &&
           !lineage.has(fact.replacesId)
@@ -544,7 +523,7 @@ export class MemoryStore {
     const scopedDirectory = path.join(path.dirname(this.filepath), "scoped");
     if (fs.existsSync(scopedDirectory)) {
       for (const entry of fs.readdirSync(scopedDirectory)) {
-        if (/^(?:agent|task)-[a-f0-9]{32}\\.json$/.test(entry)) {
+        if (/^(?:agent|task)-[a-f0-9]{32}\.json$/.test(entry)) {
           fs.rmSync(path.join(scopedDirectory, entry), { force: true });
         }
       }
