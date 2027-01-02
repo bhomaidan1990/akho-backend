@@ -55,6 +55,8 @@ const goodResult: WorkerResult = {
   ],
   filesRead: ["src/a.ts"],
   blockers: [],
+  taskId: "bench",
+  attemptId: "attempt:bench:1",
 };
 
 const passingCommand = {
