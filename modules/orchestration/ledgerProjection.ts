@@ -55,18 +55,27 @@ function stringList(value: unknown): string[] {
 export function evidenceIds(record: Record<string, unknown>): string[] {
   const result = asRecord(record.result);
   const findings = Array.isArray(result?.findings) ? result.findings : [];
-  const ids: string[] = [];
+  const ids = new Set<string>();
   for (const finding of findings) {
     const item = asRecord(finding);
-    if (!item || typeof item.claim !== "string") continue;
+    if (!item || typeof item.claim !== "string" || !item.claim.trim())
+      continue;
     const evidence = Array.isArray(item.evidence) ? item.evidence : [];
     for (const entry of evidence) {
       const ref = asRecord(entry);
-      if (typeof ref?.path !== "string" || !ref.path.trim()) continue;
-      ids.push(`${item.claim}|${ref.path}:${String(ref.line ?? "")}`);
+      if (ref?.verified !== true) continue;
+      if (typeof ref.path !== "string" || !ref.path.trim()) continue;
+      const path = ref.path.trim();
+      if (path.startsWith("/") || path.split("/").includes("..")) continue;
+      if (
+        ref.line !== undefined &&
+        (!Number.isSafeInteger(ref.line) || (ref.line as number) < 1)
+      )
+        continue;
+      ids.add(`${item.claim.trim()}|${path}:${String(ref.line ?? "")}`);
     }
   }
-  return ids;
+  return [...ids];
 }
 
 export function executionHistoryFromJournal(
