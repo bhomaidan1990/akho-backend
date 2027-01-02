@@ -24,3 +24,9 @@ Deep Agents JS subagent isolation patterns (Stage 6, issue #103)
 - License: MIT
 - Use in Akho: patterns and tests only. No upstream code copied, no Deep Agents package added, no fs.ts copied. Akho-native TypeScript in modules/orchestration/workerIsolation.ts wired into modules/orchestration/planAct.ts packet dispatch. Akho remains authoritative for worker state, plan state, tool authorization, GPU capacity, and workspace permissions.
 - Akho proprietary license in LICENSE is unchanged and applies to Akho code.
+
+Backlog evaluations (issues #104, #105, #110)
+- OpenHands: All-Hands-AI/OpenHands at commit c9efdf1a65c3f6e8091edf8cf2dce9be57ae4780, MIT. Event condensation concept evaluation only.
+- OpenCode: sst/opencode at commit fbb146572d305de93bcabd2b3c632287f8703e25, MIT. Permission pattern comparison only.
+- XERJ: xerj-org/xerj at commit d1b5e400350d666470860080bbf8dcb7f939ccd7, Apache-2.0. Worktree indexing gate investigation only.
+- Use in Akho: no upstream code, text, runtime, or dependency copied or added. Akho-native evaluation contracts in modules/context/backlogEvaluation.ts. Akho proprietary license unchanged.
