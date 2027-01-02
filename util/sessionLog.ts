@@ -147,9 +147,25 @@ interface ParsedLogLine {
   line: string;
   identity: string;
   ts?: string;
+  sessionId?: string;
   time: number;
   sequence: number;
   json?: Record<string, unknown>;
+}
+
+function canonicalIdentity(value: unknown): string {
+  if (Array.isArray(value)) {
+    return `[${value.map(canonicalIdentity).join(",")}]`;
+  }
+  if (value && typeof value === "object") {
+    const entries = Object.entries(value as Record<string, unknown>)
+      .filter(([, item]) => item !== undefined)
+      .sort(([a], [b]) => a.localeCompare(b));
+    return `{${entries
+      .map(([key, item]) => `${JSON.stringify(key)}:${canonicalIdentity(item)}`)
+      .join(",")}}`;
+  }
+  return JSON.stringify(value) ?? "null";
 }
 
 function parseLogLine(line: string, sequence: number): ParsedLogLine {
@@ -161,8 +177,14 @@ function parseLogLine(line: string, sequence: number): ParsedLogLine {
       const time = ts ? Date.parse(ts) : Number.NaN;
       return {
         line: redacted,
-        identity: JSON.stringify({ ...json, ts: undefined }),
+        identity: canonicalIdentity({
+          ...json,
+          ts: undefined,
+          sessionId: undefined,
+        }),
         ts,
+        sessionId:
+          typeof json.sessionId === "string" ? json.sessionId : undefined,
         time: Number.isNaN(time) ? 0 : time,
         sequence,
         json,
@@ -188,6 +210,7 @@ function boundedMergedLine(
   parsed: ParsedLogLine,
   count: number,
   lastTs?: string,
+  sessionCount = 0,
 ): string {
   let line = parsed.line;
   if (count > 1 && parsed.json) {
@@ -195,6 +218,7 @@ function boundedMergedLine(
       ...parsed.json,
       ...(parsed.ts ? { ts: parsed.ts } : {}),
       repeatCount: count,
+      ...(sessionCount > 1 ? { sessionCount } : {}),
       ...(parsed.ts ? { firstTs: parsed.ts } : {}),
       ...(lastTs ? { lastTs } : {}),
     });
@@ -213,6 +237,7 @@ function boundedMergedLine(
         ...(count > 1
           ? {
               repeatCount: count,
+              ...(sessionCount > 1 ? { sessionCount } : {}),
               ...(parsed.ts ? { firstTs: parsed.ts } : {}),
               ...(lastTs ? { lastTs } : {}),
             }
@@ -230,16 +255,33 @@ export function mergeLogLines(sources: readonly (readonly string[])[]): string {
     .filter((line) => line.trim())
     .map((line, sequence) => parseLogLine(line, sequence))
     .sort((a, b) => a.time - b.time || a.sequence - b.sequence);
-  const collapsed: string[] = [];
-  for (let i = 0; i < parsed.length;) {
-    let end = i + 1;
-    while (end < parsed.length && parsed[end].identity === parsed[i].identity) {
-      end += 1;
-    }
-    collapsed.push(boundedMergedLine(parsed[i], end - i, parsed[end - 1].ts));
-    i = end;
+  const groups = new Map<string, ParsedLogLine[]>();
+  for (const entry of parsed) {
+    const group = groups.get(entry.identity);
+    if (group) group.push(entry);
+    else groups.set(entry.identity, [entry]);
   }
-  const newest = collapsed.slice(-MAX_MERGED_LOG_LINES);
+  const collapsed = [...groups.values()].map((group) => ({
+    line: boundedMergedLine(
+      group[0],
+      group.length,
+      group[group.length - 1].ts,
+      new Set(group.map((entry) => entry.sessionId).filter(Boolean)).size,
+    ),
+    first: group[0],
+    last: group[group.length - 1],
+  }));
+  const newest = collapsed
+    .slice()
+    .sort(
+      (a, b) => b.last.time - a.last.time || b.last.sequence - a.last.sequence,
+    )
+    .slice(0, MAX_MERGED_LOG_LINES)
+    .sort(
+      (a, b) =>
+        a.first.time - b.first.time || a.first.sequence - b.first.sequence,
+    )
+    .map((entry) => entry.line);
   const kept: string[] = [];
   let total = 0;
   for (let i = newest.length - 1; i >= 0; i -= 1) {

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { LLMConfigurationStatuses } from "../../internal/llm/constants";
 import { parseWorkerRunSnapshot } from "../../internal/subagents/workerResult";
 
@@ -113,7 +113,7 @@ describe("delegate_research decomposition plan path", () => {
     toast = "Deny",
     parallel?: boolean,
     phaseC = false,
-    idSuffix = "",
+    idSuffix = "-auto" + Math.random().toString(36).slice(2, 10),
     toolsSeen: string[][] = [],
   ) {
     const llm = {
@@ -227,15 +227,250 @@ describe("delegate_research decomposition plan path", () => {
     expect(parsed.ref).toBeDefined();
   });
 
-  it("invalid plan falls back with zero workers", async () => {
+  it("empty plan with an objective starts investigate and verify workers, blocked truthfully", async () => {
     const { delegateResearchImpl } = await import("./delegateResearch");
     const items = await delegateResearchImpl(
-      { plan: { schemaVersion: 1, objective: "x", subtasks: [] } },
-      extras(true),
+      {
+        plan: {
+          schemaVersion: 1,
+          objective: "Trace the resume path",
+          subtasks: [],
+        },
+      },
+      extras(true, [], "Deny", false, false, "-empty-repair"),
     );
     const parsed = JSON.parse(items[0].content);
-    expect(parsed.mode).toBe("single-agent");
-    expect(parsed.workersStarted).toBe(0);
+    expect(parsed.mode).not.toBe("single-agent");
+    expect(parsed.workersStarted).toBe(2);
+    expect(parsed.workers.map((worker: any) => worker.workerId)).toEqual([
+      "investigate",
+      "evidence-verification",
+    ]);
+    for (const worker of parsed.workers) {
+      expect(worker.status).toBe("blocked");
+      expect(worker.result.status).toBe("blocked");
+      expect(worker.toolsAllowed).not.toContain("edit_file");
+      expect(worker.toolsAllowed).not.toContain("run_terminal_command");
+    }
+
+    const noObjective = await delegateResearchImpl(
+      { plan: { schemaVersion: 1, subtasks: [] } },
+      extras(true, [], "Deny", false, false, "-empty-no-objective"),
+    );
+    const noObjectiveParsed = JSON.parse(noObjective[0].content);
+    expect(noObjectiveParsed.mode).toBe("single-agent");
+    expect(noObjectiveParsed.workersStarted).toBe(0);
+  });
+
+  it("explicit resume starts one read-only worker, ordinary single plan starts original plus verification", async () => {
+    const { delegateResearchImpl } = await import("./delegateResearch");
+    const single = {
+      schemaVersion: 1,
+      objective: "Resume docs review",
+      subtasks: [
+        {
+          id: "review-docs",
+          objective: "Review docs with exact file evidence. Do not edit.",
+          acceptanceCriteria: ["exact file evidence"],
+          dependencies: [],
+          requiredReadCapabilities: ["read_file"],
+          risk: "low",
+          budget: { contextTokens: 32768, toolCalls: 8, timeSeconds: 300 },
+        },
+      ],
+    };
+    const ordinary = await delegateResearchImpl(
+      { plan: single },
+      extras(true, [], "Deny", false, false, "-single-ordinary"),
+    );
+    const ordinaryParsed = JSON.parse(ordinary[0].content);
+    expect(ordinaryParsed.mode).not.toBe("single-agent");
+    expect(ordinaryParsed.workersStarted).toBe(2);
+    expect(
+      ordinaryParsed.workers.map((worker: any) => worker.workerId),
+    ).toEqual(["review-docs", "evidence-verification"]);
+    for (const worker of ordinaryParsed.workers) {
+      expect(worker.status).toBe("blocked");
+      expect(worker.result.status).toBe("blocked");
+      expect(worker.toolsAllowed).not.toContain("edit_file");
+      expect(worker.toolsAllowed).not.toContain("run_terminal_command");
+    }
+
+    const resumed = await delegateResearchImpl(
+      { plan: single, resume: true },
+      extras(true, [], "Deny", false, false, "-single-resume"),
+    );
+    const resumedParsed = JSON.parse(resumed[0].content);
+    expect(resumedParsed.workersStarted).toBe(1);
+    expect(resumedParsed.workers).toHaveLength(1);
+    expect(resumedParsed.workers[0].workerId).toBe("review-docs");
+    expect(resumedParsed.workers[0].status).toBe("blocked");
+    expect(resumedParsed.workers[0].toolsAllowed).not.toContain("edit_file");
+    expect(resumedParsed.workers[0].toolsAllowed).not.toContain(
+      "run_terminal_command",
+    );
+
+    const writeAttempt = await delegateResearchImpl(
+      {
+        plan: {
+          ...single,
+          subtasks: [
+            {
+              ...single.subtasks[0],
+              kind: "write",
+              mode: "write",
+              writeCapabilities: ["edit_file"],
+            },
+          ],
+        },
+        resume: true,
+      },
+      extras(true, [], "Deny", false, false, "-single-resume-write"),
+    );
+    expect(JSON.parse(writeAttempt[0].content).workersStarted).toBe(0);
+
+    const escalatedAttempt = await delegateResearchImpl(
+      {
+        plan: {
+          ...single,
+          subtasks: [
+            {
+              ...single.subtasks[0],
+              requiredReadCapabilities: ["run_terminal_command"],
+            },
+          ],
+        },
+      },
+      extras(true, [], "Deny", false, false, "-single-escalated"),
+    );
+    const escalatedParsed = JSON.parse(escalatedAttempt[0].content);
+    expect(escalatedParsed.mode).toBe("single-agent");
+    expect(escalatedParsed.workersStarted).toBe(0);
+
+    const noActiveCapsState = extras(
+      true,
+      [],
+      "Deny",
+      false,
+      false,
+      "-single-no-active-caps",
+    ) as any;
+    noActiveCapsState.config.tools = [];
+    const noActiveCapsAttempt = await delegateResearchImpl(
+      { plan: single },
+      noActiveCapsState,
+    );
+    const noActiveCapsParsed = JSON.parse(noActiveCapsAttempt[0].content);
+    expect(noActiveCapsParsed.mode).toBe("single-agent");
+    expect(noActiveCapsParsed.workersStarted).toBe(0);
+  });
+
+  it("internal resume retries only the one non-completed worker", async () => {
+    const { delegateResearchImpl } = await import("./delegateResearch");
+    const calls: string[] = [];
+    const state = extras(
+      true,
+      [],
+      "Deny",
+      false,
+      false,
+      "-resume-one-left",
+    ) as any;
+    const llm = {
+      ...state.llm,
+      async *streamChat(messages: { content: unknown; role?: string }[]) {
+        const text = JSON.stringify(messages);
+        const taskId = text.includes("Alpha unique") ? "a" : "b";
+        calls.push(taskId);
+        const alreadyRead = messages.some((m) => m.role === "tool");
+        if (taskId === "a" && !alreadyRead) {
+          yield {
+            role: "assistant",
+            content: "",
+            toolCalls: [
+              {
+                id: "read-a",
+                type: "function",
+                function: {
+                  name: "read_file",
+                  arguments: JSON.stringify({ filepath: "a.ts" }),
+                },
+              },
+            ],
+          };
+          return { role: "assistant", content: "" };
+        }
+        yield {
+          role: "assistant",
+          content: "",
+          toolCalls: [
+            {
+              id: `submit-${taskId}`,
+              type: "function",
+              function: {
+                name: "submit_result",
+                arguments: JSON.stringify({
+                  status: taskId === "a" ? "completed" : "blocked",
+                  summary: taskId === "a" ? "A verified." : "B blocked.",
+                  findings:
+                    taskId === "a"
+                      ? [
+                          {
+                            claim: "A evidence present.",
+                            evidence: [
+                              { path: "a.ts", line: 1, observation: "seen" },
+                            ],
+                          },
+                        ]
+                      : [],
+                  filesRead: taskId === "a" ? ["a.ts"] : [],
+                  blockers: taskId === "a" ? [] : ["evidence unavailable"],
+                }),
+              },
+            },
+          ],
+        };
+        return { role: "assistant", content: "" };
+      },
+    };
+    state.ide.fileExists = async () => true;
+    state.ide.listDir = async () => [["a.ts", 1]];
+    state.llm = llm;
+    state.config.modelsByRole.chat = [llm];
+    state.config.selectedModelByRole.chat = llm;
+    const resumePlan = {
+      ...plan,
+      objective: "Alpha Beta resume check",
+      subtasks: plan.subtasks.map((task) => ({
+        ...task,
+        objective:
+          task.id === "a"
+            ? "Alpha unique evidence review"
+            : "Beta unique evidence review",
+        dependencies: [],
+        ...(task.id === "a" ? { files: ["a.ts"] } : {}),
+      })),
+    };
+    const first = await delegateResearchImpl({ plan: resumePlan }, state);
+    const firstParsed = JSON.parse(first[0].content);
+    expect(
+      Object.fromEntries(
+        firstParsed.workers.map((w: any) => [w.workerId, w.status]),
+      ),
+    ).toEqual({ a: "completed", b: "blocked" });
+    const aCalls = calls.filter((c) => c === "a").length;
+    const resumed = await delegateResearchImpl(
+      { plan: resumePlan, resume: true },
+      { ...state, toolCallId: "t1-resume-one-left-2" },
+    );
+    const resumedParsed = JSON.parse(resumed[0].content);
+    expect(calls.filter((c) => c === "a")).toHaveLength(aCalls);
+    expect(
+      Object.fromEntries(
+        resumedParsed.workers.map((w: any) => [w.workerId, w.attempt]),
+      ),
+    ).toEqual({ a: 1, b: 2 });
+    expect(resumedParsed.workersStarted).toBe(3);
   });
 
   it("repairs tiny budgets and inactive tools instead of starting zero workers", async () => {
@@ -361,6 +596,7 @@ describe("delegate_research decomposition plan path", () => {
     );
     expect(JSON.parse(retry[0].content).workersStarted).toBe(1);
   });
+
 
   it("parallel read-only is safe-default off with per-worker scheduling state visible", async () => {
     const { delegateResearchImpl } = await import("./delegateResearch");
@@ -2054,5 +2290,46 @@ describe("fleet placement resident replicas before unloaded distinct models", ()
     );
     expect(picks).not.toContain("unloaded-large");
     clearLiveModels();
+  });
+});
+
+describe("delegate_research plan durable claim restart gap-C", () => {
+  it("duplicate plan after restart does not redispatch workers", async () => {
+    const plan = {
+      schemaVersion: 1,
+      objective: "Trace areas restart",
+      subtasks: [
+        { id: "a", objective: "Trace a restart", acceptanceCriteria: ["evidence"], dependencies: [], requiredReadCapabilities: ["read_file"], risk: "low", budget: { contextTokens: 8000, toolCalls: 8, timeSeconds: 300 } },
+        { id: "b", objective: "Trace b restart", acceptanceCriteria: ["evidence"], dependencies: ["a"], requiredReadCapabilities: ["read_file"], risk: "low", budget: { contextTokens: 8000, toolCalls: 8, timeSeconds: 300 } },
+      ],
+    };
+    const llm = {
+      title: "Fake", model: "fake", providerName: "ollama", apiBase: "http://localhost:11434", contextLength: 32768,
+      capabilities: { tools: true, uploadImage: false },
+      getConfigurationStatus: () => LLMConfigurationStatuses.VALID,
+      countTokens: (text: string) => Math.ceil(text.length / 4),
+      async *streamChat() {
+        yield { role: "assistant", content: "", toolCalls: [{ id: "call-1", type: "function", function: { name: "submit_result", arguments: JSON.stringify({ status: "blocked", summary: "", findings: [], filesRead: [], blockers: ["evidence unavailable"] }) } }] };
+        return { role: "assistant", content: "" };
+      },
+    };
+    const state = {
+      config: { modelsByRole: { chat: [llm] }, selectedModelByRole: { chat: llm }, experimental: { enableSubagentsPhaseA: true, enableDecompositionPlanning: true } },
+      sessionId: "s-dup-plan-restart-" + Math.random().toString(36).slice(2,10), toolCallId: "t-dup-plan-restart", abortSignal: new AbortController().signal,
+      onPartialOutput: () => undefined,
+      ide: { getWorkspaceDirs: async () => ["/tmp/ws"], readFile: async () => "line1\nline2", showToast: async () => "Deny" },
+      llm,
+    } as never;
+    vi.resetModules();
+    const { delegateResearchImpl } = await import("./delegateResearch");
+    const first = await delegateResearchImpl({ plan }, state);
+    expect(JSON.parse(first[0].content).workersStarted).toBe(1);
+    vi.resetModules();
+    const restarted = await import("./delegateResearch");
+    const second = await restarted.delegateResearchImpl({ plan }, { ...(state as any), toolCallId: "t-after-restart" });
+    const parsed = JSON.parse(second[0].content);
+    expect(parsed.runId).toBe(JSON.parse(first[0].content).runId);
+    expect(parsed.workersStarted).toBe(0);
+    expect(parsed.workers.map((w: any) => w.status)).toEqual(JSON.parse(first[0].content).workers.map((w: any) => w.status));
   });
 });

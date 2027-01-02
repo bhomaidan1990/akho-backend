@@ -13,8 +13,8 @@ import {
   sshEndpoint,
   tailscaleApprovalUrl,
   validateSsh,
-  watchOllamaSsh,
-} from "../main/ollamaSsh.ts";
+  watchInferenceSsh,
+} from "../main/inferenceSsh.ts";
 import {
   appConfigYaml,
   harvestCustomModels,
@@ -132,13 +132,13 @@ test(
     const upPort = server.address().port;
     const models = async (url) => (url === sshEndpoint(upPort) ? ["m1"] : null);
     const states = { up: [], down: [] };
-    const up = watchOllamaSsh(
+    const up = watchInferenceSsh(
       { mode: "existing", localPort: upPort },
       new Set(),
       models,
       (status) => states.up.push(status.state),
     );
-    const down = watchOllamaSsh(
+    const down = watchInferenceSsh(
       { mode: "existing", localPort: 9 },
       new Set(),
       models,
@@ -238,7 +238,7 @@ test(
     });
     const ready = Promise.withResolvers();
     let args;
-    const tunnel = watchOllamaSsh(
+    const tunnel = watchInferenceSsh(
       gpu,
       new Set([11434]),
       async () => ["qwen"],
@@ -285,8 +285,8 @@ test(
     const ready = Promise.withResolvers();
     const models = t.mock.fn(async () => ["qwen"]);
     models.mock.mockImplementationOnce(async () => null);
-    const tunnel = watchOllamaSsh(
-      { ...gpu, remotePort: 11435, startOllama: true },
+    const tunnel = watchInferenceSsh(
+      { ...gpu, remotePort: 11435, provider: "ollama", startOllama: true },
       new Set([11434]),
       models,
       (status) => {
@@ -327,7 +327,7 @@ test("overlapping SSH test clicks share one probe", async (t) => {
   const slow = Promise.withResolvers();
   const models = t.mock.fn(() => slow.promise);
   models.mock.mockImplementationOnce(async () => ["qwen"]);
-  const tunnel = watchOllamaSsh(
+  const tunnel = watchInferenceSsh(
     { mode: "existing", localPort: server.address().port },
     new Set(),
     models,
@@ -354,7 +354,7 @@ test(
   { timeout: 15000 },
   async (t) => {
     const launched = Promise.withResolvers();
-    const tunnel = watchOllamaSsh(
+    const tunnel = watchInferenceSsh(
       gpu,
       new Set(),
       async () => null,
@@ -385,7 +385,7 @@ test("manual conflicts never switch ports and existing tunnels never launch SSH"
   const launch = t.mock.fn();
   const check = async (ssh) => {
     const ready = Promise.withResolvers();
-    const tunnel = watchOllamaSsh(
+    const tunnel = watchInferenceSsh(
       ssh,
       new Set(),
       async (url) => (url === sshEndpoint(localPort) ? [] : null),
@@ -1272,7 +1272,7 @@ async function waitForStatus(tunnel, predicate, timeoutMs = 2000) {
 
 test("SSH Tailscale auth check fails visibly instead of retrying forever", async (t) => {
   let launches = 0;
-  const tunnel = watchOllamaSsh(
+  const tunnel = watchInferenceSsh(
     gpu,
     new Set(),
     async () => null,
@@ -1323,7 +1323,7 @@ test("SSH Tailscale approval URL is exposed validated, raw stderr hidden", async
     undefined,
   );
   let child;
-  const tunnel = watchOllamaSsh(
+  const tunnel = watchInferenceSsh(
     gpu,
     new Set(),
     async () => null,
@@ -1356,7 +1356,7 @@ test("SSH Tailscale approval URL is exposed validated, raw stderr hidden", async
 });
 
 test("SSH permission denied and silent timeout are classified", async (t) => {
-  const denied = watchOllamaSsh(
+  const denied = watchInferenceSsh(
     gpu,
     new Set(),
     async () => null,
@@ -1381,7 +1381,7 @@ test("SSH permission denied and silent timeout are classified", async (t) => {
   );
 
   let killed = false;
-  const silent = watchOllamaSsh(
+  const silent = watchInferenceSsh(
     gpu,
     new Set(),
     async () => null,
@@ -1398,7 +1398,7 @@ test("SSH permission denied and silent timeout are classified", async (t) => {
 
 test("disconnect during SSH connecting cleans up and retry can succeed", async (t) => {
   let killed = false;
-  const first = watchOllamaSsh(
+  const first = watchInferenceSsh(
     gpu,
     new Set(),
     async () => null,
@@ -1412,7 +1412,7 @@ test("disconnect during SSH connecting cleans up and retry can succeed", async (
 
   const server = createServer((socket) => socket.end());
   t.after(() => server.close());
-  const retry = watchOllamaSsh(
+  const retry = watchInferenceSsh(
     gpu,
     new Set(),
     async () => ["qwen"],
@@ -1435,7 +1435,7 @@ test("Ollama probe timeout is offline, distinct from SSH auth failure", async (t
   const server = createServer((socket) => socket.end());
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   t.after(() => server.close());
-  const tunnel = watchOllamaSsh(
+  const tunnel = watchInferenceSsh(
     { mode: "existing", localPort: server.address().port },
     new Set(),
     () => new Promise(() => {}),
@@ -1577,6 +1577,7 @@ test("validateSsh generic provider, startOllama only for legacy", () => {
     validateSsh({ ...gpu, provider: "ollama", startOllama: true }).startOllama,
     true,
   );
+  assert.equal(validateSsh({ ...gpu, startOllama: true }).startOllama, false);
   assert.throws(
     () => validateSsh({ ...gpu, provider: "bogus" }),
     /provider must be/,
