@@ -1,4 +1,9 @@
 import { assertValidTaskGraph } from "./graph";
+import { createTaskLedger, type EvidenceItem, type TaskLedger } from "./ledger";
+import {
+  projectProgressLedgerFromJournal,
+  type ProgressLedger,
+} from "./ledgerProjection";
 import type { AgentTask } from "./types";
 import {
   validateDecompositionPlan,
@@ -115,12 +120,19 @@ export interface PlanActCallerInput {
   parentSignal?: AbortSignal;
   onRepairHistory?: (entry: RepairHistoryEntry) => void;
   onState?: (records: SubtaskExecutionRecord[]) => void;
+  ledger?: {
+    facts?: EvidenceItem[];
+    unknowns?: string[];
+    assumptions?: EvidenceItem[];
+    constraints?: string[];
+  };
 }
 
 export interface PlanActCallerSubmission {
   runId: string;
   duplicate: boolean;
   promise: Promise<SequentialExecutionResult>;
+  ledger?: TaskLedger;
 }
 
 export interface PlanActCaller {
@@ -214,6 +226,25 @@ export class PlanExecutionService implements PlanActCaller {
       });
       return { runId: input.runId, duplicate: false, promise };
     }
+    const ledger = createTaskLedger({
+      runId: input.runId,
+      planId: validation.planHash,
+      planVersion,
+      facts: input.ledger?.facts,
+      unknowns: input.ledger?.unknowns,
+      assumptions: input.ledger?.assumptions,
+      constraints: input.ledger?.constraints,
+      taskGraph: validation.plan.subtasks.map((task) => ({
+        id: task.id,
+        title: task.objective,
+        prompt: task.objective,
+        dependencies: [...task.dependencies],
+        acceptanceCriteria: [...task.acceptanceCriteria],
+        requiredCapabilities: [...task.requiredReadCapabilities],
+        kind: task.kind,
+        status: "pending" as const,
+      })),
+    });
     let journalError: string | undefined;
     let journalEvents: WorkerEvent[] = [];
     if (this.deps.journal) {
@@ -258,7 +289,7 @@ export class PlanExecutionService implements PlanActCaller {
             planHash: validation.planHash,
           });
           this.runs.set(input.idempotencyKey, { runId, promise });
-          return { runId, duplicate: true, promise };
+          return { runId, duplicate: true, promise, ledger };
         }
       } catch (error) {
         journalError = error instanceof Error ? error.message : String(error);
@@ -372,15 +403,27 @@ export class PlanExecutionService implements PlanActCaller {
           journalError = error instanceof Error ? error.message : String(error);
         }
       }
-      return journalError
-        ? {
-            ...result,
-            notice: `${result.notice} Plan execution journal degraded: ${journalError}`,
-          }
-        : result;
+      const progress = this.progressLedger(input.runId);
+      const stallNotice = progress?.stall.stalled
+        ? ` Stall detected deterministically (${progress.stall.signals
+            .map((signal) => signal.kind)
+            .join(
+              ", ",
+            )}); measurable progress ${progress.measurableProgress.completedTasks}/${progress.measurableProgress.totalTasks} tasks, ${progress.measurableProgress.evidenceItems} evidence items. Recovery: replan.`
+        : "";
+      const notice = `${result.notice}${stallNotice}${
+        journalError ? ` Plan execution journal degraded: ${journalError}` : ""
+      }`;
+      return notice === result.notice ? result : { ...result, notice };
     });
     this.runs.set(input.idempotencyKey, { runId: input.runId, promise });
-    return { runId: input.runId, duplicate: false, promise };
+    return { runId: input.runId, duplicate: false, promise, ledger };
+  }
+
+  progressLedger(runId: string): ProgressLedger | undefined {
+    return this.deps.journal
+      ? projectProgressLedgerFromJournal(this.deps.journal, runId)
+      : undefined;
   }
 
   private journalRepairHistory(runId: string): RepairHistoryEntry[] {

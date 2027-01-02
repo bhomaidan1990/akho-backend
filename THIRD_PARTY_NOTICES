@@ -1,0 +1,8 @@
+Third-party notices
+
+Magentic-One TaskLedger and ProgressLedger design concept (Stage 3, issue #100)
+- Upstream: microsoft/autogen at commit 8390985108cb1e3881f5f7297765758d8ad2540c
+- Paths consulted: python/packages/autogen-agentchat/src/autogen_agentchat/teams/_group_chat/_magentic_one/_magentic_one_orchestrator.py, python/packages/autogen-agentchat/tests/test_magentic_one_group_chat.py, python/docs/src/user-guide/agentchat-user-guide/magentic-one.md
+- License: code MIT (LICENSE-CODE), documentation CC-BY-4.0 (LICENSE)
+- Use in Akho: concept port only. No upstream code, prompts, or text copied. Akho-native TypeScript in modules/orchestration/ledger.ts, ledgerProjection.ts, and stallDetection.ts. No upstream runtime or dependency added.
+- Akho proprietary license in LICENSE is unchanged and applies to Akho code.
