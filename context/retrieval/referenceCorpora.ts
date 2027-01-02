@@ -110,17 +110,21 @@ export function referenceIndexDirectory(localPathValue: string): string | undefi
   return localPathToUri(path.resolve(localPathValue));
 }
 
-function stableIndexTag(
-  branch: string,
-  commit: string,
-  includePaths: string[] | undefined,
-): string {
-  const branchHash = createHash("sha256").update(branch).digest("hex").slice(0, 12);
+export function pinnedCorpusIndexTag(
+  commitValue: string,
+  includePathsValue?: unknown,
+): string | undefined {
+  const commit = typeof commitValue === "string" ? commitValue.toLowerCase() : "";
+  if (!/^[a-f0-9]{40}$/.test(commit)) return undefined;
+  const includePaths = normalizeReferenceIncludePaths(includePathsValue);
+  if (includePathsValue !== undefined && includePaths === undefined) {
+    return undefined;
+  }
   const scopeHash = createHash("sha256")
     .update(JSON.stringify(includePaths ?? ["*"]))
     .digest("hex")
     .slice(0, 12);
-  return `ref-${branchHash}-${commit}-${scopeHash}`;
+  return `ref-${commit}-${scopeHash}`;
 }
 
 function cleanLabel(value: unknown, maxLength: number): string | undefined {
@@ -222,11 +226,10 @@ async function resolveOne(
       commit: headResult.stdout.toLowerCase(),
       license: cleanLabel(configured.license, 80)!,
       branch: branchResult?.stdout || "DETACHED",
-      indexTag: stableIndexTag(
-        branchResult?.stdout || "DETACHED",
-        headResult.stdout.toLowerCase(),
+      indexTag: pinnedCorpusIndexTag(
+        headResult.stdout,
         includePaths,
-      ),
+      )!,
     },
   };
 }
