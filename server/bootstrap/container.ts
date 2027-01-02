@@ -306,6 +306,7 @@ export function createBackendServer(options: ServerOptions) {
       child: ChildProcess;
       localPort: number;
       models: string[];
+      modelIdentities?: unknown[];
       machine: SshMachine;
     }
   >();
