@@ -108,7 +108,7 @@ function evidenceGroup(
   });
   if (!path || lineNumbers.length === 0) return undefined;
 
-  const snippet = lineValues.slice(0, 12).join("\\n").slice(0, 900);
+  const snippet = lineValues.slice(0, 12).join("\n").slice(0, 900);
   if (!snippet.trim()) return undefined;
   return {
     path,
@@ -138,7 +138,7 @@ function evidenceGroups(item: ContextItem, directory: string): SearchGroup[] {
     if (!snippet.trim()) return [];
     const group = evidenceGroup(
       relativePath,
-      snippet.split("\\n"),
+      snippet.split("\n"),
       uri,
     );
     return group ? [group] : [];
