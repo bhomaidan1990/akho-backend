@@ -933,7 +933,7 @@ export class SequentialPlanExecutor {
           inputArtifacts: attemptSubtask.files ?? [],
           contextBudget: attemptSubtask.budget.contextTokens,
           requiredCapabilities: attemptSubtask.requiredReadCapabilities,
-          allowedTools: [...attemptSubtask.requiredReadCapabilities, ...attemptSubtask.writeCapabilities],
+          allowedTools: [...new Set([...attemptSubtask.requiredReadCapabilities, ...attemptSubtask.writeCapabilities])],
           outputSchema: { type: "worker-result", schemaVersion: 1 },
           timeout: attemptSubtask.budget.timeSeconds,
         });
