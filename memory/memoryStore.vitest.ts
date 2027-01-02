@@ -257,7 +257,8 @@ describe("MemoryStore", () => {
     );
     expect(store.list()).toEqual([]);
     await send("We use npm.");
-    const id = store.list()[0].id;
+    const original = store.list()[0];
+    const id = original.id;
     await send("We use npm");
     await send("Actually, we use pnpm.");
     const corrected = store.list()[0];
@@ -270,7 +271,11 @@ describe("MemoryStore", () => {
       }),
     );
     expect(corrected.id).not.toBe(id);
-    expect(store.recall("npm", { asOf: store.list(undefined, "workspace", corrected.validFrom!)[0]?.validFrom ?? 0 })).toHaveLength(0);
+    expect(store.list(undefined, "workspace", original.validFrom!)).toEqual([
+      expect.objectContaining({ id, text: "we use npm" }),
+    ]);
+    expect(store.recall("npm", { asOf: original.validFrom! }).map(({ id: factId }) => factId)).toContain(id);
+    expect(store.recall("npm")).toHaveLength(0);
     expect(recalledMemory(await send("How is the weather?"))).toEqual([]);
     const question = "Which package manager?";
     const { userMessage } = convertToolCallStatesToSystemCallsAndOutput(
