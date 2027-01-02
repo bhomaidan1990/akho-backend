@@ -22,11 +22,11 @@ import {
 } from "../tools/implementations/memory";
 import * as paths from "../util/paths";
 import historyManager from "../util/history";
+import { assembleChatContext } from "../context/defaultContextPorts";
 import {
-  assembleChatContext,
   MEMORY_EMBED_TIMEOUT_MS,
   recalledMemory,
-} from "./contextAssembly";
+} from "../modules/context/assembly";
 import { detectSecret, getMemoryStore, MemoryStore } from "./memoryStore";
 
 describe("MemoryStore", () => {

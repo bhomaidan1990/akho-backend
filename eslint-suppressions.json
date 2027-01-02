@@ -1,0 +1,21 @@
+{
+  "server/bootstrap/container.ts": {
+    "max-lines-per-function": {
+      "count": 1
+    }
+  },
+  "server/bootstrap/httpServices.ts": {
+    "complexity": {
+      "count": 1
+    },
+    "max-depth": {
+      "count": 1
+    },
+    "max-lines-per-function": {
+      "count": 2
+    },
+    "max-statements": {
+      "count": 1
+    }
+  }
+}

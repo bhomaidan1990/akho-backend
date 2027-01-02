@@ -833,7 +833,10 @@ test("backend server health, auth, workspace files, websocket streamChat", async
       }),
       403,
     );
-    assert.equal(await rejectWs({}, ["akho.v1", bearerProtocol]), 401);
+    assert.equal(await rejectWs({}, ["akho.v1", bearerProtocol]), 101);
+    const wrongBearer =
+      "akho.bearer." + Buffer.from("wrong-token").toString("base64url");
+    assert.equal(await rejectWs({}, ["akho.v1", wrongBearer]), 401);
     assert.equal(await rejectWs({ authorization: "Bearer test-token" }), 101);
     const file = await (
       await fetch(`${base}/api/workspaces/${id}/file?path=a.txt`, {
