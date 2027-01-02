@@ -45,6 +45,8 @@ export function resolveAutoCompactSettings(
 // Recompute share against current effective window, stored percent goes stale.
 export function shouldAutoCompact(args: {
   contextPercentage: number | undefined;
+  usedTokens?: number;
+  currentWindow?: number;
   settings: AutoCompactSettings;
   historyLength: number;
   messagesSinceSummary: number;
@@ -52,13 +54,15 @@ export function shouldAutoCompact(args: {
   if (!args.settings.enabled) {
     return false;
   }
-  if (args.contextPercentage === undefined) {
-    return false;
-  }
+  const percentage =
+    args.usedTokens !== undefined && args.currentWindow !== undefined && Number.isFinite(args.usedTokens) && args.usedTokens >= 0 && Number.isSafeInteger(args.currentWindow) && args.currentWindow > 0
+      ? args.usedTokens / args.currentWindow
+      : args.contextPercentage;
+  if (percentage === undefined || !Number.isFinite(percentage)) return false;
   if (args.historyLength < 4 || args.messagesSinceSummary < 4) {
     return false;
   }
-  return args.contextPercentage >= args.settings.threshold;
+  return percentage >= args.settings.threshold;
 }
 
 export function effectiveContextPercentage(args: {
@@ -72,6 +76,7 @@ export function effectiveContextPercentage(args: {
       }
     | undefined;
   currentWindow: number | undefined;
+  storedWindow?: number;
 }): number | undefined {
   const { breakdown, currentWindow } = args;
   if (
@@ -85,6 +90,8 @@ export function effectiveContextPercentage(args: {
       (breakdown.outputReserve ?? 0);
     return required / currentWindow;
   }
+  if (args.storedWindow && currentWindow && args.storedWindow !== currentWindow) return undefined;
+  if (breakdown?.contextLength && currentWindow && breakdown.contextLength !== currentWindow) return undefined;
   return args.storedPercentage;
 }
 

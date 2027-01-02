@@ -40,14 +40,12 @@ export function sanitizeAssistantText(text: string): string {
     // Fragment left when a marker was split across chunks or parts:
     // the first piece ended in a partial marker, this piece starts
     // with the rest of it.
-    .replace(/^CALLS\][A-Za-z0-9_.-]*\]/, "")
+    .replace(/^\/?CALLS\](?:[A-Za-z0-9_.-]*\])?/, "")
     .replace(/^TOOL_CALLS\][A-Za-z0-9_.-]*\]/, "")
     .replace(/^tool\]/, "")
     // Partial marker at the end of a chunk or stored message.
-    .replace(
-      /\[(?:T(?:O(?:O(?:L(?:_(?:C(?:A(?:L(?:L(?:S)?)?)?)?)?)?)?)?)?)?$/,
-      "",
-    )
+    .replace(/\[\/?(?:T(?:O(?:O(?:L(?:_(?:C(?:A(?:L(?:L(?:S)?)?)?)?)?)?)?)?)?)?$/, "")
+    .replace(/\[(?:A(?:R(?:G(?:S)?)?)?)?$/, "")
     .replace(/\[TOOL_CALLS\]\s*[A-Za-z0-9_.-]*$/, "");
 
   const isPayloadStart = (at: number): boolean =>
@@ -89,12 +87,13 @@ export function sanitizeAssistantText(text: string): string {
   // when it carries a call identity, the same keys the streaming
   // parser accepts. Ordinary JSON examples stay verbatim. A
   // truncated payload counts only with a call identity hint.
-  const callKeys = ["name", "tool_name", "TOOL_NAME", "server_id"];
-  const hasCallKeys = (value: unknown): boolean =>
-    typeof value === "object" &&
-    value !== null &&
-    !Array.isArray(value) &&
-    callKeys.some((key) => Object.prototype.hasOwnProperty.call(value, key));
+  const hasCallKeys = (value: unknown): boolean => {
+    if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+    const v = value as Record<string, unknown>;
+    const identity = ["name", "tool_name", "TOOL_NAME"].some((k) => typeof v[k] === "string");
+    const args = ["arguments", "args", "parameters", "input"].some((k) => k in v);
+    return identity && (args || typeof v.server_id === "string");
+  };
   const isToolCallPayload = (at: number, end: number): boolean => {
     try {
       const parsed: unknown = JSON.parse(out.slice(at, end));
@@ -102,9 +101,8 @@ export function sanitizeAssistantText(text: string): string {
         ? parsed.length > 0 && parsed.every(hasCallKeys)
         : hasCallKeys(parsed);
     } catch {
-      return /"(?:name|tool_name|TOOL_NAME|server_id)"\s*:/.test(
-        out.slice(at, end),
-      );
+      const s = out.slice(at, end);
+      return /"(?:name|tool_name|TOOL_NAME)"\s*:/.test(s) && /"(?:arguments|args|parameters|input|server_id)"\s*:/.test(s);
     }
   };
 
