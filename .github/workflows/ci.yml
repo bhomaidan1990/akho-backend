@@ -26,10 +26,10 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: bhomaidan1990/akho-plugins
-          ref: dd964bfb2269dc8b1507907a9c1ebe61832114ae
+          ref: d622f671cb8dc0f1d7907bbce912d742c2e11c90
           path: .ci/akho-plugins
       - run: node scripts/check-plugin-pin.mjs && node --test scripts/check-plugin-pin.test.mjs
-      - run: test "$(git -C .ci/akho-plugins rev-parse HEAD)" = "dd964bfb2269dc8b1507907a9c1ebe61832114ae"
+      - run: test "$(git -C .ci/akho-plugins rev-parse HEAD)" = "d622f671cb8dc0f1d7907bbce912d742c2e11c90"
       - run: npm run test:host
       - run: npx vitest run tools/readSkillCatalog.vitest.ts modules/context/assembly.vitest.ts
         env:
@@ -43,6 +43,6 @@ jobs:
           curl -fsS http://127.0.0.1:18080/healthz
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/api/workspaces)" = "401"
           curl -fsS -H "Authorization: Bearer ci-token" http://127.0.0.1:18080/api/workspaces
-          test "$(docker exec akho-backend-ci printenv AKHO_PLUGINS_SHA)" = "dd964bfb2269dc8b1507907a9c1ebe61832114ae"
+          test "$(docker exec akho-backend-ci printenv AKHO_PLUGINS_SHA)" = "d622f671cb8dc0f1d7907bbce912d742c2e11c90"
           test "$(docker exec akho-backend-ci printenv AKHO_PLUGINS_VERSION)" = "0.1.1"
           docker rm -f akho-backend-ci
