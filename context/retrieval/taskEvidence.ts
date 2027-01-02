@@ -410,14 +410,14 @@ function indexedReferenceEvidence(
 }
 
 function pinnedFallbackEvidence(
-  item: ContextItem,
+  item: ContextItem | undefined,
   corpora: PinnedReferenceConfig[],
 ): Array<{
   corpus: PinnedReferenceConfig;
   branch: string;
   groups: SearchGroup[];
 }> {
-  if (item.name !== "Pinned repository references (keyword fallback)") {
+  if (!item || item.name !== "Pinned repository references (keyword fallback)") {
     return [];
   }
   const sections = item.content.split(/\n{2,}(?=## )/);
@@ -477,31 +477,37 @@ async function verifyRepositoryGroups(
   if (!/^[a-f0-9]{40}$/i.test(commit)) return undefined;
   const read = readFile;
   if (!read) return undefined;
-  const verifiedGroups: SearchGroup[] = [];
   const hashes = new Map<string, string>();
-  await Promise.all(groups.slice(0, MAX_RESULTS_PER_REPOSITORY).map(async (group) => {
-    try {
-      const currentContent = await withTimeout(
-        read(group.uri),
-        SEARCH_TIMEOUT_MS,
-        "",
-      );
-      if (typeof currentContent !== "string" || currentContent.length === 0) return;
-      const verified = verifyGroupAgainstCurrentFile(group, currentContent);
-      if (!verified) return;
-      hashes.set(
-        group.path,
-        createHash("sha256").update(currentContent).digest("hex"),
-      );
-      verifiedGroups.push(verified);
-    } catch {
-      // Unreadable or stale files are not eligible as pre-dispatch evidence.
-    }
-  }));
-  if (!verifiedGroups.length) return undefined;
-  verifiedGroups.sort(
-    (left, right) => left.startLine - right.startLine || left.path.localeCompare(right.path),
+  const verifiedResults = await Promise.all(
+    groups.slice(0, MAX_RESULTS_PER_REPOSITORY).map(async (group) => {
+      try {
+        const currentContent = await withTimeout(
+          read(group.uri),
+          SEARCH_TIMEOUT_MS,
+          "",
+        );
+        if (typeof currentContent !== "string" || currentContent.length === 0) {
+          return undefined;
+        }
+        const verified = verifyGroupAgainstCurrentFile(group, currentContent);
+        if (!verified) return undefined;
+        return {
+          group: verified,
+          digest: createHash("sha256").update(currentContent).digest("hex"),
+        };
+      } catch {
+        // Unreadable or stale files are not eligible as pre-dispatch evidence.
+        return undefined;
+      }
+    }),
   );
+  const verifiedGroups = verifiedResults.flatMap((result) =>
+    result ? [result.group] : [],
+  );
+  for (const result of verifiedResults) {
+    if (result) hashes.set(result.group.path, result.digest);
+  }
+  if (!verifiedGroups.length) return undefined;
   return {
     kind,
     repository,
@@ -619,38 +625,31 @@ export async function prefetchTaskEvidence(
     if (evidence) sources.push(evidence);
   }
 
+  const pinnedFallback = items.find(
+    (item) => item.name === "Pinned repository references (keyword fallback)",
+  );
   for (const corpus of references) {
-    const indexedGroups = items.flatMap((item) =>
+    const corpusItems = items.filter((item) =>
+      itemLineRange(item.name, true)?.referenceName?.toLowerCase() ===
+      corpus.name.toLowerCase(),
+    );
+    const indexedGroups = corpusItems.flatMap((item) =>
       indexedReferenceEvidence(item, corpus),
     );
-    const indexedBranch = items
-      .filter((item) => isReferenceItem(item))
+    const indexedBranch = corpusItems
       .map((item) =>
         item.content.match(/^branch:\s+([^;\n]+)/m)?.[1]?.trim(),
       )
       .find((branch) => !!branch);
-    const indexedTag = items
-      .filter((item) => isReferenceItem(item) && item.content.includes("License: " + corpus.license))
+    const indexedTag = corpusItems
       .map((item) => item.description.match(/(?:^| · )(ref-[^ ·]+)/)?.[1])
       .find((tag) => !!tag);
-
+    const fallbackResults = pinnedFallbackEvidence(pinnedFallback, [corpus]);
     const referenceGroups = indexedGroups.length
       ? indexedGroups
-      : pinnedFallbackEvidence(
-          items.find(
-            (item) => item.name === "Pinned repository references (keyword fallback)",
-          ) as ContextItem,
-          [corpus],
-        ).flatMap((result) => result.groups);
+      : fallbackResults.flatMap((result) => result.groups);
     const referenceBranch =
-      indexedBranch ??
-      pinnedFallbackEvidence(
-        items.find(
-          (item) => item.name === "Pinned repository references (keyword fallback)",
-        ) as ContextItem,
-        [corpus],
-      )[0]?.branch ??
-      "detached";
+      indexedBranch ?? fallbackResults[0]?.branch ?? "detached";
     const evidence = await verifyRepositoryGroups(
       "reference",
       corpus.repositoryUrl,
