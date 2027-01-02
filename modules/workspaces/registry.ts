@@ -1,14 +1,19 @@
 import {
   existsSync,
-  readdirSync,
   readFileSync,
   realpathSync,
+  readdirSync,
   statSync,
   writeFileSync,
 } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 
 import { workspaceIdForPath } from "../../shared/contracts/workspaceId";
+
+export interface WorkspaceRegistryPort {
+  list(): WorkspaceEntry[];
+  get(id: string): WorkspaceEntry | undefined;
+}
 
 export interface WorkspaceEntry {
   id: string;
@@ -21,12 +26,12 @@ export interface WorkspaceEntry {
 export const HOST_WARNING =
   "This stack can read and write the whole mounted host filesystem. Opening a folder makes it writable by the agent wherever your OS user permissions allow, including system folders and SSH keys under your home. Only open folders you trust the agent to modify.";
 
-export function isUnder(root: string, target: string): boolean {
+function isUnder(root: string, target: string): boolean {
   const rel = relative(root, target);
   return rel === "" || (!rel.startsWith(".." + sep) && rel !== "..");
 }
 
-export function folderAccessError(error: unknown, hostPath: string): Error {
+function folderAccessError(error: unknown, hostPath: string): Error {
   const code = (error as NodeJS.ErrnoException)?.code;
   if (code === "ENOENT") return new Error(`Folder does not exist: ${hostPath}`);
   if (code === "EACCES" || code === "EPERM")
