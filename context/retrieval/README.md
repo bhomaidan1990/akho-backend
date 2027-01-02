@@ -74,3 +74,32 @@ node backend/context/retrieval/benchmark/evaluate.mjs /tmp/retrieval-cases.jsonl
 It reports Hit@K, micro Recall@K, and MRR@K overall and by taskType. If paired downstream outcomes are present, it also reports task-success rates for legacy and listwise context. Hit@K is the number of queries with at least one expected path in the first K results; Recall@K is the total number of expected paths found divided by the total number of expected paths; MRR@K averages the reciprocal rank of the first expected path, using zero for misses.
 
 Keep the generated JSONL, pinned base/target SHAs, model identifiers, embedding/index configuration, and benchmark report together. The original 120-query aggregate in the PR description is an initial experiment, not a result independently reproduced by this evaluator; rerun the procedure above before using it as a release-quality claim.
+
+
+## Explicit pinned reference repositories
+
+Cross-repository context can include a small set of user-approved local Git checkouts. This is separate from the active workspace and is disabled unless `experimental.referenceCorpora` is configured.
+
+Example:
+
+```yaml
+experimental:
+  referenceCorpora:
+    - name: "Approved vision reference"
+      repositoryUrl: "https://github.com/example/vision-reference.git"
+      localPath: "/home/user/references/vision-reference"
+      commit: "0123456789abcdef0123456789abcdef01234567"
+      license: "Apache-2.0"
+      includePaths:
+        - "docs/"
+        - "src/architecture/"
+      refreshPolicy: "manual"
+```
+
+Each entry is bound to an exact 40-character commit, the canonical HTTPS origin, a clean working tree, and its declared license. The optional `includePaths` list is a set of root-relative directories (not file paths or glob expressions); omit it to permit the complete checkout subject to the normal global indexing/security exclusions. Up to 16 repositories and 16 directory scopes per repository are accepted.
+
+The first metadata inspection or source search outside the active workspace triggers the desktop's existing read-only external-root approval prompt. Denial prevents inspection, search, and indexing. Approval is limited to that root for the lifetime of the IDE process; it does not grant writes. The implementation uses bounded, fixed-argv Git and ripgrep commands, not model-supplied shell strings.
+
+Retrieval skips a configured checkout when its origin or commit differs, its worktree is dirty, or the host approval is unavailable. Manual refresh rechecks the pin before and after indexing, never clones/fetches/pulls/checks out, and bypasses the remote index cache. A refresh refuses to preempt an active workspace indexing run. A local-only refresh can be cancelled by corpus path and run mode even if the configured pin changes while it is running.
+
+Results retain repository URL, exact commit, relative path, line range, and license. They are labelled external advisory evidence and are not project instructions. Search/index failures are isolated per corpus; omitted directory scopes and failures are surfaced rather than silently treated as misses.

@@ -33,13 +33,14 @@ export class ChunkCodebaseIndex implements CodebaseIndex {
     results: RefreshIndexResults,
     markComplete: MarkCompleteCallback,
     repoName: string | undefined,
+    options?: { localOnly?: boolean },
   ): AsyncGenerator<IndexingProgressUpdate, any, unknown> {
     const db = await SqliteDb.get();
     await this.createTables(db);
     const tagString = tagToString(tag);
 
     // Check the remote cache
-    if (this.continueServerClient.connected) {
+    if (this.continueServerClient.connected && !options?.localOnly) {
       try {
         const keys = results.compute.map(({ cacheKey }) => cacheKey);
         const resp = await this.continueServerClient.getFromIndexCache(

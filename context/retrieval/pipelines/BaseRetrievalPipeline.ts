@@ -53,6 +53,8 @@ export interface RetrievalPipelineRunArguments {
   tags: BranchAndDir[];
   filterDirectory?: string;
   includeEmbeddings: boolean;
+  /** Only run indexed FTS/vector retrieval, excluding workspace-only hints/tools. */
+  indexOnly?: boolean;
 }
 
 export interface IRetrievalPipeline {
