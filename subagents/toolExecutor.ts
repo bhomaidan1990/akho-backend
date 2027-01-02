@@ -1,3 +1,4 @@
+import { realpath } from "node:fs/promises";
 import * as path from "node:path";
 
 import type { ContextItem, Tool, ToolExtras } from "..";
@@ -16,6 +17,7 @@ import { grepSearchImpl } from "../tools/implementations/grepSearch";
 import { lsToolImpl } from "../tools/implementations/lsTool";
 import { readFileImpl } from "../tools/implementations/readFile";
 import { readFileRangeImpl } from "../tools/implementations/readFileRange";
+import { hostPathToContainerPath } from "../util/pathResolver";
 
 import {
   raceAbort,
@@ -81,11 +83,36 @@ function normalized(value: string): string {
  * a Windows drive or UNC path, or contains a traversal segment.
  * Workers may only use workspace-relative paths.
  */
+function hasEncodedTraversal(value: string): boolean {
+  let decoded = value;
+  for (let round = 0; round < 3; round++) {
+    let next: string;
+    try {
+      next = decodeURIComponent(decoded);
+    } catch {
+      return /%(2e|2f|5c)/i.test(decoded);
+    }
+    if (next === decoded) return false;
+    decoded = next;
+    const v = normalized(decoded.trim());
+    if (
+      v.startsWith("/") ||
+      v.startsWith("~") ||
+      /^[a-zA-Z]:/.test(v) ||
+      v.split("/").includes("..")
+    ) {
+      return true;
+    }
+  }
+  return /%(2e|2f|5c)/i.test(decoded);
+}
+
 export function isOutsideWorkspacePath(value: string): boolean {
   const v = normalized(value.trim());
   return (
     v.length === 0 ||
-    v.includes("\0") ||
+    /[\u0000-\u001f\u007f]/.test(v) ||
+    hasEncodedTraversal(v) ||
     v.startsWith("/") || // Unix absolute, and UNC after normalization (//server/share)
     v.startsWith("~") || // home-relative
     /^[a-zA-Z]:/.test(v) || // Windows drive-letter, absolute or drive-relative (C:\x, C:/x, C:x)
@@ -139,6 +166,45 @@ export function resolvesInsideWorkspace(
   });
 }
 
+const WORKER_ARG_KEYS: Record<string, readonly string[]> = {
+  ls: [
+    "dirPath",
+    "recursive",
+    "directoriesOnly",
+    "pattern",
+    "offset",
+    "limit",
+  ],
+  grep_search: [
+    "query",
+    "pattern",
+    "search",
+    "text",
+    "q",
+    "filepath",
+    "splitByFile",
+  ],
+  file_glob_search: ["pattern"],
+  read_file: ["filepath"],
+  read_file_range: ["filepath", "startLine", "endLine"],
+};
+
+// Only declared read arguments reach an implementation; indirect MCP,
+// write, command, and nested-delegation keys are stripped here.
+export function sanitizeWorkerArgs(
+  toolName: string,
+  args: Record<string, unknown>,
+): Record<string, unknown> {
+  const keys = WORKER_ARG_KEYS[toolName] ?? [];
+  const safe: Record<string, unknown> = {};
+  for (const key of keys) {
+    if (args && Object.prototype.hasOwnProperty.call(args, key)) {
+      safe[key] = args[key];
+    }
+  }
+  return safe;
+}
+
 export function guardWorkerArgs(
   toolName: string,
   args: Record<string, unknown>,
@@ -146,6 +212,9 @@ export function guardWorkerArgs(
 ): string | undefined {
   if (toolName === "file_glob_search") {
     const pattern = args.pattern;
+    if (pattern !== undefined && typeof pattern !== "string") {
+      return `Blocked: tool "${toolName}" pattern must be a string. Read-only workers fail closed on non-string paths.`;
+    }
     if (
       typeof pattern === "string" &&
       pattern &&
@@ -163,6 +232,9 @@ export function guardWorkerArgs(
         : ["filepath", "dirPath"];
   for (const key of pathKeys) {
     const value = args[key];
+    if (value !== undefined && typeof value !== "string") {
+      return `Blocked: tool "${toolName}" ${key} must be a string. Read-only workers fail closed on non-string paths.`;
+    }
     if (
       typeof value === "string" &&
       value &&
@@ -239,6 +311,40 @@ function renderItems(items: ContextItem[]): string {
   );
 }
 
+export async function workerPathEscapesWorkspace(
+  value: string,
+  workspaceDirs: string[],
+): Promise<boolean> {
+  if (!value || value === ".") return false;
+  const roots: string[] = [];
+  for (const dir of workspaceDirs) {
+    const root = workspaceFsPath(dir);
+    for (const candidate of [root, hostPathToContainerPath(root)]) {
+      if (!candidate) continue;
+      try {
+        const resolved = await realpath(candidate);
+        if (!roots.includes(resolved)) roots.push(resolved);
+      } catch {
+        // Root not visible from this process; lexical checks remain.
+      }
+    }
+  }
+  let escaped = false;
+  for (const root of roots) {
+    let target: string;
+    try {
+      target = await realpath(path.resolve(root, normalized(value.trim())));
+    } catch {
+      continue;
+    }
+    if (target === root || target.startsWith(root + path.sep)) {
+      return false;
+    }
+    escaped = true;
+  }
+  return escaped;
+}
+
 export function createWorkerToolExecutor(
   extras: ToolExtras,
 ): WorkerToolExecutor {
@@ -269,9 +375,22 @@ export function createWorkerToolExecutor(
       }
       // String checks still apply when workspace dirs are unavailable.
     }
-    const blocked = guardWorkerArgs(toolName, args, workspaceDirs);
+    const safeArgs = sanitizeWorkerArgs(toolName, args);
+    const blocked = guardWorkerArgs(toolName, safeArgs, workspaceDirs);
     if (blocked) {
       return blocked;
+    }
+    const explicitPath =
+      toolName === "ls"
+        ? safeArgs.dirPath
+        : toolName === "file_glob_search"
+          ? undefined
+          : safeArgs.filepath;
+    if (
+      typeof explicitPath === "string" &&
+      (await workerPathEscapesWorkspace(explicitPath, workspaceDirs))
+    ) {
+      return `Blocked: "${explicitPath}" resolves outside the workspace through a symlink. Read-only workers stay inside the workspace and cannot request external-read approval.`;
     }
     if (signal.aborted) {
       throw new Error("Worker aborted");
@@ -287,15 +406,15 @@ export function createWorkerToolExecutor(
     const run = async (): Promise<string> => {
       switch (toolName) {
         case "ls":
-          return renderItems(await lsToolImpl(args, workerExtras));
+          return renderItems(await lsToolImpl(safeArgs, workerExtras));
         case "grep_search":
-          return renderItems(await grepSearchImpl(args, workerExtras));
+          return renderItems(await grepSearchImpl(safeArgs, workerExtras));
         case "file_glob_search":
-          return renderItems(await fileGlobSearchImpl(args, workerExtras));
+          return renderItems(await fileGlobSearchImpl(safeArgs, workerExtras));
         case "read_file":
-          return renderItems(await readFileImpl(args, workerExtras));
+          return renderItems(await readFileImpl(safeArgs, workerExtras));
         case "read_file_range":
-          return renderItems(await readFileRangeImpl(args, workerExtras));
+          return renderItems(await readFileRangeImpl(safeArgs, workerExtras));
         default:
           return `Blocked: tool "${toolName}" is not available to read-only workers.`;
       }

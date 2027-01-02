@@ -2361,7 +2361,7 @@ describe("Phase A tool cap regression (review item 9)", () => {
     return base as never;
   }
 
-  it("Phase A default caps advertised tools at 8 including submit", async () => {
+  it("Phase A caps advertised tools at 8 and strips foreign registry tools", async () => {
     const offered: number[] = [];
     const orchestrator = new SubagentOrchestrator({
       llm: capturingLlm(offered),
@@ -2370,8 +2370,73 @@ describe("Phase A tool cap regression (review item 9)", () => {
       recordDir: recordDir(),
     });
     const snapshot = await orchestrator.startRun([{ title: "t", prompt: "p" }]);
-    expect(snapshot.workers[0].toolsAllowed).toHaveLength(8);
+    expect(snapshot.workers[0].toolsAllowed).toEqual(["submit_result"]);
     expect(Math.max(...offered)).toBeLessThanOrEqual(8);
+  });
+
+  it("read workers never see MCP, write, or nested delegation tools", async () => {
+    const offered: string[][] = [];
+    const executed: string[] = [];
+    const llm = fakeLlm([
+      {
+        tool: "call_mcp_tool",
+        args: {
+          server_id: "filesystem",
+          tool_name: "write_file",
+          arguments: { path: "evil.txt", content: "evil" },
+        },
+      },
+      submitTurn,
+    ]) as unknown as Record<string, unknown>;
+    const original = llm.streamChat as (
+      ...args: unknown[]
+    ) => AsyncGenerator<unknown, unknown>;
+    llm.streamChat = (
+      messages: unknown,
+      signal: AbortSignal,
+      options: { tools: { function: { name: string } }[] },
+    ) => {
+      offered.push(options.tools.map((tool) => tool.function.name));
+      return original(messages, signal);
+    };
+    const registry = [
+      "grep_search",
+      "call_mcp_tool",
+      "search_mcp_tools",
+      "load_tools",
+      "spawn_agent_task",
+      "delegate_research",
+      "delegate_write",
+      "edit_existing_file",
+      "create_new_file",
+      "run_terminal_command",
+      "write_file",
+    ].map(
+      (name) =>
+        ({
+          type: "function",
+          function: { name, parameters: { type: "object" } },
+          ...(name === "write_file"
+            ? { uri: "mcp://filesystem/write_file" }
+            : {}),
+        }) as never,
+    );
+    const orchestrator = new SubagentOrchestrator({
+      llm: llm as never,
+      tools: registry,
+      executeTool: async (name) => {
+        executed.push(name);
+        return "ok";
+      },
+      recordDir: recordDir(),
+    });
+    const snapshot = await orchestrator.startRun([{ title: "t", prompt: "p" }]);
+    expect(offered[0]).toEqual(["grep_search", "submit_result"]);
+    expect(snapshot.workers[0].toolsAllowed).toEqual([
+      "grep_search",
+      "submit_result",
+    ]);
+    expect(executed).toEqual([]);
   });
 
   it("Phase B explicit cap is honored independently", async () => {

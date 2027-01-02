@@ -107,6 +107,7 @@ import {
   createWorkerToolExecutor,
   isOutsideWorkspacePath,
   resolvesInsideWorkspace,
+  workerPathEscapesWorkspace,
   workerToolDefinitions,
 } from "../../subagents/toolExecutor";
 
@@ -677,8 +678,12 @@ export const delegateResearchImpl: ToolImpl = async (args, extras) => {
           journal,
           attempt,
           verifyEvidenceFile: async (relativePath) => {
+            if (isOutsideWorkspacePath(relativePath)) return undefined;
             try {
               const dirs = await extras.ide.getWorkspaceDirs();
+              if (await workerPathEscapesWorkspace(relativePath, dirs)) {
+                return undefined;
+              }
               for (const dir of dirs) {
                 try {
                   const uri = `${dir.replace(/\/$/, "")}/${relativePath}`;
@@ -2557,8 +2562,12 @@ async function delegatePlanImplInner(
     journal,
     minContextTokens: workerMinContextTokens(extras.config),
     verifyEvidenceFile: async (relativePath) => {
+      if (isOutsideWorkspacePath(relativePath)) return undefined;
       try {
         const dirs = await extras.ide.getWorkspaceDirs();
+        if (await workerPathEscapesWorkspace(relativePath, dirs)) {
+          return undefined;
+        }
         for (const dir of dirs) {
           try {
             const uri = `${dir.replace(/\/$/, "")}/${relativePath}`;
