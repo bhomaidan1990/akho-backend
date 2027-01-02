@@ -303,7 +303,7 @@ export async function recoverLocalDelegations(deps: {
     recovered.push({
       runId: event.runId,
       workerId: event.workerId,
-      state: "interrupted",
+      state: "unknown",
       retryAllowed: false,
       recoveryPending: true,
     });
@@ -329,7 +329,7 @@ export async function recoverLocalDelegations(deps: {
           attempt: event.attempt,
           type: "worker_state",
           payload: {
-            status: "running",
+            status: "unknown",
             detail: `Recovery pending after reconnect failure: ${message.slice(0, 400)}`,
             provenance: "local-swarm-mcp",
             endpointId: event.payload.endpointId,
@@ -390,7 +390,7 @@ export async function recoverLocalDelegations(deps: {
         attempt: event.attempt,
         type: "worker_state",
         payload: {
-          status: "running",
+          status: "unknown",
           detail: "Recovery pending, external task state missing.",
           provenance: "local-swarm-mcp",
           endpointId: event.payload.endpointId,

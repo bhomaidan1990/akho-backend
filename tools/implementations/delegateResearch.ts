@@ -1908,7 +1908,8 @@ async function delegatePlanImplInner(
       const result = record?.result ?? live?.result;
       const rawStatus =
         live && record?.status === "running" ? live.status : status;
-      const effectiveStatus: WorkerStatus =
+      const recordTerminal = !!record && ["completed", "failed", "blocked", "cancelled", "timed_out", "budget_exhausted", "interrupted", "unknown"].includes(record.status);
+      const uncappedStatus: WorkerStatus =
         result &&
         rawStatus !== "queued" &&
         rawStatus !== "running" &&
@@ -1917,6 +1918,8 @@ async function delegatePlanImplInner(
         result.status !== rawStatus
           ? result.status
           : rawStatus;
+      const effectiveStatus: WorkerStatus = !recordTerminal && uncappedStatus === "completed" ? "verifying" : uncappedStatus;
+      const publishedResult = !recordTerminal && result?.status === "completed" ? undefined : result;
       const provenance = result?.provenance;
       const registryEndpoint = workerLlm
         ? globalInferenceRegistry.endpointForSelection(
@@ -1925,6 +1928,7 @@ async function delegatePlanImplInner(
         : undefined;
       const fleet = workerFleetProvenance({
         agentId: task.id,
+        attemptId: (result as { attemptId?: string } | undefined)?.attemptId ?? live?.attemptId ?? deriveRepairAttemptId(runId, task.id, Math.max(1, record?.attempt ?? 1), record?.repairTurns ?? 0),
         task: task.objective,
         status: effectiveStatus,
         machine:
@@ -1962,7 +1966,7 @@ async function delegatePlanImplInner(
           workerLlm?.title ??
           workerLlm?.model ??
           provenance?.modelId,
-        result,
+        result: publishedResult,
         waitingReason: (
           record?.waitingReason ?? live?.fleet?.context?.queueReason
         )?.slice(0, 512),
@@ -2069,7 +2073,7 @@ async function delegatePlanImplInner(
         ...(fleet ? { fleet } : {}),
         repairAttempts: record?.repairTurns ?? 0,
         decisionReason: record?.decisionReason?.slice(0, 512),
-        result,
+        result: publishedResult,
         mode: "read" as const,
       } satisfies WorkerSnapshot;
     });
@@ -2142,6 +2146,7 @@ async function delegatePlanImplInner(
               scheduling: worker.scheduling,
               routing: worker.routing,
               fleet: worker.fleet,
+              result: worker.result,
             })),
           },
         });

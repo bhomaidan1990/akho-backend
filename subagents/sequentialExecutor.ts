@@ -24,7 +24,10 @@ import {
   RepairOutcome,
 } from "../internal/subagents/repairReplan";
 import {
+  deriveRepairAttemptId,
+  parseAttemptId,
   emptyWorkerResult,
+  stampWorkerAttempt,
   WorkerResult,
   WorkerSnapshot,
   WorkerRoutingTrace,
@@ -70,6 +73,8 @@ export type SubtaskRunner = (args: {
   subtask: DecompositionSubtask;
   prompt: string;
   attempt: number;
+  attemptId?: string;
+  fence?: () => boolean;
   repair?: { errors: string[] };
   signal: AbortSignal;
   onWorkerSnapshot?: (worker: WorkerSnapshot) => void;
@@ -170,6 +175,8 @@ export class SequentialPlanExecutor {
   private readonly records = new Map<string, SubtaskExecutionRecord>();
   private readonly controllers = new Map<string, AbortController>();
   private readonly admission?: AdmissionOptions;
+  private readonly runId: string;
+  currentFence?: () => boolean;
   private readonly runReservations = new ReservationManager();
   private readonly capacityWaiting = new Map<string, string>();
   private readonly preparedAdmission = new Map<string, PoolRequirement[]>();
@@ -193,7 +200,9 @@ export class SequentialPlanExecutor {
     initialRepairHistory?: RepairHistoryEntry[];
     onRepairHistory?: (entry: RepairHistoryEntry) => void;
     admission?: AdmissionOptions;
+    runId?: string;
   }) {
+    this.runId = args.runId ?? "plan-run";
     this.plan = args.plan;
     this.order = args.order;
     this.runSubtask = args.runSubtask;
@@ -852,6 +861,9 @@ export class SequentialPlanExecutor {
           ? this.repairSubtask(effective)
           : effective;
         let outcome: SubtaskRunOutcome;
+        const fenceToken = { live: true };
+        const fence = () => fenceToken.live && !controller.signal.aborted;
+        this.currentFence = fence;
         try {
           outcome = await this.runSubtask({
             subtask: attemptSubtask,
@@ -859,6 +871,8 @@ export class SequentialPlanExecutor {
               ? `${prompt}\n\nYour previous typed result was rejected: ${repairErrors.join("; ")}. Repair budget is small: do not redo the full research. Verify only the cited evidence you need, then submit one corrected typed result with verified file and line evidence and an empty blockers array, or a blocked result naming the blocker.`
               : prompt,
             attempt: record.attempt,
+            attemptId: deriveRepairAttemptId(this.runId, id, record.attempt, record.repairTurns),
+            fence,
             repair: repairErrors ? { errors: repairErrors } : undefined,
             signal: controller.signal,
           });
@@ -875,6 +889,13 @@ export class SequentialPlanExecutor {
             ),
             usage: { ...ZERO_USAGE },
           };
+        } finally {
+          fenceToken.live = false;
+          if (this.currentFence === fence) this.currentFence = undefined;
+        }
+        const outcomeAttempt = parseAttemptId(outcome.worker?.attemptId ?? (outcome.result as { attemptId?: string }).attemptId);
+        if (outcomeAttempt && (outcomeAttempt.runId !== this.runId || outcomeAttempt.workerId !== id || outcomeAttempt.attempt !== record.attempt || outcomeAttempt.repairTurn !== record.repairTurns)) {
+          outcome = { ...outcome, worker: undefined, result: emptyWorkerResult("blocked", "Stale worker result rejected: attempt identity does not match the current fenced attempt; outcome unknown, never completed.", ["Stale worker result rejected; outcome unknown."]) };
         }
         record.usage = {
           contextTokens:
@@ -889,6 +910,8 @@ export class SequentialPlanExecutor {
               : (record.usage.costUsd ?? 0) + (outcome.usage.costUsd ?? 0),
         };
         this.addUsage(outcome.usage);
+        Object.assign(outcome.result, { taskId: id, attemptId: deriveRepairAttemptId(this.runId, id, record.attempt, record.repairTurns) });
+        if (outcome.worker) stampWorkerAttempt(outcome.worker, this.runId, record.attempt, deriveRepairAttemptId(this.runId, id, record.attempt, record.repairTurns));
         record.result = outcome.result;
 
         if (controller.signal.aborted) {
@@ -913,6 +936,8 @@ export class SequentialPlanExecutor {
           ]);
           break;
         }
+        record.status = "verifying";
+        this.emit();
         const check = checkTypedWorkerResult(outcome.result, subtask);
         if (check.ok) {
           finishRepair(
@@ -980,6 +1005,7 @@ export async function executeSequentialPlan(args: {
   initialRepairHistory?: RepairHistoryEntry[];
   onRepairHistory?: (entry: RepairHistoryEntry) => void;
   admission?: AdmissionOptions;
+  runId?: string;
 }): Promise<SequentialExecutionResult> {
   if (!args.enabled) {
     return {
@@ -1015,6 +1041,7 @@ export async function executeSequentialPlan(args: {
     initialRepairHistory: args.initialRepairHistory,
     onRepairHistory: args.onRepairHistory,
     admission: args.admission,
+    runId: args.runId,
   });
   args.onExecutor?.(executor);
   const synthesis = await executor.run(args.parentSignal);
@@ -1060,7 +1087,7 @@ export function createPhaseASubtaskRunner(deps: {
   minContextTokens?: number;
   onWorkerSnapshot?: (worker: WorkerSnapshot) => void;
 }): SubtaskRunner {
-  return async ({ subtask, prompt, attempt, signal, onWorkerSnapshot }) => {
+  return async ({ subtask, prompt, attempt, attemptId, fence, signal, onWorkerSnapshot }) => {
     const assignment = deps.modelForSubtask?.(subtask);
     const workerLlm = assignment?.llm ?? deps.llm;
     const tools: Tool[] = workerToolDefinitions(
@@ -1085,6 +1112,8 @@ export function createPhaseASubtaskRunner(deps: {
       runTimeoutMs: Math.max(1000, subtask.budget.timeSeconds * 1000),
       recordDir: deps.recordDir,
       attempt,
+      attemptId,
+      fence,
       runId: deps.runId,
       verifyEvidenceFile: deps.verifyEvidenceFile,
       onSnapshot: (snapshot) => {

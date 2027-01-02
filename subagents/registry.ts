@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import type { WorkerRunSnapshot } from "../internal/subagents/workerResult";
 import {
   deriveAttemptId,
+  parseAttemptId,
   stampWorkerAttempt,
   emptyWorkerResult,
   TERMINAL_WORKER_STATUSES,
@@ -270,9 +271,17 @@ export class AsyncRunRegistry {
       .filter((worker) => known.size === 0 || known.has(worker.workerId))
       .map((worker) => {
         const before = previous.get(worker.workerId);
-        return before && TERMINAL_WORKER_STATUSES.has(before.status)
-          ? before
-          : stampWorkerAttempt(structuredClone(worker), snapshot.runId, entry.ref.attempt, worker.attemptId);
+        if (before && TERMINAL_WORKER_STATUSES.has(before.status)) return before;
+        const parsed = parseAttemptId(worker.attemptId);
+        if ((worker.attemptId && !parsed) || (parsed && (parsed.runId !== snapshot.runId || parsed.workerId !== worker.workerId || parsed.attempt !== entry.ref.attempt))) {
+          return before ?? stampWorkerAttempt({ ...structuredClone(worker), status: "unknown" as never, result: emptyWorkerResult("blocked", "Stale worker result rejected; outcome unknown, never completed.", ["Stale worker result rejected; outcome unknown."]) }, snapshot.runId, entry.ref.attempt);
+        }
+        const attemptId = worker.attemptId ?? deriveAttemptId(snapshot.runId, worker.workerId, entry.ref.attempt);
+        const verified = worker.result?.status === "completed" && worker.result.taskId === worker.workerId &&
+          worker.result.attemptId === attemptId && worker.result.provenance?.source === "local-swarm-mcp" &&
+          worker.result.provenance.attemptId === attemptId && !!worker.result.provenance.externalTaskId;
+        if (before?.status === "unknown" && worker.status === "completed" && !verified) return before;
+        return stampWorkerAttempt(structuredClone(worker), snapshot.runId, entry.ref.attempt, attemptId);
       });
     for (const workerId of entry.ref.workerIds) {
       const before = previous.get(workerId);
@@ -481,7 +490,7 @@ export class AsyncRunRegistry {
             ? before
             : worker;
         });
-        existing.snapshot = structuredClone({ ...input.snapshot, workers });
+        existing.snapshot = structuredClone({ ...input.snapshot, workers: workers.map((w) => stampWorkerAttempt(structuredClone(w), input.runId, input.attempt, w.attemptId)) });
         existing.ref.workerIds = workers.map((worker) => worker.workerId);
         existing.ref.attemptIds = Object.fromEntries(workers.map((w) => [w.workerId, w.attemptId ?? deriveAttemptId(input.runId, w.workerId, input.attempt)]));
         existing.settled = true;
@@ -500,11 +509,11 @@ export class AsyncRunRegistry {
     };
     const entry: RegistryEntry = {
       ref,
-      snapshot: structuredClone(input.snapshot),
+      snapshot: structuredClone({ ...input.snapshot, workers: input.snapshot.workers.map((w) => stampWorkerAttempt(structuredClone(w), input.runId, input.attempt, w.attemptId)) }),
       settled: true,
       settledAt: Date.now(),
       cancelWorker: () => false,
-      promise: Promise.resolve(structuredClone(input.snapshot)),
+      promise: Promise.resolve(structuredClone({ ...input.snapshot, workers: input.snapshot.workers.map((w) => stampWorkerAttempt(structuredClone(w), input.runId, input.attempt, w.attemptId)) })),
     };
     this.byRef.set(ref.runRef, entry);
     this.byRunId.set(input.runId, entry);
@@ -541,7 +550,9 @@ export class AsyncRunRegistry {
             title: worker.title,
             status: (TERMINAL_WORKER_STATUSES.has(worker.status as never)
               ? worker.status
-              : "interrupted") as never,
+              : worker.status === "unknown" || worker.status === "verifying" || run.classification === "unknown-operation" || run.classification === "unrecoverable"
+                ? "unknown"
+                : "interrupted") as never,
             modelTitle:
               worker.modelTitle ??
               worker.fleet?.modelTitle ??
@@ -563,7 +574,7 @@ export class AsyncRunRegistry {
               worker.status as never,
             )
               ? worker.waitingReason
-              : `Interrupted: restored from journal after restart. ${run.reason}`,
+              : `${worker.status === "unknown" || worker.status === "verifying" || run.classification === "unknown-operation" || run.classification === "unrecoverable" ? "Unknown" : "Interrupted"}: restored from journal after restart. ${run.reason}`,
             scheduling: worker.scheduling,
             routing: worker.routing,
             fleet: worker.fleet,
@@ -572,9 +583,9 @@ export class AsyncRunRegistry {
               : {
                   result: emptyWorkerResult(
                     "blocked",
-                    "Worker interrupted before it finished; restored from journal after restart, never completed.",
+                    "Worker outcome unknown after restart; restored from journal, never completed and never blindly retried.",
                     [
-                      `Interrupted: restored from journal after restart. ${run.reason}`.slice(
+                      `${worker.status === "unknown" || worker.status === "verifying" || run.classification === "unknown-operation" || run.classification === "unrecoverable" ? "Unknown" : "Interrupted"}: restored from journal after restart. ${run.reason}`.slice(
                         0,
                         400,
                       ),
@@ -583,7 +594,7 @@ export class AsyncRunRegistry {
                 }),
             error: TERMINAL_WORKER_STATUSES.has(worker.status as never)
               ? undefined
-              : `Interrupted: restored from journal after restart. ${run.reason}`,
+              : `${worker.status === "unknown" || worker.status === "verifying" || run.classification === "unknown-operation" || run.classification === "unrecoverable" ? "Unknown" : "Interrupted"}: restored from journal after restart. ${run.reason}`,
           })),
         },
       });

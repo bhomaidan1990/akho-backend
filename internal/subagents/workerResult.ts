@@ -70,6 +70,8 @@ export const workerStatusSchema = z.enum([
   "budget_exhausted",
   "blocked",
   "interrupted",
+  "verifying",
+  "unknown",
 ]);
 export type WorkerStatus = z.infer<typeof workerStatusSchema>;
 
@@ -89,7 +91,7 @@ export const TERMINAL_WORKER_STATUSES: ReadonlySet<WorkerStatus> = new Set([
  * a late result can never overwrite a cancelled or timed out worker.
  */
 const LEGAL_TRANSITIONS: Record<WorkerStatus, readonly WorkerStatus[]> = {
-  queued: ["running", "cancelling", "cancelled", "interrupted", "blocked"],
+  queued: ["running", "cancelling", "cancelled", "interrupted", "blocked", "unknown"],
   running: [
     "cancelling",
     "completed",
@@ -99,7 +101,11 @@ const LEGAL_TRANSITIONS: Record<WorkerStatus, readonly WorkerStatus[]> = {
     "budget_exhausted",
     "blocked",
     "interrupted",
+    "verifying",
+    "unknown",
   ],
+  verifying: ["completed", "failed", "blocked", "interrupted", "unknown", "cancelling"],
+  unknown: ["completed", "failed", "blocked", "interrupted", "cancelled"],
   cancelling: ["cancelled", "timed_out", "failed", "interrupted"],
   completed: [],
   failed: [],
@@ -110,18 +116,44 @@ const LEGAL_TRANSITIONS: Record<WorkerStatus, readonly WorkerStatus[]> = {
   interrupted: [],
 };
 
+export interface WorkerTransitionVerification {
+  expectedAttemptId: string;
+  expectedExternalTaskId: string;
+  evidence: {
+    taskId: string;
+    attemptId: string;
+    externalTaskId: string;
+    result: {
+      status: string;
+      taskId?: string;
+      attemptId?: string;
+      provenance?: { source?: string; attemptId?: string; externalTaskId?: string };
+    };
+  };
+}
+
 export function canTransitionWorker(
   from: WorkerStatus,
   to: WorkerStatus,
+  verification?: WorkerTransitionVerification,
 ): boolean {
+  if (from === "unknown" && to === "completed") {
+    const e = verification?.evidence;
+    return !!e && !!verification.expectedAttemptId && !!verification.expectedExternalTaskId &&
+      e.attemptId === verification.expectedAttemptId && e.externalTaskId === verification.expectedExternalTaskId &&
+      e.result.status === "completed" && e.result.taskId === e.taskId && e.result.attemptId === e.attemptId &&
+      e.result.provenance?.source === "local-swarm-mcp" && e.result.provenance.attemptId === e.attemptId &&
+      e.result.provenance.externalTaskId === e.externalTaskId;
+  }
   return LEGAL_TRANSITIONS[from].includes(to);
 }
 
 export function transitionWorker(
   from: WorkerStatus,
   to: WorkerStatus,
+  verification?: WorkerTransitionVerification,
 ): WorkerStatus {
-  if (!canTransitionWorker(from, to)) {
+  if (!canTransitionWorker(from, to, verification)) {
     throw new Error(`Illegal worker transition: ${from} -> ${to}`);
   }
   return to;
@@ -189,6 +221,8 @@ export const workerResultSchema = z.object({
     .array(cappedString(RESULT_CAPS.blockerChars))
     .max(RESULT_CAPS.maxBlockers),
   truncated: z.boolean().optional(),
+  taskId: z.string().min(1).max(300).optional(),
+  attemptId: z.string().min(1).max(512).optional(),
   provenance: z
     .object({
       source: z.literal("local-swarm-mcp"),

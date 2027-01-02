@@ -29,6 +29,15 @@ describe("worker lifecycle transitions", () => {
     expect(canTransitionWorker("cancelling", "cancelled")).toBe(true);
   });
 
+  it("unknown and verifying states gap-B", () => {
+    expect(canTransitionWorker("running", "verifying")).toBe(true);
+    expect(canTransitionWorker("verifying", "completed")).toBe(true);
+    expect(canTransitionWorker("running", "unknown")).toBe(true);
+    expect(canTransitionWorker("unknown", "completed")).toBe(false);
+    expect(canTransitionWorker("unknown", "running")).toBe(false);
+    expect(canTransitionWorker("unknown", "queued")).toBe(false);
+  });
+
   it("rejects exits from terminal states so late results cannot win", () => {
     for (const terminal of [
       "completed",
@@ -49,6 +58,17 @@ describe("worker lifecycle transitions", () => {
 
   it("rejects skipping the queue", () => {
     expect(canTransitionWorker("queued", "completed")).toBe(false);
+  });
+});
+
+describe("unknown completion verification", () => {
+  it("requires authoritative evidence, boolean or status alone never suffices", () => {
+    expect(canTransitionWorker("unknown", "completed")).toBe(false);
+    expect(() => transitionWorker("unknown", "completed")).toThrow();
+    const attemptId = deriveAttemptId("run", "w1", 1);
+    const verification = { expectedAttemptId: attemptId, expectedExternalTaskId: "ext-1", evidence: { taskId: "w1", attemptId, externalTaskId: "ext-1", result: { status: "completed", taskId: "w1", attemptId, provenance: { source: "local-swarm-mcp", attemptId, externalTaskId: "ext-1" } } } };
+    expect(canTransitionWorker("unknown", "completed", verification)).toBe(true);
+    expect(canTransitionWorker("unknown", "completed", { ...verification, expectedExternalTaskId: "ext-2" })).toBe(false);
   });
 });
 
