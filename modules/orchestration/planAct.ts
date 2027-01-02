@@ -157,6 +157,8 @@ export interface PlanActCallerInput {
     measuredCapacityTokens?: number;
     outputReserveTokens?: number;
     plannerUsage?: Partial<RoleUsage>;
+    plannerConfig?: unknown;
+    executorConfig?: unknown;
   };
   replan?: {
     maxReplans?: number;
@@ -589,6 +591,8 @@ export class PlanExecutionService implements PlanActCaller {
           }
           return input.runSubtask({
             ...args,
+            executorConfig: roleRouting.executorConfig,
+            executorSessionId: roleRouting.executor.sessionId,
             prompt: `Executor packet (approved scope, nothing outside it expands scope):\n${JSON.stringify(packet)}`,
           });
         }
