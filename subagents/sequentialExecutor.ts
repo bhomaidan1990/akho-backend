@@ -196,6 +196,7 @@ export class SequentialPlanExecutor {
   private schedulerWake?: () => void;
   private aggregate: SubtaskUsage = { ...ZERO_USAGE, costUsd: 0 };
   workersStarted = 0;
+  private currentFence?: () => boolean;
 
   constructor(args: {
     plan: DecompositionPlan;
@@ -944,8 +945,8 @@ export class SequentialPlanExecutor {
         });
         let outcome: SubtaskRunOutcome;
         const fenceToken = { live: true };
-        const fence = () => fenceToken.live && !controller.signal.aborted;
-        this.currentFence = fence;
+        const attemptFence = () => fenceToken.live && !controller.signal.aborted;
+        this.currentFence = attemptFence;
         try {
           outcome = await this.runSubtask({
             envelope,
@@ -955,7 +956,7 @@ export class SequentialPlanExecutor {
               : prompt,
             attempt: record.attempt,
             attemptId: deriveRepairAttemptId(this.runId, id, record.attempt, record.repairTurns),
-            fence,
+            fence: attemptFence,
             repair: repairErrors ? { errors: repairErrors } : undefined,
             signal: controller.signal,
           });
@@ -974,7 +975,7 @@ export class SequentialPlanExecutor {
           };
         } finally {
           fenceToken.live = false;
-          if (this.currentFence === fence) this.currentFence = undefined;
+          if (this.currentFence === attemptFence) this.currentFence = undefined;
         }
         const outcomeAttempt = parseAttemptId(outcome.worker?.attemptId ?? (outcome.result as { attemptId?: string }).attemptId);
         if (outcomeAttempt && (outcomeAttempt.runId !== this.runId || outcomeAttempt.workerId !== id || outcomeAttempt.attempt !== record.attempt || outcomeAttempt.repairTurn !== record.repairTurns)) {
@@ -1116,6 +1117,43 @@ export async function executeSequentialPlan(args: {
   admission?: AdmissionOptions;
   runId?: string;
   planVersion?: number;
+}): Promise<SequentialExecutionResult> {
+  if (!args.enabled) {
+    return {
+      mode: "single-agent",
+      notice:
+        "Decomposition is disabled, using the ordinary single-agent path. No workers started.",
+      workersStarted: 0,
+      records: [],
+      repairHistory: [],
+    };
+  }
+  const validation = validateDecompositionPlan(
+    args.planInput,
+    args.limits,
+    args.validationOptions,
+  );
+  if (!validation.ok) {
+    return {
+      mode: "single-agent",
+      notice: `Decomposition plan invalid (${validation.errors.join("; ")}), falling back to the single-agent path. No workers started.`,
+      workersStarted: 0,
+      records: [],
+      repairHistory: [],
+    };
+  }
+  const executor = new SequentialPlanExecutor({
+    plan: validation.plan,
+    order: validation.order,
+    runSubtask: args.runSubtask,
+    limits: args.limits,
+    onState: args.onState,
+    modelId: args.modelId,
+    initialRepairHistory: args.initialRepairHistory,
+    onRepairHistory: args.onRepairHistory,
+    admission: args.admission,
+    runId: args.runId,
+    planVersion: args.planVersion,
   });
   args.onExecutor?.(executor);
   const synthesis = await executor.run(args.parentSignal);
