@@ -93,22 +93,47 @@ export async function runCapabilityLifecycle<T>(
       if (observed instanceof Promise) observed.catch(() => {});
     } catch {}
   };
-  const discovered = await input.discover();
+  const fail = (
+    stage: CapabilityLifecycleStage,
+    capabilityId: string,
+    error: unknown,
+  ): never => {
+    const reason = error instanceof Error ? error.message : String(error);
+    emit(stage, capabilityId, `failed: ${reason}`);
+    emit("observability", capabilityId, `failed: ${reason}`);
+    throw error;
+  };
+  let discovered: readonly CapabilityDescriptor[];
+  try {
+    discovered = await input.discover();
+  } catch (error) {
+    fail("discover", `${input.kind}:${input.name}`, error);
+  }
   emit("discover", `${input.kind}:${input.name}`, `${discovered.length} found`);
-  const registrations = input.registry.registerAll(discovered);
+  let registrations: ReturnType<CapabilityRegistry["registerAll"]>;
+  try {
+    registrations = input.registry.registerAll(discovered!);
+  } catch (error) {
+    fail("register", `${input.kind}:${input.name}`, error);
+  }
   const rejected = registrations.filter((result) => !result.descriptor);
   emit(
     "register",
     `${input.kind}:${input.name}`,
     `${registrations.length - rejected.length} registered, ${rejected.length} rejected`,
   );
-  const resolution = input.registry.resolve(input.kind, input.name);
+  let resolution: ReturnType<CapabilityRegistry["resolve"]>;
+  try {
+    resolution = input.registry.resolve(input.kind, input.name);
+  } catch (error) {
+    fail("resolve", `${input.kind}:${input.name}`, error);
+  }
   emit(
     "resolve",
     resolution.winner?.id ?? `${input.kind}:${input.name}`,
-    resolution.collision ? "collision" : "unique",
+    resolution!.collision ? "collision" : "unique",
   );
-  const descriptor = resolution.winner;
+  const descriptor = resolution!.winner;
   if (!descriptor) {
     const reason = `capability ${input.kind} ${input.name} not found or not eligible`;
     emit("select", `${input.kind}:${input.name}`, reason);
@@ -137,9 +162,18 @@ export async function runCapabilityLifecycle<T>(
     emit("observability", descriptor.id, gate.reason);
     return { ok: false, reason: gate.reason, descriptor, decision, events };
   }
-  await input.activate?.(descriptor);
+  try {
+    await input.activate?.(descriptor);
+  } catch (error) {
+    fail("activate", descriptor.id, error);
+  }
   emit("activate", descriptor.id);
-  const value = await input.execute(descriptor);
+  let value: T;
+  try {
+    value = await input.execute(descriptor);
+  } catch (error) {
+    fail("execute", descriptor.id, error);
+  }
   emit("execute", descriptor.id);
   emit("result", descriptor.id);
   emit("observability", descriptor.id, decision.reason);
