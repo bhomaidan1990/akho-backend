@@ -110,6 +110,7 @@ export class CodebaseIndexer {
     controller: AbortController;
     promise: Promise<void>;
     paths: string[];
+    branchOverrides?: Record<string, string>;
   } | null = null;
   private queuedRefresh: {
     paths: string[];
@@ -983,6 +984,7 @@ export class CodebaseIndexer {
   private startRun(
     run: (signal: AbortSignal) => Promise<void>,
     paths: string[] = [],
+    branchOverrides?: Record<string, string>,
   ): Promise<void> {
     const controller = new AbortController();
     this.indexingCancellationController = controller;
@@ -1008,11 +1010,17 @@ export class CodebaseIndexer {
                 queued.options,
               ),
             queued.paths,
+            queued.branchOverrides,
           ).then(queued.resolve, queued.reject);
         }
       }
     })();
-    this.activeRun = { controller, promise, paths: [...paths] };
+    this.activeRun = {
+      controller,
+      promise,
+      paths: [...paths],
+      branchOverrides,
+    };
     return promise;
   }
 
@@ -1020,7 +1028,10 @@ export class CodebaseIndexer {
    * Cancel one targeted indexing run. When paths are omitted, preserves the
    * existing global cancellation behavior for existing callers.
    */
-  public cancelCodebaseIndexRefresh(paths?: string[]): boolean {
+  public cancelCodebaseIndexRefresh(
+    paths?: string[],
+    expectedBranchOverrides?: Record<string, string>,
+  ): boolean {
     if (!paths?.length) {
       const active = this.activeRun;
       if (!active) return false;
@@ -1031,17 +1042,31 @@ export class CodebaseIndexer {
     }
 
     const targets = new Set(paths);
+    const matchesIdentity = (
+      overrides: Record<string, string> | undefined,
+      expected: Record<string, string> | undefined,
+    ) =>
+      !expected ||
+      Object.entries(expected).every(([path, tag]) => overrides?.[path] === tag);
     let cancelled = false;
     if (
       this.queuedRefresh &&
-      this.queuedRefresh.paths.some((path) => targets.has(path))
+      this.queuedRefresh.paths.some((path) => targets.has(path)) &&
+      matchesIdentity(
+        this.queuedRefresh.branchOverrides,
+        expectedBranchOverrides,
+      )
     ) {
       this.queuedRefresh.resolve();
       this.queuedRefresh = null;
       cancelled = true;
     }
     const active = this.activeRun;
-    if (active && active.paths.some((path) => targets.has(path))) {
+    if (
+      active &&
+      active.paths.some((path) => targets.has(path)) &&
+      matchesIdentity(active.branchOverrides, expectedBranchOverrides)
+    ) {
       active.controller.abort();
       cancelled = true;
     }
