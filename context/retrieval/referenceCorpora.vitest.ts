@@ -77,7 +77,7 @@ describe("pinned reference corpora", () => {
       [
         {
           ...corpus,
-          includePaths: ["src/vision/", "docs", "src/vision"],
+          includePaths: ["src/vision/", "docs/", "src/vision/private/"],
         },
       ],
     );
@@ -100,6 +100,8 @@ describe("pinned reference corpora", () => {
     ["src/./private"],
     ["src/../private"],
     ["C:/Users"],
+    ["docs/readme.md"],
+    ["docs\\private/"],
   ])("rejects unsafe include path %s", async (includePath) => {
     const result = await resolvePinnedReferenceCorpora(
       createIde(),
@@ -171,6 +173,32 @@ describe("pinned reference corpora", () => {
     expect(result.ready).toEqual([]);
     expect(result.skipped).toEqual([
       { name: corpus.name, reason: "inspection_unavailable" },
+    ]);
+  });
+
+  it("rejects duplicate corpus names and duplicate pinned checkout identities", async () => {
+    const sameName = await resolvePinnedReferenceCorpora(
+      createIde(),
+      [corpus, { ...corpus, name: "akho BACKEND" }],
+    );
+    expect(sameName.ready).toHaveLength(1);
+    expect(sameName.skipped).toEqual([
+      { name: "akho BACKEND", reason: "duplicate_corpus" },
+    ]);
+
+    const sameIdentity = await resolvePinnedReferenceCorpora(
+      createIde(),
+      [
+        corpus,
+        {
+          ...corpus,
+          name: "Same checkout",
+        },
+      ],
+    );
+    expect(sameIdentity.ready).toHaveLength(1);
+    expect(sameIdentity.skipped).toEqual([
+      { name: "Same checkout", reason: "duplicate_corpus" },
     ]);
   });
 
