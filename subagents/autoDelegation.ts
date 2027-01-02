@@ -1,4 +1,5 @@
 import type { ChatMessage } from "../internal/index";
+import { isPlaceholderModelAlias } from "../internal/llm/modelSelection";
 import {
   activeReadCapabilities,
   DECOMPOSITION_CAPS,
@@ -631,8 +632,8 @@ function validatedSnapshotText(args: {
     if (worker.result.status !== resultStatus) return undefined;
     if (worker.fleet) {
       if (
-        worker.fleet.modelId === "fleet-a" ||
-        worker.fleet.modelId === "fleet-b" ||
+        isPlaceholderModelAlias(worker.fleet.modelId) ||
+        isPlaceholderModelAlias(worker.fleet.modelTitle) ||
         !worker.fleet.machine.trim() ||
         !worker.fleet.modelTitle.trim()
       ) {
