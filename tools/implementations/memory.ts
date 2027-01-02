@@ -237,7 +237,7 @@ export const recallMemoryImpl: ToolImpl = async (args, { ide }) => {
           ? "No matching facts in this scope and validity interval."
           : facts
               .map(formatMemoryFact)
-              .join("\\n")
+              .join("\n")
               .slice(0, MAX_INJECTED_MEMORY_CHARS),
     },
   ];
