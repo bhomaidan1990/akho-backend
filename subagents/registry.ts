@@ -208,6 +208,7 @@ export class AsyncRunRegistry {
 
   launch(input: {
     idempotencyKey?: string;
+    requireDurableClaim?: boolean;
     workerIds: string[];
     attempt?: number;
     parentRunRef?: string;
@@ -216,6 +217,16 @@ export class AsyncRunRegistry {
     cancelWorker: (workerId: string) => boolean;
     relaunch?: (retryWorkerIds: string[]) => AsyncRunRef;
   }): AsyncRunRef {
+    if (input.requireDurableClaim && !input.idempotencyKey) {
+      throw new Error(
+        "Refusing dispatch without a durable idempotency key: session and tool call identity are required so duplicate execution can be ruled out. No worker started.",
+      );
+    }
+    if (input.requireDurableClaim && !this.journal) {
+      throw new Error(
+        "Refusing dispatch without a journal: durable dispatch claim cannot be persisted. No worker started.",
+      );
+    }
     if (input.idempotencyKey) {
       const existing = this.byKey.get(input.idempotencyKey);
       if (existing) {
