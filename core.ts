@@ -48,8 +48,6 @@ import {
 import { classifyOperation } from "./internal/tools/operations";
 import {
   argsFingerprint,
-  authorizeToolExecution,
-  decideToolAuthorization,
   forgetSessionToolAuthorization,
   getSessionToolAuthorization,
   PERMISSION_MODES,
@@ -76,7 +74,8 @@ import {
 import { ChatDescriber, pickTitleModel } from "./util/chatDescriber";
 import { compactConversation } from "./util/conversationCompaction";
 import { GlobalContext } from "./util/GlobalContext";
-import { assembleChatContext, recalledMemory } from "./memory/contextAssembly";
+import { assembleChatContext } from "./context/defaultContextPorts";
+import { recalledMemory } from "./modules/context/assembly";
 import { learnFromSessions } from "./memory/learnFromSessions";
 import { forgetSessionMemory, getMemoryStore } from "./memory/memoryStore";
 import { getDurableAuditLog } from "./audit/durableAuditLog";
@@ -201,10 +200,7 @@ import { buildOrchestrationRuntimeState } from "./subagents/orchestrationRuntime
 import type { FromCoreProtocol, ToCoreProtocol } from "./protocol";
 import { OnboardingModes } from "./protocol/core";
 import type { IMessenger, Message } from "./protocol/messenger";
-import {
-  ContinueError,
-  ContinueErrorReason,
-} from "./internal/util/errors";
+import { ContinueError, ContinueErrorReason } from "./internal/util/errors";
 import {
   describeError,
   errorLogLine,
@@ -212,6 +208,18 @@ import {
 } from "./internal/util/errorReport";
 import { SessionTransfers } from "./internal/util/sessionChunks";
 import { Logger } from "./util/Logger.js";
+import { AgentLifecycle } from "./modules/agents/AgentLifecycle";
+import { AgentRuntime } from "./modules/agents/AgentRuntime";
+import { AgentSession } from "./modules/agents/AgentSession";
+import { ConversationService } from "./modules/agents/ConversationService";
+import { authorizeCapabilityTool } from "./modules/capabilities/execution/ToolAuthorization";
+import {
+  runCapabilityLifecycle,
+  type AuthorizedDecision,
+} from "./modules/capabilities/lifecycle";
+import { CapabilityRegistry } from "./modules/capabilities/registry";
+import { makeCapabilityId } from "./modules/capabilities/types";
+import type { PermissionDecision } from "./internal/tools/permissions/permissionModes";
 
 function unavailableTool(name: string) {
   return {
@@ -232,24 +240,24 @@ export class Core {
   private globalContext = new GlobalContext();
   llmLogger = new LLMLogger();
 
-  private messageAbortControllers = new Map<string, AbortController>();
+  private readonly agentSession = new AgentSession();
+  private readonly conversations = new ConversationService(historyManager);
   private addMessageAbortController(id: string): AbortController {
-    const controller = new AbortController();
-    this.messageAbortControllers.set(id, controller);
-    controller.signal.addEventListener("abort", () => {
-      this.messageAbortControllers.delete(id);
-    });
-    return controller;
+    return this.agentSession.add(id);
   }
   private abortById(messageId: string) {
-    this.messageAbortControllers.get(messageId)?.abort();
+    this.agentSession.abort(messageId);
+  }
+
+  private get runtime() {
+    return new AgentRuntime(this.messenger);
   }
 
   invoke<T extends keyof ToCoreProtocol>(
     messageType: T,
     data: ToCoreProtocol[T][0],
   ): ToCoreProtocol[T][1] {
-    return this.messenger.invoke(messageType, data);
+    return this.runtime.invoke(messageType, data) as ToCoreProtocol[T][1];
   }
 
   send<T extends keyof FromCoreProtocol>(
@@ -257,7 +265,7 @@ export class Core {
     data: FromCoreProtocol[T][0],
     messageId?: string,
   ): string {
-    return this.messenger.send(messageType, data, messageId);
+    return this.runtime.send(messageType, data, messageId);
   }
 
   // TODO: It shouldn't actually need an IDE type, because this can happen
@@ -282,7 +290,7 @@ export class Core {
       );
       // start() is a no-op for firing while the global switch is off
       // (the default); it also applies the missed-run policy.
-      void this.scheduler.start().catch((err) => Logger.error(err));
+      new AgentLifecycle((err) => Logger.error(err)).start(this.scheduler);
 
       MCPManagerSingleton.getInstance().onConnectionsRefreshed = () => {
         void this.configHandler.reloadConfig("MCP Connections refreshed");
@@ -457,9 +465,7 @@ export class Core {
     });
     // History
     on("history/list", async (msg) => {
-      const sessions = historyManager.list(msg.data);
-      const limit = msg.data?.limit ?? 100;
-      return sessions.slice(0, limit);
+      return this.conversations.list(msg.data);
     });
 
     on("history/delete", (msg) => {
@@ -467,7 +473,7 @@ export class Core {
       // cancelled and release resources; siblings in other
       // sessions are untouched.
       cancelSubagentsForSession(msg.data.id);
-      historyManager.delete(msg.data.id);
+      this.conversations.delete(msg.data.id);
       mcpDuplicateGuard.clearSession(msg.data.id);
       deleteToolJournal(msg.data.id);
       forgetSessionMemory(msg.data.id);
@@ -475,7 +481,7 @@ export class Core {
     });
 
     on("history/load", (msg) => {
-      return historyManager.load(msg.data.id);
+      return this.conversations.load(msg.data.id);
     });
 
     const sessionTransfers = new SessionTransfers();
@@ -520,7 +526,7 @@ export class Core {
 
     on("history/clear", (msg) => {
       cancelAllSubagents();
-      historyManager.clearAll();
+      this.conversations.clear();
       mcpDuplicateGuard.clearAll();
       deleteToolJournal();
       forgetSessionMemory();
@@ -528,11 +534,11 @@ export class Core {
     });
 
     on("history/search", (msg) => {
-      return historyManager.search(msg.data.query, msg.data.limit);
+      return this.conversations.search(msg.data.query, msg.data.limit);
     });
 
     on("history/export", (msg) => {
-      return historyManager.export(msg.data.id, msg.data.format);
+      return this.conversations.export(msg.data.id, msg.data.format);
     });
 
     // Memory (persistent facts, ~/.continue/memory.json)
@@ -1242,7 +1248,7 @@ export class Core {
           );
         return result;
       } finally {
-        this.messageAbortControllers.delete(msg.messageId);
+        this.agentSession.delete(msg.messageId);
       }
     });
 
@@ -2054,6 +2060,7 @@ export class Core {
       permissionMode === "autonomous" ||
       freshAuthorization?.autonomousOptedIn === true ||
       (freshAuthorization === undefined && bound?.autonomousOptedIn === true);
+    let capabilityDecision: AuthorizedDecision | undefined;
     {
       let targetTool;
       let toolArgs: Record<string, unknown> | undefined;
@@ -2164,32 +2171,31 @@ export class Core {
           definitionFingerprint: argsFingerprint(definition),
         };
       }
-      const decision = decideToolAuthorization({
-        sessionMode: bound?.sessionMode,
-        toolModeAccess:
-          freshAuthorization?.toolModeAccess ?? bound?.toolModeAccess,
-        hasPlan:
-          freshAuthorization?.hasPlan ??
-          bound?.hasPlan ??
-          Boolean(persisted?.plan),
-        targetTool,
-        mode: permissionMode,
-        autonomousOptedIn: resolvedAutonomousOptedIn,
-        toolName: tool.function.name,
-        ruleToolName: mcpTool?.function.name,
-        args: toolArgs,
-        argsFingerprint: ruleArgs ? argsFingerprint(ruleArgs) : undefined,
-        mcpScope,
-        basePolicy,
-        defaultToolPolicy:
-          targetTool?.defaultToolPolicy ?? tool.defaultToolPolicy,
-        rules: freshAuthorization?.permissionRules ?? bound?.permissionRules,
-        readonly: tool.readonly,
-        uri: tool.uri,
-        isMcp: Boolean(mcpTool),
-      });
-      const execution = authorizeToolExecution(
-        decision,
+      const authorization = authorizeCapabilityTool(
+        {
+          sessionMode: bound?.sessionMode,
+          toolModeAccess:
+            freshAuthorization?.toolModeAccess ?? bound?.toolModeAccess,
+          hasPlan:
+            freshAuthorization?.hasPlan ??
+            bound?.hasPlan ??
+            Boolean(persisted?.plan),
+          targetTool,
+          mode: permissionMode,
+          autonomousOptedIn: resolvedAutonomousOptedIn,
+          toolName: tool.function.name,
+          ruleToolName: mcpTool?.function.name,
+          args: toolArgs,
+          argsFingerprint: ruleArgs ? argsFingerprint(ruleArgs) : undefined,
+          mcpScope,
+          basePolicy,
+          defaultToolPolicy:
+            targetTool?.defaultToolPolicy ?? tool.defaultToolPolicy,
+          rules: freshAuthorization?.permissionRules ?? bound?.permissionRules,
+          readonly: tool.readonly,
+          uri: tool.uri,
+          isMcp: Boolean(mcpTool),
+        },
         sessionId && toolArgs
           ? {
               sessionId,
@@ -2199,6 +2205,8 @@ export class Core {
             }
           : undefined,
       );
+      capabilityDecision = authorization.authorized;
+      const execution = authorization;
       if (!execution.allowed) {
         return gateFailure(
           execution.reason === "approval-required"
@@ -2255,20 +2263,48 @@ export class Core {
       });
 
     try {
-      if (!sessionId) return await run();
-      return await recordOperation(
-        sessionId,
-        toolCall,
-        {
-          effect: classifyOperation({
-            name: tool.function.name,
-            uri: tool.uri,
-            readonly: tool.readonly,
-          }),
-          taskId,
+      const lifecycle = await runCapabilityLifecycle({
+        registry: new CapabilityRegistry(),
+        discover: async () =>
+          [...config.tools, tool].map((candidate) => ({
+            id: makeCapabilityId(
+              "tool",
+              candidate.uri?.startsWith("mcp://") ? "mcp-server" : "builtin",
+              candidate.function.name,
+            ),
+            kind: "tool" as const,
+            name: candidate.function.name,
+            provenance: {
+              source: candidate.uri?.startsWith("mcp://")
+                ? ("mcp-server" as const)
+                : ("builtin" as const),
+            },
+            scope: { type: "global" as const },
+            status: "enabled" as const,
+            validation: { state: "valid" as const, diagnostics: [] },
+          })),
+        kind: "tool",
+        name: tool.function.name,
+        decision: capabilityDecision,
+        execute: async () => {
+          if (!sessionId) return run();
+          return recordOperation(
+            sessionId,
+            toolCall,
+            {
+              effect: classifyOperation({
+                name: tool.function.name,
+                uri: tool.uri,
+                readonly: tool.readonly,
+              }),
+              taskId,
+            },
+            run,
+          );
         },
-        run,
-      );
+      });
+      if (!lifecycle.ok) return gateFailure(lifecycle.reason, true);
+      return lifecycle.value;
     } finally {
       registration.dispose();
     }

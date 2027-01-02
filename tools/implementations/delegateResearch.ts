@@ -62,7 +62,6 @@ import {
 import {
   buildSubtaskPrompt,
   createPhaseASubtaskRunner,
-  executeSequentialPlan,
   planActCaller,
   PhaseASubtaskModelAssignment,
 } from "../../subagents/sequentialExecutor";
@@ -1952,11 +1951,7 @@ async function delegatePlanImplInner(
   // notified, so a disconnect or restart can reconstruct the plan
   // run from the journal alone. Journal failure is reported on the
   // snapshot persistence field, never silent.
-  const journal =
-    options.journal ??
-    (extras.config.experimental?.enableSubagentsPhaseC === true
-      ? new WorkerJournal()
-      : undefined);
+  const journal = options.journal ?? new WorkerJournal();
   let journalError: string | undefined = options.journalError;
   if (journal && !options.skipJournalSetup) {
     try {
@@ -2398,16 +2393,17 @@ async function delegatePlanImplInner(
     },
     extras.sessionId,
   );
-  let result: Awaited<ReturnType<typeof executeSequentialPlan>>;
+  let result: Awaited<ReturnType<typeof planActCaller.submit>["promise"]>;
   let executionError: string | undefined;
   try {
     result = await planActCaller.submit({
     planInput: validation.plan,
-    limits: planLimits,
     validationOptions,
     runSubtask: runner,
-    idempotencyKey: `${extras.sessionId ?? "session"}:plan:${runId}:${validation.planHash}`,
+    idempotencyKey: `${extras.sessionId ?? "session"}:plan:${runId}:v${planVersion}:${validation.planHash}`,
     runId,
+    planVersion,
+    limits: planLimits,
     admission: {
       pools: [],
       perRunLimit: perRunWorkerLimit,

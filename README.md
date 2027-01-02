@@ -90,12 +90,14 @@ Without `AKHO_TOKEN`, a token is generated at `$AKHO_DATA_DIR/token`.
   browser origins are rejected. Wrong, expired, or reused codes get `401`.
 - `WS /ws?workspace=<id>` envelope protocol, see `contracts/protocol.json`.
   Browser traffic must pass through a trusted reverse proxy that injects
-  `Authorization: Bearer` server-side; browser JavaScript must not hold or
-  send the backend token. The server validates WebSocket `Origin` against
+  `Authorization: Bearer` server-side, or a paired browser client that
+  cannot set headers may authenticate with subprotocols `akho.v1` and
+  `akho.bearer.<base64url-token>`. The server never echoes the bearer
+  subprotocol. The server validates WebSocket `Origin` against
   `AKHO_ALLOWED_ORIGINS` (default: `http://127.0.0.1:8090` and
   `http://127.0.0.1:8091`). Origin-less native clients must authenticate
-  with an explicit `Authorization: Bearer` header; bearer credentials in
-  WebSocket subprotocols are rejected. The server echoes `akho.v1` and
+  with an explicit `Authorization: Bearer` header or the same bearer
+  subprotocol. The server echoes `akho.v1` and
   sends the `akho/hello` envelope with `schemaVersion: 1`. HTTP state-changing
   requests require an allowlisted Origin; origin-less native requests must
   use the bearer Authorization header. `GET` endpoints are read-only.
@@ -111,7 +113,7 @@ Plan and Agent modes both run automatic read-only fleet delegation for complex i
 
 ## Plugins
 
-MCP integrations use Agent Plugins 1.1.0: root `plugin.json`, root `mcp.json`, and `skills/<name>/SKILL.md` where applicable. Backend settings belong under `com.akho.backend`; credentials stay in the secret store. Docker consumes akho-plugins 0.1.1 pinned by commit SHA (`455e63d`) and installs its 17 skills at startup. Hooks in the package are not executed by default.
+MCP integrations use Agent Plugins 1.1.0: root `plugin.json`, root `mcp.json`, and `skills/<name>/SKILL.md` where applicable. Backend settings belong under `com.akho.backend`; credentials stay in the secret store. Docker consumes akho-plugins 0.1.1 pinned by commit SHA (`455e63d`) and installs its 17 skills at startup. Hooks in the package are not executed by default. Skills live only in akho-plugins: this repo carries no fixture or demo skills, tests generate temporary skills at runtime or read akho-plugins through `AKHO_PLUGINS_DIR`.
 
 ## Test
 
@@ -127,3 +129,13 @@ npm run test:host
 ## Full Akho stack
 
 The multi-component deployment, component pins, browser gateway, and full-stack smoke tests are owned by [`akho`](https://github.com/bhomaidan1990/akho), branch `test`. This repository's `docker-compose.yml` intentionally runs only the backend; it does not duplicate frontend, editor, or gateway version pins.
+
+## Architecture
+
+Modular monolith, phased migration tracked in umbrella issue #65.
+Bootstrap and transport live in `server/`, agent, capability, context,
+orchestration, and workspace modules in `modules/`, engine runtime in
+`runtime/`, infrastructure in `infrastructure/`. Dependency boundaries
+and ownership are in AGENTS.md. `npm run check:architecture` enforces
+the mechanical rules in CI. Legacy Continue areas stay until an audit
+proves removal safe, see issue #80.
