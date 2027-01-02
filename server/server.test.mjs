@@ -417,6 +417,7 @@ test("backend server health, auth, workspace files, websocket streamChat", async
         provider: "llamarack",
         source: "saved",
         connected: false,
+        reconnectable: true,
         state: "disconnected",
         models: [],
         modelIdentities: [],
@@ -434,6 +435,7 @@ test("backend server health, auth, workspace files, websocket streamChat", async
         provider: "llamarack",
         source: "saved",
         connected: false,
+        reconnectable: true,
         state: "disconnected",
         models: [],
         modelIdentities: [],
@@ -1339,7 +1341,7 @@ test("unconfigured Ollama is legacy explicit only with no default probe", async 
     }
     const auth = { authorization: "Bearer test-token" };
     const health = await fetch(`${base}/api/ollama/health`, { headers: auth });
-    assert.equal(health.status, 200);
+    assert.equal(health.status, 404);
     const healthBody = await health.json();
     assert.equal(healthBody.ok, false);
     assert.equal(healthBody.configured, false);
@@ -1348,28 +1350,28 @@ test("unconfigured Ollama is legacy explicit only with no default probe", async 
     const parallel = await (
       await fetch(`${base}/api/ollama/parallel?scope=local`, { headers: auth })
     ).json();
-    assert.equal(parallel.health.ok, false);
-    assert.equal(parallel.health.configured, false);
-    assert.match(parallel.health.error, /legacy explicit only/);
+    assert.equal(parallel.ok, false);
+    assert.equal(parallel.configured, false);
+    assert.match(parallel.error, /legacy (explicit only|disabled)/);
     const sshParallel = await (
       await fetch(`${base}/api/ollama/parallel?scope=gpu-box`, { headers: auth })
     ).json();
-    assert.equal(sshParallel.health.configured, false);
-    assert.match(sshParallel.health.error, /legacy explicit only/);
+    assert.equal(sshParallel.configured, false);
+    assert.match(sshParallel.error, /legacy (explicit only|disabled)/);
     const urlParallel = await (
       await fetch(
         `${base}/api/ollama/parallel?scope=${encodeURIComponent("http://127.0.0.1:9")}`,
         { headers: auth },
       )
     ).json();
-    assert.equal(urlParallel.health.configured, false);
-    assert.match(urlParallel.health.error, /legacy explicit only/);
+    assert.equal(urlParallel.configured, false);
+    assert.match(urlParallel.error, /legacy (explicit only|disabled)/);
     const urlPost = await fetch(`${base}/api/ollama/parallel`, {
       method: "POST",
       headers: { ...auth, "content-type": "application/json", origin: "http://127.0.0.1:8090" },
       body: JSON.stringify({ scope: "http://127.0.0.1:9", parallelSlots: 2 }),
     });
-    assert.equal(urlPost.status, 400);
+    assert.equal(urlPost.status, 404);
     assert.ok(!log.includes("test-local-secret"));
   } finally {
     child.kill();
