@@ -935,7 +935,7 @@ export class SequentialPlanExecutor {
           inputArtifacts: attemptSubtask.files ?? [],
           contextBudget: attemptSubtask.budget.contextTokens,
           requiredCapabilities: attemptSubtask.requiredReadCapabilities,
-          allowedTools: [...attemptSubtask.requiredReadCapabilities, ...attemptSubtask.writeCapabilities],
+          allowedTools: [...new Set([...attemptSubtask.requiredReadCapabilities, ...attemptSubtask.writeCapabilities])],
           outputSchema: { type: "worker-result", schemaVersion: 1 },
           timeout: attemptSubtask.budget.timeSeconds,
         });
@@ -1315,18 +1315,22 @@ export interface PlanExecutionSnapshot {
 }
 
 export class PlanExecutionService implements PlanActCaller {
-  private readonly runs = new Map<string, { snapshot: PlanExecutionSnapshot; promise: Promise<SequentialExecutionResult> }>();
+  private readonly runs = new Map<string, { snapshot: PlanExecutionSnapshot; promise: Promise<SequentialExecutionResult>; planHash?: string }>();
   private readonly byKey = new Map<string, string>();
 
   constructor(private readonly deps: { journal?: WorkerJournal } = {}) {}
 
   submit(args: PlanActCallerInput): PlanActCallerSubmission {
     const planVersion = args.planVersion ?? 1;
+    const validation = validateDecompositionPlan(args.planInput, args.limits, args.validationOptions);
     const existingRunId = this.byKey.get(args.idempotencyKey);
     if (existingRunId && this.runs.has(existingRunId)) {
-      return { runId: existingRunId, duplicate: true, promise: this.runs.get(existingRunId)!.promise };
+      const existing = this.runs.get(existingRunId)!;
+      if (validation.ok && existing.planHash && existing.planHash !== validation.planHash) {
+        throw new Error("Idempotency key already bound to a different plan version; refusing silent duplicate.");
+      }
+      return { runId: existingRunId, duplicate: true, promise: existing.promise };
     }
-    const validation = validateDecompositionPlan(args.planInput, args.limits, args.validationOptions);
     if (!validation.ok) {
       const promise = executeSequentialPlan({ enabled: true, planInput: args.planInput, runSubtask: args.runSubtask, admission: args.admission, limits: args.limits, validationOptions: args.validationOptions, parentSignal: args.parentSignal, runId: args.runId, planVersion, onRepairHistory: args.onRepairHistory, onState: args.onState });
       return { runId: args.runId, duplicate: false, promise };
@@ -1341,10 +1345,13 @@ export class PlanExecutionService implements PlanActCaller {
       return dispatched || Date.now() - claimedAt < 60_000;
     });
     const claimResult = this.deps.journal?.appendIfAbsent(
-      { runId: args.runId, attempt: 1, type: "dispatch_claim", payload: { idempotencyKey: args.idempotencyKey, planExecution: true, planVersion, runRef: args.runId, claimedAt: Date.now() } },
+      { runId: args.runId, attempt: 1, type: "dispatch_claim", payload: { idempotencyKey: args.idempotencyKey, planExecution: true, planVersion, planHash: validation.planHash, runRef: args.runId, claimedAt: Date.now() } },
       (events) => !!blockingClaim(events));
     const claim = claimResult && !claimResult.appended ? blockingClaim(claimResult.events) : undefined;
     if (claim) {
+      if ((typeof claim.payload.planHash === "string" && claim.payload.planHash !== validation.planHash) || (typeof claim.payload.planVersion === "number" && claim.payload.planVersion !== planVersion)) {
+        throw new Error("Idempotency key already bound to a different plan version; refusing silent duplicate.");
+      }
       const snapshot = this.restoredSnapshot(claim.runId, planVersion);
       const promise = Promise.resolve<SequentialExecutionResult>({
         mode: "decomposed",
@@ -1353,7 +1360,7 @@ export class PlanExecutionService implements PlanActCaller {
         records: snapshot.records,
         repairHistory: snapshot.records.flatMap((r) => r.repairHistory ?? []),
       });
-      this.runs.set(claim.runId, { snapshot, promise });
+      this.runs.set(claim.runId, { snapshot, promise, planHash: validation.planHash });
       this.byKey.set(args.idempotencyKey, claim.runId);
       return { runId: claim.runId, duplicate: true, promise };
     }
@@ -1417,7 +1424,7 @@ export class PlanExecutionService implements PlanActCaller {
       resolveClaim("execution-failed");
       return { mode: "decomposed" as const, notice: `Plan execution failed, claim resolved without redispatch: ${message}`, workersStarted: 0, records, repairHistory: initialRepairHistory, planHash: validation.planHash };
     });
-    this.runs.set(args.runId, { snapshot, promise });
+    this.runs.set(args.runId, { snapshot, promise, planHash: validation.planHash });
     this.byKey.set(args.idempotencyKey, args.runId);
     return { runId: args.runId, duplicate: false, promise };
   }

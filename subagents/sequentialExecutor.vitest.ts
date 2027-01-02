@@ -1222,6 +1222,23 @@ describe("PlanExecutionService gap-H", () => {
     expect(recovered?.records[0].result?.attemptId).toBe(repairAttemptId);
   });
 
+  it("plan version change under same idempotency key conflicts, disconnect snapshot authoritative", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "plan-exec-version-")); dirs.push(dir);
+    let starts = 0;
+    const runSubtask: SubtaskRunner = identified(async () => { starts++; return { result: goodResult(), usage }; });
+    const service = new PlanExecutionService({ journal: new WorkerJournal(dir) });
+    const first = service.submit({ planInput: planInput(), runSubtask, idempotencyKey: "plan:v", runId: "run-v1", planVersion: 1 });
+    await first.promise;
+    const changed = planInput(); changed.objective = "Different objective";
+    expect(() => service.submit({ planInput: changed, runSubtask, idempotencyKey: "plan:v", runId: "run-v2", planVersion: 2 })).toThrow(/different plan version/);
+    const restarted = new PlanExecutionService({ journal: new WorkerJournal(dir) });
+    expect(() => restarted.submit({ planInput: changed, runSubtask, idempotencyKey: "plan:v", runId: "run-v2", planVersion: 2 })).toThrow(/different plan version/);
+    expect(starts).toBe(3);
+    const snap = restarted.snapshot("run-v1");
+    expect(snap?.planVersion).toBe(1);
+    expect(snap?.records.every((r) => r.status === "completed")).toBe(true);
+  });
+
   it("validation failure and journal failure leave no unresolved claim", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "plan-exec-claim-")); dirs.push(dir);
     const journal = new WorkerJournal(dir);
