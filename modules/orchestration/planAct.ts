@@ -1,9 +1,11 @@
 import { assertValidTaskGraph } from "./graph";
 import { createTaskLedger, type EvidenceItem, type TaskLedger } from "./ledger";
 import {
+  evidenceIds,
   projectProgressLedgerFromJournal,
   type ProgressLedger,
 } from "./ledgerProjection";
+import { detectStall, type ExecutionStep } from "./stallDetection";
 import type { AgentTask } from "./types";
 import {
   validateDecompositionPlan,
@@ -241,6 +243,7 @@ export class PlanExecutionService implements PlanActCaller {
         dependencies: [...task.dependencies],
         acceptanceCriteria: [...task.acceptanceCriteria],
         requiredCapabilities: [...task.requiredReadCapabilities],
+        writeCapabilities: [...task.writeCapabilities],
         kind: task.kind,
         status: "pending" as const,
       })),
@@ -358,10 +361,72 @@ export class PlanExecutionService implements PlanActCaller {
         }
       }
     };
+    const stallSteps: ExecutionStep[] = [];
+    const dispatched = new Set<string>();
+    const completed = new Set<string>();
+    let stallFeeds = 0;
+    let pendingStallFeed: string | undefined;
+    const MAX_STALL_FEEDS = 2;
+    const runWithStallFeed: SubtaskRunner = async (args) => {
+      dispatched.add(args.subtask.id);
+      const feed = pendingStallFeed;
+      pendingStallFeed = undefined;
+      const dispatch = (stallFeed?: string) =>
+        input.runSubtask(
+          stallFeed
+            ? {
+                ...args,
+                prompt: `${args.prompt}\n\nStall recovery replan feed ${stallFeeds}/${MAX_STALL_FEEDS}: ${stallFeed}. Change approach, do not repeat the same reads, tool results, or errors, and submit verified evidence with provenance or a blocked result naming the new blocker.`,
+                repair: args.repair ?? { errors: [stallFeed] },
+              }
+            : args,
+        );
+      let outcome = await dispatch(feed);
+      const recordStep = () => {
+        const result = outcome.result as unknown as Record<string, unknown>;
+        if (outcome.result.status === "completed")
+          completed.add(args.subtask.id);
+        for (const file of outcome.result.filesRead ?? [])
+          stallSteps.push({
+            workerId: args.subtask.id,
+            tool: "read_file",
+            target: file,
+            completedTasks: completed.size,
+            totalTasks: validation.plan.subtasks.length,
+          });
+        stallSteps.push({
+          workerId: args.subtask.id,
+          evidenceIds: evidenceIds({ result }),
+          error: outcome.result.blockers?.[0],
+          completedTasks: completed.size,
+          totalTasks: validation.plan.subtasks.length,
+          claimedNearComplete:
+            typeof outcome.result.summary === "string" &&
+            /near(ly)?[ -]complete|almost done/i.test(outcome.result.summary),
+        });
+      };
+      recordStep();
+      const stall = detectStall(stallSteps);
+      if (stall.stalled && stallFeeds < MAX_STALL_FEEDS) {
+        stallFeeds += 1;
+        const detail = stall.signals
+          .map((signal) => `${signal.kind}: ${signal.detail}`)
+          .join("; ");
+        if (dispatched.size < validation.plan.subtasks.length) {
+          pendingStallFeed = detail;
+        } else if (!args.repair) {
+          outcome = await dispatch(detail);
+          recordStep();
+        } else {
+          pendingStallFeed = detail;
+        }
+      }
+      return outcome;
+    };
     const promise = executeSequentialPlan({
       enabled: true,
       planInput: validation.plan,
-      runSubtask: input.runSubtask,
+      runSubtask: runWithStallFeed,
       admission: input.admission,
       limits: input.limits,
       parentSignal: input.parentSignal,
@@ -409,7 +474,7 @@ export class PlanExecutionService implements PlanActCaller {
             .map((signal) => signal.kind)
             .join(
               ", ",
-            )}); measurable progress ${progress.measurableProgress.completedTasks}/${progress.measurableProgress.totalTasks} tasks, ${progress.measurableProgress.evidenceItems} evidence items. Recovery: replan.`
+            )}); measurable progress ${progress.measurableProgress.completedTasks}/${progress.measurableProgress.totalTasks} tasks, ${progress.measurableProgress.evidenceItems} evidence items. Bounded stall recovery feeds used: ${stallFeeds}/${MAX_STALL_FEEDS}.`
         : "";
       const notice = `${result.notice}${stallNotice}${
         journalError ? ` Plan execution journal degraded: ${journalError}` : ""

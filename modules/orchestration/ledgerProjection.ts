@@ -52,7 +52,7 @@ function stringList(value: unknown): string[] {
     : [];
 }
 
-function evidenceIds(record: Record<string, unknown>): string[] {
+export function evidenceIds(record: Record<string, unknown>): string[] {
   const result = asRecord(record.result);
   const findings = Array.isArray(result?.findings) ? result.findings : [];
   const ids: string[] = [];
@@ -60,14 +60,10 @@ function evidenceIds(record: Record<string, unknown>): string[] {
     const item = asRecord(finding);
     if (!item || typeof item.claim !== "string") continue;
     const evidence = Array.isArray(item.evidence) ? item.evidence : [];
-    if (evidence.length === 0) ids.push(item.claim);
     for (const entry of evidence) {
       const ref = asRecord(entry);
-      const where =
-        typeof ref?.path === "string"
-          ? `${ref.path}:${String(ref.line ?? "")}`
-          : "";
-      ids.push(`${item.claim}|${where}`);
+      if (typeof ref?.path !== "string" || !ref.path.trim()) continue;
+      ids.push(`${item.claim}|${ref.path}:${String(ref.line ?? "")}`);
     }
   }
   return ids;
