@@ -23,9 +23,7 @@ function toSubtask(task: AgentTask): DecompositionSubtask {
   for (const capability of task.requiredCapabilities) {
     if ((READ_CAPABILITIES as readonly string[]).includes(capability)) {
       readCapabilities.push(capability as ReadCapability);
-    } else if (
-      (WRITE_CAPABILITIES as readonly string[]).includes(capability)
-    ) {
+    } else if ((WRITE_CAPABILITIES as readonly string[]).includes(capability)) {
       writeCapabilities.push(capability as WriteCapability);
     } else if (capability === "vision") {
       requiresVision = true;
