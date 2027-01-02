@@ -157,3 +157,54 @@ test("cross-boundary cycle in baseline still fails", () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("checker includes type-only imports in boundary checks", () => {
+  for (const source of [
+    'import type { X } from "../server/transport/http/middleware";\n',
+    'import { type X } from "../server/transport/http/middleware";\n',
+    'export type { X } from "../server/transport/http/middleware";\n',
+    'export { type X } from "../server/transport/http/middleware";\n',
+    'type X = import("../server/transport/http/middleware").X;\n',
+  ]) {
+    const dir = fixture({
+      "modules/a.ts": source,
+      "server/transport/http/middleware.ts": "export type X = 1;\n",
+    });
+    try {
+      const result = run(dir);
+      assert.equal(result.status, 1, source);
+      assert.match(result.stderr, /forbidden dependency direction/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+test("type-only cycle is not a runtime cycle", () => {
+  const dir = fixture({
+    "modules/a.ts": 'import type { B } from "./b";\nexport type A = B;\n',
+    "modules/b.ts": 'import type { A } from "./a";\nexport type B = A;\n',
+  });
+  try {
+    const result = run(dir);
+    assert.equal(result.status, 0, result.stderr);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("checker rejects unresolved and legacy type-only imports", () => {
+  const dir = fixture({
+    "modules/a.ts":
+      'import type { X } from "./missing";\nimport type { Y } from "../autocomplete/x";\n',
+    "autocomplete/x.ts": "export type Y = 1;\n",
+  });
+  try {
+    const result = run(dir);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /unresolved/);
+    assert.match(result.stderr, /imports legacy area/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -104,15 +104,39 @@ const specifiersOf = (file) => {
     kind,
   );
   const specs = [];
+  const allTypeOnly = (elements) =>
+    elements.length > 0 && elements.every((element) => element.isTypeOnly);
   const visit = (node) => {
     if (
       (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
       node.moduleSpecifier &&
-      ts.isStringLiteral(node.moduleSpecifier) &&
-      !node.importClause?.isTypeOnly &&
-      !node.isTypeOnly
+      ts.isStringLiteral(node.moduleSpecifier)
+    ) {
+      const clause = ts.isImportDeclaration(node)
+        ? node.importClause
+        : undefined;
+      const bindings = clause?.namedBindings;
+      const exportClause = ts.isExportDeclaration(node)
+        ? node.exportClause
+        : undefined;
+      const typeOnly = Boolean(
+        clause?.isTypeOnly ||
+        node.isTypeOnly ||
+        (bindings &&
+          ts.isNamedImports(bindings) &&
+          !clause.name &&
+          allTypeOnly(bindings.elements)) ||
+        (exportClause &&
+          ts.isNamedExports(exportClause) &&
+          allTypeOnly(exportClause.elements)),
+      );
+      specs.push({ spec: node.moduleSpecifier.text, typeOnly });
+    } else if (
+      ts.isImportTypeNode(node) &&
+      ts.isLiteralTypeNode(node.argument) &&
+      ts.isStringLiteral(node.argument.literal)
     )
-      specs.push(node.moduleSpecifier.text);
+      specs.push({ spec: node.argument.literal.text, typeOnly: true });
     else if (
       ts.isCallExpression(node) &&
       (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
@@ -121,7 +145,7 @@ const specifiersOf = (file) => {
       node.arguments.length &&
       ts.isStringLiteral(node.arguments[0])
     )
-      specs.push(node.arguments[0].text);
+      specs.push({ spec: node.arguments[0].text, typeOnly: false });
     ts.forEachChild(node, visit);
   };
   visit(source);
@@ -138,9 +162,9 @@ for (const file of files) {
   if (!/\.(ts|tsx|mts|js|mjs)$/.test(file)) continue;
   if (file.startsWith("vendor/")) continue;
   const edges = [];
-  for (const spec of specifiersOf(file)) {
+  for (const { spec, typeOnly } of specifiersOf(file)) {
     const target = resolveSpecifier(file, spec);
-    if (target) edges.push(target);
+    if (target && !typeOnly) edges.push(target);
     if (!isArch(file)) continue;
     if (!target && spec.startsWith("."))
       errors.push(
