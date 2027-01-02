@@ -183,6 +183,7 @@ export function createHttpHandler(ctx: HttpContext) {
   return async (req: IncomingMessage, res: ServerResponse) => {
     try {
       const url = new URL(req.url ?? "/", "http://localhost");
+      if (url.pathname.length > 1) url.pathname = url.pathname.replace(/\/+$/, "");
       const route = matchRoute(url.pathname, req.method);
       if (
         !isAllowedHost(
@@ -397,7 +398,7 @@ export function createHttpHandler(ctx: HttpContext) {
               id: machine.host,
               label: machine.host,
               displayName: machine.host,
-              detail: tunnel ? `Connected, ${tunnel.models.length} models` : (last?.error ?? "Disconnected, 0 models"),
+              detail: tunnel ? (((tunnel.modelIdentities ?? []) as any[]).map((m) => m.displayName).filter(Boolean).join("; ") || `Connected, ${tunnel.models.length} models`) : (last?.error ?? "Disconnected, 0 models"),
               connected: Boolean(tunnel),
               state: tunnel ? "connected" : (last?.state ?? "disconnected"),
               models: tunnel?.models ?? [],
@@ -485,7 +486,11 @@ export function createHttpHandler(ctx: HttpContext) {
             connected: true,
             state: "connected",
             models: existing.models,
+            id: machine.host, label: machine.host, displayName: machine.host,
+            detail: ((existing.modelIdentities ?? []) as any[]).map((m) => m.displayName).filter(Boolean).join("; "),
             modelIdentities: existing.modelIdentities ?? [],
+            modelInfo: Object.fromEntries(((existing.modelIdentities ?? []) as any[]).map((m) => [m.upstreamId, m])),
+            hosts: knownSshMachines().map((m) => { const t = sshTunnels.get(sshMachineKey(m)); return { ...m, id: m.host, label: m.host, displayName: m.host, detail: t ? (((t.modelIdentities ?? []) as any[]).map((x) => x.displayName).filter(Boolean).join("; ") || `Connected, ${t.models.length} models`) : "Disconnected, 0 models", connected: Boolean(t), state: t ? "connected" : "disconnected", models: t?.models ?? [], modelIdentities: t?.modelIdentities ?? [], modelInfo: Object.fromEntries(((t?.modelIdentities ?? []) as any[]).map((x) => [x.upstreamId, x])) }; }),
             inferenceUrl: sshInferenceUrl(machine, existing.localPort),
             ...(machine.provider === "ollama"
               ? { ollamaUrl: `http://127.0.0.1:${existing.localPort}` }
@@ -698,7 +703,11 @@ export function createHttpHandler(ctx: HttpContext) {
           connected: true,
           state: "connected",
           models,
+          id: machine.host, label: machine.host, displayName: machine.host,
+          detail: (modelIdentities as any[]).map((m) => m.displayName).filter(Boolean).join("; "),
           modelIdentities,
+          modelInfo: Object.fromEntries((modelIdentities as any[]).map((m) => [m.upstreamId, m])),
+          hosts: knownSshMachines().map((m) => { const t = sshTunnels.get(sshMachineKey(m)); return { ...m, id: m.host, label: m.host, displayName: m.host, detail: t ? (((t.modelIdentities ?? []) as any[]).map((x) => x.displayName).filter(Boolean).join("; ") || `Connected, ${t.models.length} models`) : "Disconnected, 0 models", connected: Boolean(t), state: t ? "connected" : "disconnected", models: t?.models ?? [], modelIdentities: t?.modelIdentities ?? [], modelInfo: Object.fromEntries(((t?.modelIdentities ?? []) as any[]).map((x) => [x.upstreamId, x])) }; }),
           inferenceUrl: sshInferenceUrl(machine, localPort),
           ...(machine.provider === "ollama"
             ? { ollamaUrl: `http://127.0.0.1:${localPort}` }
