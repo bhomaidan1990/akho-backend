@@ -1270,6 +1270,7 @@ export class PlanExecutionService {
     planVersion?: number;
     admission?: AdmissionOptions;
     limits?: DecompositionBudgetLimits;
+    validationOptions?: DecompositionValidationOptions;
     parentSignal?: AbortSignal;
     onRepairHistory?: (entry: RepairHistoryEntry) => void;
     onState?: (records: SubtaskExecutionRecord[]) => void;
@@ -1301,7 +1302,7 @@ export class PlanExecutionService {
       type: "dispatch_claim",
       payload: { idempotencyKey: args.idempotencyKey, planExecution: true, planVersion, runRef: args.runId },
     });
-    const validation = validateDecompositionPlan(args.planInput);
+    const validation = validateDecompositionPlan(args.planInput, args.limits, args.validationOptions);
     if (validation.ok) {
       this.deps.journal?.recordPlanVersion({
         runId: args.runId,
@@ -1331,6 +1332,7 @@ export class PlanExecutionService {
       runSubtask: args.runSubtask,
       admission: args.admission,
       limits: args.limits,
+      validationOptions: args.validationOptions,
       parentSignal: args.parentSignal,
       runId: args.runId,
       planVersion,
