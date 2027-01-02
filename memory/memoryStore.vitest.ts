@@ -646,6 +646,77 @@ describe("MemoryStore", () => {
     expect(store.recall(undefined, { scope: "task:task-17" })).toHaveLength(1);
   });
 
+  test("filters memory by evidence metadata and supports bounded semantic recall", async () => {
+    const ide = { getWorkspaceDirs: async () => [dir] };
+    const store = await getMemoryStore(ide);
+    store.setEnabled(true);
+    const query = "How does the obsolete sign-in bridge work?";
+    store.add(
+      "The legacy authentication adapter remains for account migration audits",
+      "tool",
+      "workspace",
+      {
+        evidenceStatus: "agent_inferred",
+        confidence: 0.91,
+        provenance: {
+          kind: "worker_result",
+          recordedAt: Date.now(),
+          taskId: "task-42",
+          runId: "run-8",
+          repository: "akho-backend",
+          commit: "a".repeat(40),
+          path: "subagents/authentication.ts",
+          startLine: 30,
+          endLine: 47,
+        },
+      },
+    );
+    store.add(
+      "The billing scheduler runs at midnight",
+      "tool",
+      "workspace",
+      {
+        evidenceStatus: "user_confirmed",
+        provenance: {
+          kind: "memory_tool",
+          recordedAt: Date.now(),
+          taskId: "task-99",
+        },
+      },
+    );
+    const embed = vi
+      .spyOn(TransformersJsEmbeddingsProvider.prototype, "embed")
+      .mockImplementation(async (texts) =>
+        texts.map((text) =>
+          text === query ? [1, 0] : [0.91, 0],
+        ),
+      );
+
+    const result = await recallMemoryImpl(
+      {
+        query,
+        evidenceStatus: "agent_inferred",
+        taskId: "task-42",
+        repository: "akho-backend",
+        path: "subagents",
+        source: "worker_result",
+        minConfidence: "0.8",
+      },
+      { ide } as ToolExtras,
+    );
+    const output = result.map(({ content }) => content).join("\\n");
+    expect(embed).toHaveBeenCalledWith([
+      query,
+      "The legacy authentication adapter remains for account migration audits",
+    ]);
+    expect(output).toContain("legacy authentication adapter");
+    expect(output).toContain("status=agent_inferred");
+    expect(output).toContain("confidence=0.91");
+    expect(output).toContain("akho-backend@");
+    expect(output).toContain("subagents/authentication.ts:30-47");
+    expect(output).not.toContain("billing scheduler");
+  });
+
   test("keeps session proposals untrusted until accepted and scrubs provenance when forgotten", () => {
     const store = new MemoryStore(filepath);
     store.setEnabled(true);
