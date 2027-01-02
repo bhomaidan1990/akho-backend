@@ -2,6 +2,14 @@ import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
+const RUN_METRIC_FIELDS = [
+  "inputTokens",
+  "outputTokens",
+  "toolTurns",
+  "latencyMs",
+  "billedUsd",
+];
+
 function validateCases(cases) {
   if (!Array.isArray(cases) || cases.length === 0) {
     throw new Error("The JSONL input must contain at least one benchmark case.");
@@ -31,6 +39,27 @@ function validateCases(cases) {
     for (const field of ["baselineTaskSuccess", "listwiseTaskSuccess"]) {
       if (item[field] !== undefined && typeof item[field] !== "boolean") {
         throw new Error("Case " + (index + 1) + " has an invalid " + field + ".");
+      }
+    }
+    for (const field of ["baselineMetrics", "candidateMetrics"]) {
+      const metrics = item[field];
+      if (metrics === undefined) {
+        continue;
+      }
+      if (!metrics || typeof metrics !== "object" || Array.isArray(metrics)) {
+        throw new Error("Case " + (index + 1) + " has an invalid " + field + ".");
+      }
+      for (const [name, value] of Object.entries(metrics)) {
+        if (
+          !RUN_METRIC_FIELDS.includes(name) ||
+          typeof value !== "number" ||
+          !Number.isFinite(value) ||
+          value < 0
+        ) {
+          throw new Error(
+            "Case " + (index + 1) + " has an invalid " + field + "." + name + ".",
+          );
+        }
       }
     }
   });
@@ -75,6 +104,44 @@ function summarizeTaskSuccess(cases, field) {
   };
 }
 
+function summarizeRunMetrics(cases) {
+  return Object.fromEntries(
+    RUN_METRIC_FIELDS.map((metric) => {
+      const paired = cases.flatMap((item) => {
+        const baseline = item.baselineMetrics?.[metric];
+        const candidate = item.candidateMetrics?.[metric];
+        return typeof baseline === "number" && typeof candidate === "number"
+          ? [{ baseline, candidate }]
+          : [];
+      });
+      const evaluated = paired.length;
+      const baselineMean = evaluated
+        ? paired.reduce((total, item) => total + item.baseline, 0) / evaluated
+        : null;
+      const candidateMean = evaluated
+        ? paired.reduce((total, item) => total + item.candidate, 0) / evaluated
+        : null;
+      const deltaMean =
+        baselineMean === null || candidateMean === null
+          ? null
+          : candidateMean - baselineMean;
+      return [
+        metric,
+        {
+          evaluated,
+          baselineMean,
+          candidateMean,
+          deltaMean,
+          relativeDelta:
+            baselineMean === null || candidateMean === null || baselineMean === 0
+              ? null
+              : deltaMean / baselineMean,
+        },
+      ];
+    }),
+  );
+}
+
 function delta(baseline, listwise) {
   return {
     hits: listwise.hits - baseline.hits,
@@ -108,6 +175,7 @@ export function evaluateRetrievalCases(cases, k = 15) {
           baseline: groupBaseline,
           listwise: groupListwise,
           delta: delta(groupBaseline, groupListwise),
+          runMetrics: summarizeRunMetrics(group),
         },
       ];
     }),
@@ -142,6 +210,7 @@ export function evaluateRetrievalCases(cases, k = 15) {
           ? null
           : listwiseTaskSuccess.rate - baselineTaskSuccess.rate,
     },
+    runMetrics: summarizeRunMetrics(cases),
   };
 }
 
@@ -256,6 +325,32 @@ async function main() {
             downstream.listwise.evaluated +
             ")"),
     );
+  }
+
+  const operationalMetrics = Object.entries(result.runMetrics).filter(
+    ([, metrics]) => metrics.evaluated > 0,
+  );
+  if (operationalMetrics.length > 0) {
+    console.log("");
+    console.log("Operational metrics (paired per-task means; negative delta is better):");
+    console.log("| Metric | Baseline mean | Candidate mean | Delta | Paired runs |");
+    console.log("| --- | ---: | ---: | ---: | ---: |");
+    for (const [name, metrics] of operationalMetrics) {
+      console.log(
+        "| " +
+          name +
+          " | " +
+          metrics.baselineMean.toFixed(2) +
+          " | " +
+          metrics.candidateMean.toFixed(2) +
+          " | " +
+          (metrics.deltaMean >= 0 ? "+" : "") +
+          metrics.deltaMean.toFixed(2) +
+          " | " +
+          metrics.evaluated +
+          " |",
+      );
+    }
   }
 }
 
