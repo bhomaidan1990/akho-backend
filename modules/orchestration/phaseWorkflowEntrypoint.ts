@@ -26,3 +26,10 @@ export async function runPhaseWorkflow(
     ),
   );
 }
+
+export const PHASE_WORKFLOW_PRODUCTION_ADOPTION = {
+  status: "not-wired",
+  engine: "native-only",
+  reason:
+    "No production consumer supplies inventory, plan synthesis, approval, and final review deps. Production plan dispatch stays on PlanExecutionService through delegateResearch, so wiring this entrypoint now would create a second state machine with invented approval flow. Adoption requires a named production consumer and Belal direction.",
+} as const;
