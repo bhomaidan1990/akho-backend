@@ -165,7 +165,7 @@ function itemLineRange(
 
 function codeBlockContent(content: string): string {
   const fence = String.fromCharCode(96).repeat(3);
-  const escapedFence = fence.replace(/\`/g, "\\\`");
+  const escapedFence = fence;
   const block = content.match(
     new RegExp("(?:^|\\n)" + escapedFence + "[^\\n]*\\n([\\s\\S]*)\\n" + escapedFence + "$"),
   );
