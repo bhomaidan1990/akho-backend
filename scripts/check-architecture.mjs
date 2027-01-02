@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, normalize, relative } from "node:path";
 import ts from "typescript";
 
@@ -162,32 +162,13 @@ for (const file of files) {
       errors.push(
         `NEW VIOLATION import path ${file} -> ${spec} -> ${targetPath}: forbidden dependency direction ${from} to ${to}`,
       );
-    if (from === "runtime" && targetPath.startsWith("host/"))
+    if (from !== "bootstrap" && targetPath.startsWith("host/"))
       errors.push(
-        `NEW VIOLATION import path ${file} -> ${spec} -> ${targetPath}: runtime must not import host implementation`,
-      );
-    if (from === "modules" && targetPath.startsWith("host/"))
-      errors.push(
-        `NEW VIOLATION import path ${file} -> ${spec} -> ${targetPath}: modules must not import host implementation`,
+        `NEW VIOLATION import path ${file} -> ${spec} -> ${targetPath}: ${from} must not import host implementation`,
       );
   }
   graph.set(file, edges);
 }
-const findCycles = (nodes) => {
-  const cycles = [];
-  const state = new Map();
-  const visit = (node, path) => {
-    state.set(node, 1);
-    for (const next of graph.get(node) ?? []) {
-      if (!nodes.has(next)) continue;
-      if (state.get(next) === 1) cycles.push([...path, node, next]);
-      else if (!state.has(next)) visit(next, [...path, node]);
-    }
-    state.set(node, 2);
-  };
-  for (const node of nodes) if (!state.has(node)) visit(node, []);
-  return cycles;
-};
 const cycleGroups = (nodes) => {
   let index = 0;
   const indices = new Map();
@@ -225,22 +206,45 @@ const cycleGroups = (nodes) => {
   for (const node of nodes) if (!indices.has(node)) strongConnect(node);
   return groups;
 };
-const archNodes = new Set([...graph.keys()].filter(isArch));
-const legacyNodes = new Set([...graph.keys()].filter((f) => !isArch(f)));
-for (const cycle of findCycles(archNodes))
-  errors.push(
-    `NEW VIOLATION architecture cycle import path: ${cycle.join(" -> ")}`,
+const baselineCycles = cycleGroups(new Set(graph.keys())).sort((a, b) =>
+  a.join("\n").localeCompare(b.join("\n")),
+);
+const baselinePath = "scripts/architecture-baseline.json";
+if (process.env.ARCH_CHECK_WRITE_BASELINE === "1") {
+  writeFileSync(
+    baselinePath,
+    JSON.stringify({ legacyCycleGroups: baselineCycles }, null, 2) + "\n",
   );
-const baselineCycles = cycleGroups(legacyNodes);
+  console.log(`architecture baseline written: ${baselineCycles.length} groups`);
+}
+let trackedBaseline = [];
+try {
+  trackedBaseline = JSON.parse(
+    readFileSync(baselinePath, "utf8"),
+  ).legacyCycleGroups;
+} catch {}
+const groupKey = (group) => [...group].sort().join("\n");
+const trackedKeys = new Set((trackedBaseline ?? []).map(groupKey));
+for (const group of baselineCycles)
+  if (!trackedKeys.has(groupKey(group)))
+    errors.push(
+      `NEW VIOLATION untracked cycle group (${group.length} files): ${group.join(" -> ")} (run ARCH_CHECK_WRITE_BASELINE=1 npm run check:architecture to track deliberately)`,
+    );
+const currentKeys = new Set(baselineCycles.map(groupKey));
+for (const group of trackedBaseline ?? [])
+  if (!currentKeys.has(groupKey(group)))
+    errors.push(
+      `STALE BASELINE cycle group no longer present (${group.length} files): ${group.join(" -> ")} (run ARCH_CHECK_WRITE_BASELINE=1 npm run check:architecture to update)`,
+    );
 if (process.env.ARCH_CHECK_VERBOSE === "1")
   for (const cycle of baselineCycles)
     console.log(
-      `BASELINE EXCEPTION legacy cycle group (${cycle.length} files): ${cycle.join(" -> ")}`,
+      `BASELINE EXCEPTION tracked cycle group (${cycle.length} files): ${cycle.join(" -> ")}`,
     );
 if (errors.length) {
   console.error(errors.join("\n"));
   process.exit(1);
 }
 console.log(
-  `architecture check PASS (${files.length} tracked files, ${baselineCycles.length} legacy baseline cycle groups reported, 0 new architecture cycles)`,
+  `architecture check PASS (${files.length} tracked files, ${baselineCycles.length} tracked baseline cycle groups, 0 untracked cycle groups)`,
 );

@@ -18,7 +18,8 @@
     "test:server": "node --test server/server.test.mjs scripts/check-architecture.test.mjs server/bootstrap/configuration.test.mjs server/transport/http/middleware.test.mjs",
     "contracts": "node scripts/generate-contracts.mjs",
     "format:check": "prettier --check \"server/**/*.ts\" \"modules/**/*.ts\" \"runtime/**/*.ts\" \"infrastructure/**/*.ts\" \"scripts/*.mjs\" \"*.json\" \"*.md\" \".github/**/*.yml\"",
-    "check:architecture": "node scripts/check-architecture.mjs"
+    "check:architecture": "node scripts/check-architecture.mjs",
+    "lint:architecture": "eslint server modules runtime infrastructure shared --ext ts --suppressions-location eslint-suppressions.json"
   },
   "type": "module",
   "license": "Apache-2.0",

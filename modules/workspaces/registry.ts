@@ -132,11 +132,11 @@ export class WorkspaceRegistry {
     warning: string;
     entries: { name: string; path: string; isDir: boolean }[];
   } {
-    const hostPath = !path
-      ? this.hostPrefix
-      : path.startsWith("/")
+    const hostPath = path
+      ? path.startsWith("/")
         ? resolve(path)
-        : resolve(this.hostPrefix, path);
+        : resolve(this.hostPrefix, path)
+      : this.hostPrefix;
     let canonical: string;
     try {
       canonical = realpathSync(this.hostToContainer(hostPath));

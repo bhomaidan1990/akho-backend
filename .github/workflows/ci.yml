@@ -16,6 +16,7 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npm rebuild @vscode/sqlite3 node-pty esbuild
       - run: npm run check:architecture
+      - run: npm run lint:architecture
       - run: npm run contracts && git diff --exit-code contracts
       - run: npx tsc -p . --noEmit
       - run: npm run build

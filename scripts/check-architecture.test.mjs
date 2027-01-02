@@ -60,7 +60,7 @@ test("checker rejects architecture cycle and legacy import", () => {
   try {
     const result = run(dir);
     assert.equal(result.status, 1);
-    assert.match(result.stderr, /architecture cycle/);
+    assert.match(result.stderr, /untracked cycle group/);
     assert.match(result.stderr, /imports legacy area/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -78,5 +78,47 @@ test("checker passes clean architecture graph", () => {
     assert.match(result.stdout, /architecture check PASS/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("checker rejects cycle crossing architecture and legacy boundary", () => {
+  const dir = fixture({
+    "modules/a.ts": 'import "../legacy/b";\n',
+    "legacy/b.ts": 'import "../modules/a";\n',
+  });
+  try {
+    const result = run(dir);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /untracked cycle group/);
+    assert.match(result.stderr, /modules\/a\.ts/);
+    assert.match(result.stderr, /legacy\/b\.ts/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("checker passes only baseline-tracked cycle groups", () => {
+  const files = {
+    "legacy/a.ts": 'import "./b";\n',
+    "legacy/b.ts": 'import "./a";\n',
+  };
+  const untracked = fixture(files);
+  try {
+    assert.equal(run(untracked).status, 1);
+  } finally {
+    rmSync(untracked, { recursive: true, force: true });
+  }
+  const tracked = fixture({
+    ...files,
+    "scripts/architecture-baseline.json": JSON.stringify({
+      legacyCycleGroups: [["legacy/a.ts", "legacy/b.ts"]],
+    }),
+  });
+  try {
+    const result = run(tracked);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /1 tracked baseline cycle groups/);
+  } finally {
+    rmSync(tracked, { recursive: true, force: true });
   }
 });

@@ -47,8 +47,10 @@ async function withServer(run: (port: number) => Promise<void>) {
     ollamaParallelWarning: () => "",
     retireWorkspaces: async () => {},
   } as never);
-  const server = createServer(handler);
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const server = createServer((req, res) => void handler(req, res));
+  await new Promise<void>((resolve) =>
+    server.listen(0, "127.0.0.1", () => resolve()),
+  );
   options.port = (server.address() as { port: number }).port;
   try {
     await run(options.port);
