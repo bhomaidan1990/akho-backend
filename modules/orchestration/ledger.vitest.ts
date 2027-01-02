@@ -402,9 +402,14 @@ describe("review fixes stage3", () => {
     journal.append({ runId: "run-prov", workerId: "a", attempt: 1, type: "worker_state", payload: { record: record("a", [
       { claim: "bare claim", evidence: [] },
       { claim: "observation only", evidence: [{ observation: "seen", verified: true }] },
+      { claim: "unverified path", evidence: [{ path: "a.ts", line: 1, observation: "seen" }] },
+      { claim: "absolute path", evidence: [{ path: "/etc/passwd", line: 1, observation: "seen", verified: true }] },
+      { claim: "traversal path", evidence: [{ path: "../outside.ts", line: 1, observation: "seen", verified: true }] },
+      { claim: "", evidence: [{ path: "a.ts", line: 1, observation: "seen", verified: true }] },
+      { claim: "bad line", evidence: [{ path: "a.ts", line: 0, observation: "seen", verified: true }] },
     ]) } });
     journal.append({ runId: "run-prov", workerId: "b", attempt: 1, type: "worker_state", payload: { record: record("b", [
-      { claim: "provenanced", evidence: [{ path: "b.ts", line: 2, observation: "seen", verified: true }] },
+      { claim: "provenanced", evidence: [{ path: "b.ts", line: 2, observation: "seen", verified: true }, { path: "b.ts", line: 2, observation: "seen again", verified: true }] },
     ]) } });
     const progress = projectProgressLedgerFromJournal(journal, "run-prov");
     expect(progress.workers.find((w) => w.workerId === "a")?.evidenceCount).toBe(0);
@@ -426,6 +431,7 @@ describe("review fixes stage3", () => {
 
   it("feeds stall into bounded repair or replan instead of only a settle notice", async () => {
     const prompts: string[] = [];
+    const repairs: unknown[] = [];
     const planInput = {
       schemaVersion: 1,
       objective: "Stall feed",
@@ -435,9 +441,10 @@ describe("review fixes stage3", () => {
         budget: { contextTokens: 8000, toolCalls: 8, timeSeconds: 300 },
       })),
     };
-    const runner = async ({ subtask, attemptId, prompt }: never) => {
-      const args = { subtask, attemptId, prompt } as unknown as { subtask: { id: string }; attemptId: string; prompt: string };
+    const runner = async ({ subtask, attemptId, prompt, repair }: never) => {
+      const args = { subtask, attemptId, prompt, repair } as unknown as { subtask: { id: string }; attemptId: string; prompt: string; repair?: unknown };
       prompts.push(args.prompt);
+      repairs.push(args.repair);
       return {
         result: {
           taskId: args.subtask.id, attemptId: args.attemptId, schemaVersion: 1 as const,
@@ -453,6 +460,7 @@ describe("review fixes stage3", () => {
     }).promise;
     expect(result.records).toHaveLength(4);
     expect(prompts.some((prompt) => prompt.includes("Stall recovery"))).toBe(true);
-    expect(prompts.filter((prompt) => prompt.includes("Stall recovery")).length).toBeLessThanOrEqual(2);
+    expect(prompts.filter((prompt) => prompt.includes("Stall recovery")).length).toBe(2);
+    expect(repairs.every((repair) => repair === undefined)).toBe(true);
   });
 });

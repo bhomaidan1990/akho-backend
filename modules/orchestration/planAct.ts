@@ -217,16 +217,18 @@ function createStallFeedRunner(
     dispatched.add(args.subtask.id);
     const feed = pendingStallFeed;
     pendingStallFeed = undefined;
-    const dispatch = (stallFeed?: string) =>
-      dispatchSubtask(
+    const dispatch = (stallFeed?: string) => {
+      if (stallFeed) stallFeeds += 1;
+      return dispatchSubtask(
         stallFeed
           ? {
               ...args,
               prompt: `${args.prompt}\n\nStall recovery replan feed ${stallFeeds}/${MAX_STALL_FEEDS}: ${stallFeed}. Change approach, do not repeat the same reads, tool results, or errors, and submit verified evidence with provenance or a blocked result naming the new blocker.`,
-              repair: args.repair ?? { errors: [stallFeed] },
+              stallFeed,
             }
           : args,
       );
+    };
     let outcome = await dispatch(feed);
     const recordStep = () => {
       const result = outcome.result as unknown as Record<string, unknown>;
@@ -253,18 +255,15 @@ function createStallFeedRunner(
     };
     recordStep();
     const stall = detectStall(stallSteps);
-    if (stall.stalled && stallFeeds < MAX_STALL_FEEDS) {
-      stallFeeds += 1;
+    if (stall.stalled && stallFeeds < MAX_STALL_FEEDS && !pendingStallFeed) {
       const detail = stall.signals
         .map((signal) => `${signal.kind}: ${signal.detail}`)
         .join("; ");
       if (dispatched.size < totalTasks) {
         pendingStallFeed = detail;
-      } else if (!args.repair) {
+      } else {
         outcome = await dispatch(detail);
         recordStep();
-      } else {
-        pendingStallFeed = detail;
       }
     }
     return outcome;
@@ -620,7 +619,11 @@ export class PlanExecutionService implements PlanActCaller {
     };
     const dispatchSubtask: SubtaskRunner = roleRouting
       ? async (args) => {
-          const packet = packetFor(args.subtask, args.repair);
+          const packet = packetFor(
+            args.subtask,
+            args.repair ??
+              (args.stallFeed ? { errors: [args.stallFeed] } : undefined),
+          );
           dispatchedPackets.set(args.subtask.id, packet);
           if (packets) {
             const index = packets.findIndex(
