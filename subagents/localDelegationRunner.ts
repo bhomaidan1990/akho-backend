@@ -851,6 +851,7 @@ export function createLocalDelegationSubtaskRunner(deps: {
     });
     args.onWorkerSnapshot?.(snapshot("running"));
 
+    let leaseHeartbeat: (() => void) | undefined;
     const executeOnce = async (
       selected: LocalSwarmEndpoint,
       durableState: DelegationDurableState,
@@ -887,7 +888,7 @@ export function createLocalDelegationSubtaskRunner(deps: {
             },
           });
         },
-      }, { fence: args.fence, scopeId: `${deps.runId}:${attemptId}`, durableState });
+      }, { fence: args.fence, scopeId: `${deps.runId}:${attemptId}`, durableState, onHeartbeat: () => { args.onHeartbeat?.(); leaseHeartbeat?.(); } });
       try {
         return await adapter.execute(workerId, request, {
           timeoutMs: Math.max(1000, args.subtask.budget.timeSeconds * 1000),
@@ -936,7 +937,9 @@ export function createLocalDelegationSubtaskRunner(deps: {
             };
           } else {
             const durableState = claimDelegationSubmission(deps.journal, deps.runId, workerId, args.attempt, request.kind, endpoint, attemptId);
-            delegated = await executeOnce(endpoint, durableState, release.signal);
+            leaseHeartbeat = release.heartbeat;
+          delegated = await executeOnce(endpoint, durableState, release.signal);
+          leaseHeartbeat = undefined;
             if (!release.isCurrent()) {
               delegated = {
                 ok: false, text: "",
@@ -1034,7 +1037,9 @@ export function createLocalDelegationSubtaskRunner(deps: {
           grant.fail(new Error("Delegation journal claim failed before submission."), true, true);
           return deps.nativeRunner(args);
         }
+        leaseHeartbeat = grant.heartbeat;
         const result = await executeOnce(endpoint, durableState, grant.signal);
+        leaseHeartbeat = undefined;
         if (!grant.isCurrent()) {
           grant.release();
           delegated = {

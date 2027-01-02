@@ -141,6 +141,35 @@ describe("LocalDelegationAdapter", () => {
     expect(states).toContain("completed");
   });
 
+  it("heartbeat only on verified external liveness gap-D", async () => {
+    let heartbeats = 0;
+    let waits = 0;
+    const adapter = new LocalDelegationAdapter(async (tool: string) => {
+      if (tool === "spawn_task") return { task_id: "ext-live" };
+      if (tool === "task_status") return { state: "running" };
+      if (tool === "wait_task") return ++waits === 1 ? { state: "running" } : { state: "completed", result: "done" };
+      throw new Error(tool);
+    }, {}, { onHeartbeat: () => heartbeats++, heartbeatIntervalMs: 10 });
+    const request = { kind: "summarization" as const, prompt: "sum", risk: "low" as const };
+    await adapter.submit("w-live", request);
+    await expect(adapter.wait("w-live", request, 1000)).resolves.toMatchObject({ ok: true, text: "done" });
+    expect(heartbeats).toBeGreaterThanOrEqual(2);
+
+    let deadHeartbeats = 0;
+    const dead = new LocalDelegationAdapter(async (tool: string) => {
+      if (tool === "spawn_task") return { task_id: "ext-dead" };
+      if (tool === "task_status") throw new Error("connection refused");
+      if (tool === "wait_task") return { state: "running" };
+      if (tool === "cancel_task") return {};
+      throw new Error(tool);
+    }, {}, { onHeartbeat: () => deadHeartbeats++, heartbeatIntervalMs: 10 });
+    await dead.submit("w-dead", request);
+    const outcome = await dead.wait("w-dead", request, 1000);
+    expect(outcome.ok).toBe(false);
+    expect(outcome.state).not.toBe("completed");
+    expect(deadHeartbeats).toBe(1);
+  });
+
   it("fences spawn_task window and cancels external task gap-D", async () => {
     let current = true;
     const states: string[] = [];
