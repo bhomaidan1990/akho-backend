@@ -253,6 +253,40 @@ describe("LocalDelegationAdapter", () => {
     await expect(refused.submit("w-refused", { kind: "summarization", prompt: "sum", risk: "low", backend: "test" })).rejects.toThrow("before spawn_task");
   });
 
+  it("lease expiry during wait never publishes completed gap-D", async () => {
+    let current = true;
+    const states: string[] = [];
+    const callTool = vi.fn(async (tool: string) => {
+      if (tool === "list_backends") return { backends: ["local"] };
+      if (tool === "spawn_task") return { task_id: "ext-wait-fence" };
+      if (tool === "wait_task") { current = false; return { state: "completed", result: "summary text" }; }
+      return {};
+    });
+    const adapter = new LocalDelegationAdapter(callTool, { onState: (_w, state) => states.push(state) }, { fence: () => current });
+    const request = { kind: "summarization" as const, prompt: "sum", risk: "low" as const, backend: "local" };
+    await adapter.submit("w-wait-fence", request);
+    const outcome = await adapter.wait("w-wait-fence", request);
+    expect(outcome.ok).toBe(false);
+    expect(outcome.state).toBe("interrupted");
+    expect(states).not.toContain("completed");
+  });
+
+  it("backend mismatch in wait result fails closed without redirect gap-F", async () => {
+    const callTool = vi.fn(async (tool: string) => {
+      if (tool === "list_backends") return { backends: ["local", "other"] };
+      if (tool === "spawn_task") return { task_id: "ext-backend" };
+      if (tool === "wait_task") return { state: "completed", backend: "other", result: "summary text" };
+      return {};
+    });
+    const adapter = new LocalDelegationAdapter(callTool);
+    const request = { kind: "summarization" as const, prompt: "sum", risk: "low" as const, backend: "local" };
+    await adapter.submit("w-backend", request);
+    const outcome = await adapter.wait("w-backend", request);
+    expect(outcome.ok).toBe(false);
+    expect(outcome.state).toBe("interrupted");
+    expect(callTool.mock.calls.filter(([tool]) => tool === "spawn_task")).toHaveLength(1);
+  });
+
   it("accepts the plain text task id returned by local-swarm-mcp", async () => {
     const callTool = vi.fn(async (tool: string) => {
       if (tool === "list_backends") return { backends: [{ name: "test" }] };
