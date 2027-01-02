@@ -166,4 +166,94 @@ describe("orchestration review fixes", () => {
     expect(result.status).toBe("blocked");
     expect(runner).not.toHaveBeenCalled();
   });
+
+  it("adapter preserves write and vision capabilities, rejects unsupported explicitly", async () => {
+    const seen: unknown[] = [];
+    const runner = vi.fn(async (input: { subtask: unknown }) => {
+      seen.push(input.subtask);
+      return {
+        result: {
+          schemaVersion: 1 as const,
+          status: "completed" as const,
+          summary: "done",
+          findings: [
+            {
+              claim: "x",
+              evidence: [{ path: "a.ts", line: 1, observation: "seen" }],
+            },
+          ],
+          filesRead: ["a.ts"],
+          blockers: [],
+        },
+        usage: { inputTokens: 1, outputTokens: 1 },
+      };
+    });
+    const executor = productionAgentExecutor(runner as never);
+    const writeTask: AgentTask = {
+      ...task("impl"),
+      kind: "write",
+      requiredCapabilities: ["read_file", "edit_file", "vision"],
+    };
+    const result = await executor.execute(writeTask, {
+      runId: "r2",
+      planVersion: 1,
+      attemptId: "1",
+      attempt: 1,
+    });
+    expect(result.status).toBe("completed");
+    expect(seen[0]).toMatchObject({
+      kind: "write",
+      mode: "write",
+      writeCapabilities: ["edit_file"],
+      requiredReadCapabilities: ["read_file"],
+      requiresVision: true,
+    });
+    const unsupported = await executor.execute(
+      { ...task("bad"), requiredCapabilities: ["run_terminal_command"] },
+      { runId: "r2", planVersion: 1, attemptId: "1", attempt: 1 },
+    );
+    expect(unsupported.status).toBe("blocked");
+    expect(unsupported.blockers.join()).toContain(
+      "unsupported capability: run_terminal_command",
+    );
+    expect(runner).toHaveBeenCalledOnce();
+  });
+
+  it("cancellation is authoritative even if the runner returns success", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const runner = vi.fn(async () => {
+      await gate;
+      return {
+        result: {
+          schemaVersion: 1 as const,
+          status: "completed" as const,
+          summary: "done",
+          findings: [
+            {
+              claim: "x",
+              evidence: [{ path: "a.ts", line: 1, observation: "seen" }],
+            },
+          ],
+          filesRead: ["a.ts"],
+          blockers: [],
+        },
+        usage: { inputTokens: 1, outputTokens: 1 },
+      };
+    });
+    const executor = productionAgentExecutor(runner as never);
+    const pending = executor.execute(task("a"), {
+      runId: "r3",
+      planVersion: 1,
+      attemptId: "1",
+      attempt: 1,
+    });
+    await executor.cancel("r3:a:1");
+    release();
+    const result = await pending;
+    expect(result.status).toBe("cancelled");
+    expect(await executor.getStatus("r3:a:1")).toBe("cancelled");
+  });
 });

@@ -1,7 +1,9 @@
 import {
   READ_CAPABILITIES,
+  WRITE_CAPABILITIES,
   type DecompositionSubtask,
   type ReadCapability,
+  type WriteCapability,
 } from "../../internal/subagents/decompositionPlan";
 import type { SubtaskRunner } from "../../subagents/sequentialExecutor";
 import { assertValidTaskGraph } from "./graph";
@@ -15,6 +17,31 @@ import type {
 import { verifyAgentResult } from "./verification";
 
 function toSubtask(task: AgentTask): DecompositionSubtask {
+  const readCapabilities: ReadCapability[] = [];
+  const writeCapabilities: WriteCapability[] = [];
+  let requiresVision = task.requiresVision === true;
+  for (const capability of task.requiredCapabilities) {
+    if ((READ_CAPABILITIES as readonly string[]).includes(capability)) {
+      readCapabilities.push(capability as ReadCapability);
+    } else if (
+      (WRITE_CAPABILITIES as readonly string[]).includes(capability)
+    ) {
+      writeCapabilities.push(capability as WriteCapability);
+    } else if (capability === "vision") {
+      requiresVision = true;
+    } else {
+      throw new Error(`unsupported capability: ${capability}`);
+    }
+  }
+  const kind = task.kind ?? (writeCapabilities.length > 0 ? "write" : "read");
+  if (kind === "read" && writeCapabilities.length > 0) {
+    throw new Error(
+      `read task ${task.id} must not declare write capabilities: ${writeCapabilities.join(", ")}`,
+    );
+  }
+  if (kind === "write" && writeCapabilities.length === 0) {
+    throw new Error(`write task ${task.id} must declare write capabilities`);
+  }
   return {
     id: task.id,
     objective: task.prompt || task.title,
@@ -22,13 +49,10 @@ function toSubtask(task: AgentTask): DecompositionSubtask {
       ? task.acceptanceCriteria
       : [`Complete: ${task.title}`],
     dependencies: task.dependencies,
-    requiredReadCapabilities: task.requiredCapabilities.filter(
-      (capability): capability is ReadCapability =>
-        (READ_CAPABILITIES as readonly string[]).includes(capability),
-    ),
-    requiresVision: false,
-    kind: "read",
-    writeCapabilities: [],
+    requiredReadCapabilities: [...new Set(readCapabilities)],
+    requiresVision,
+    kind,
+    writeCapabilities: [...new Set(writeCapabilities)],
     risk: "normal",
     budget: {
       contextTokens: task.contextBudgetTokens ?? 32768,
@@ -36,7 +60,7 @@ function toSubtask(task: AgentTask): DecompositionSubtask {
       timeSeconds: 600,
     },
     status: "pending",
-    mode: "read-only",
+    mode: kind === "write" ? "write" : "read-only",
   };
 }
 
@@ -93,10 +117,33 @@ export function productionAgentExecutor(runner: SubtaskRunner): AgentExecutor {
       const signal = context.signal
         ? AbortSignal.any([context.signal, controller.signal])
         : controller.signal;
+      let subtask: DecompositionSubtask;
+      try {
+        subtask = toSubtask(task);
+      } catch (error) {
+        statuses.set(executionId, "blocked");
+        return {
+          taskId: task.id,
+          attemptId: context.attemptId,
+          status: "blocked" as const,
+          evidence: [],
+          blockers: [error instanceof Error ? error.message : String(error)],
+        };
+      }
+      if (signal.aborted) {
+        statuses.set(executionId, "cancelled");
+        return {
+          taskId: task.id,
+          attemptId: context.attemptId,
+          status: "cancelled" as const,
+          evidence: [],
+          blockers: ["cancelled before dispatch"],
+        };
+      }
       statuses.set(executionId, "running");
       try {
         const outcome = await runner({
-          subtask: toSubtask(task),
+          subtask,
           prompt: task.prompt,
           attempt: context.attempt,
           signal,
@@ -114,6 +161,12 @@ export function productionAgentExecutor(runner: SubtaskRunner): AgentExecutor {
           blockers: outcome.result.blockers,
           summary: outcome.result.summary,
         };
+        if (signal.aborted || statuses.get(executionId) === "cancelled") {
+          result.status = "cancelled";
+          result.blockers = [...result.blockers, "cancelled"];
+          statuses.set(executionId, "cancelled");
+          return result;
+        }
         const verification = verifyAgentResult(result, {
           taskId: task.id,
           attemptId: context.attemptId,
