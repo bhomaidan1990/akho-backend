@@ -240,6 +240,19 @@ export const workerResultSchema = z.object({
     .optional(),
 });
 export type WorkerResult = z.infer<typeof workerResultSchema>;
+export const executionWorkerResultSchema = workerResultSchema.extend({
+  taskId: z.string().min(1).max(200),
+  attemptId: z.string().min(1).max(512),
+}).superRefine((result, ctx) => {
+  const parsed = parseAttemptId(result.attemptId);
+  if (!parsed || parsed.workerId !== result.taskId) {
+    ctx.addIssue({ code: "custom", path: ["attemptId"], message: "attemptId must be canonical for taskId" });
+  }
+  if (result.provenance && (result.provenance.attemptId !== result.attemptId || !result.provenance.externalTaskId)) {
+    ctx.addIssue({ code: "custom", path: ["provenance"], message: "provenance attempt and external task identity are required" });
+  }
+});
+export type ExecutionWorkerResult = z.infer<typeof executionWorkerResultSchema>;
 
 export function normalizeProseWorkerResult(
   text: string,
