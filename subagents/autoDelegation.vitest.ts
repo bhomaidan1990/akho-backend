@@ -1069,6 +1069,16 @@ describe("settled honesty", () => {
     expect(result.contextText).not.toContain("MODEL_VIEW");
     expect(parseWorkerRunSnapshot(result.snapshotText ?? "")).toBeDefined();
   });
+  it("rejects a generic placeholder fleet identity in a typed snapshot", async () => {
+    const content = snapshotContent([
+      { workerId: "auth", status: "completed" },
+      { workerId: "billing", status: "completed" },
+      { workerId: "search", status: "completed" },
+    ]).replaceAll("meaningful-model", "fleet-c");
+    const result = await runDispatch([{ content }]);
+    expect(result.outcome).toBe("blocked");
+    expect(result.snapshotText).not.toContain("fleet-c");
+  });
   it("typed snapshot is never truncated by budgeted modelContent", async () => {
     const result = await runDispatch([
       {

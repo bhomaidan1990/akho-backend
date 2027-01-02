@@ -26,15 +26,25 @@ export function deriveRepairAttemptId(runId: string, workerId: string, attempt: 
   return turn > 0 ? `${base}:repair:${turn}` : base;
 }
 
+export function parseAttemptId(attemptId: string | undefined): { runId: string; workerId: string; attempt: number; repairTurn: number } | undefined {
+  const match = /^attempt:([^:]+):([^:]+):(\d+)(?::repair:(\d+))?$/.exec(attemptId ?? "");
+  if (!match) return undefined;
+  try {
+    return { runId: decodeURIComponent(match[1]), workerId: decodeURIComponent(match[2]), attempt: Number(match[3]), repairTurn: Number(match[4] ?? 0) };
+  } catch { return undefined; }
+}
+
 export function stampWorkerAttempt<T extends { workerId: string; attempt?: number; attemptId?: string; runId?: string; result?: unknown; fleet?: WorkerFleetProvenance }>(worker: T, runId: string, attempt: number, attemptId?: string): T {
   worker.attempt = Math.max(1, Math.floor(attempt) || 1);
-  worker.attemptId = attemptId ?? worker.attemptId ?? deriveAttemptId(runId, worker.workerId, worker.attempt);
+  const candidate = attemptId ?? worker.attemptId;
+  const parsed = parseAttemptId(candidate);
+  const stale = parsed !== undefined && (parsed.runId !== runId || parsed.workerId !== worker.workerId || parsed.attempt !== worker.attempt);
+  worker.attemptId = stale ? deriveRepairAttemptId(runId, worker.workerId, worker.attempt, parsed.repairTurn) : candidate ?? deriveAttemptId(runId, worker.workerId, worker.attempt);
   worker.runId = runId;
   if (worker.result && typeof worker.result === "object") {
     const result = worker.result as { taskId?: string; attemptId?: string; provenance?: { attemptId?: string } };
-    Object.assign(result, { taskId: result.taskId ?? worker.workerId, attemptId: worker.attemptId });
-    if (result.provenance && !result.provenance.attemptId) result.provenance.attemptId = worker.attemptId;
-  }
+    Object.assign(result, { taskId: stale ? worker.workerId : result.taskId ?? worker.workerId, attemptId: worker.attemptId });
+    if (result.provenance && (stale || !result.provenance.attemptId)) result.provenance.attemptId = worker.attemptId;  }
   if (worker.fleet) worker.fleet = { ...worker.fleet, attemptId: worker.attemptId };
   return worker;
 }

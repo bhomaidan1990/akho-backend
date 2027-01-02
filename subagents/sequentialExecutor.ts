@@ -28,6 +28,7 @@ import {
 import {
   deriveAttemptId,
   deriveRepairAttemptId,
+  parseAttemptId,
   emptyWorkerResult,
   stampWorkerAttempt,
   WorkerResult,
@@ -196,6 +197,7 @@ export class SequentialPlanExecutor {
   private schedulerWake?: () => void;
   private aggregate: SubtaskUsage = { ...ZERO_USAGE, costUsd: 0 };
   workersStarted = 0;
+  private currentFence?: () => boolean;
 
   constructor(args: {
     plan: DecompositionPlan;
@@ -797,7 +799,7 @@ export class SequentialPlanExecutor {
     await Promise.all([...running.values()]);
   }
 
-  private async executeOne(id: string, isRetry = false, fence?: () => boolean): Promise<void> {
+  private async executeOne(id: string, isRetry = false, leaseFence?: () => boolean): Promise<void> {
     const subtask = this.plan.subtasks.find((task) => task.id === id);
     const record = this.records.get(id);
     if (!subtask || !record || isTerminalSubtaskStatus(record.status)) {
@@ -912,7 +914,7 @@ export class SequentialPlanExecutor {
         pendingRepair = undefined;
       };
       for (;;) {
-        if (fence && !fence()) {
+        if (leaseFence && !leaseFence()) {
           record.status = "unknown";
           record.decisionReason = "Worker lease expired without heartbeat; outcome unknown, never completed.";
           record.result = emptyWorkerResult("blocked", record.decisionReason, [record.decisionReason]);
@@ -938,6 +940,9 @@ export class SequentialPlanExecutor {
           timeout: attemptSubtask.budget.timeSeconds,
         });
         let outcome: SubtaskRunOutcome;
+        const fenceToken = { live: true };
+        const attemptFence = () => fenceToken.live && !controller.signal.aborted && (leaseFence?.() ?? true);
+        this.currentFence = attemptFence;
         try {
           outcome = await this.runSubtask({
             envelope,
@@ -947,7 +952,7 @@ export class SequentialPlanExecutor {
               : prompt,
             attempt: record.attempt,
             attemptId: deriveRepairAttemptId(this.runId, id, record.attempt, record.repairTurns),
-            fence,
+            fence: attemptFence,
             repair: repairErrors ? { errors: repairErrors } : undefined,
             signal: controller.signal,
             onHeartbeat: () => this.leaseRenewals.get(id)?.(),
@@ -964,6 +969,15 @@ export class SequentialPlanExecutor {
             );
           Object.assign(failedResult, { taskId: id, attemptId: envelope.attemptId });
           outcome = { result: failedResult, usage: { ...ZERO_USAGE } };
+        } finally {
+          fenceToken.live = false;
+          if (this.currentFence === attemptFence) this.currentFence = undefined;
+        }
+        const outcomeAttempt = parseAttemptId(outcome.worker?.attemptId ?? (outcome.result as { attemptId?: string }).attemptId);
+        if (outcomeAttempt && (outcomeAttempt.runId !== this.runId || outcomeAttempt.workerId !== id || outcomeAttempt.attempt !== record.attempt || outcomeAttempt.repairTurn !== record.repairTurns)) {
+          const staleResult = emptyWorkerResult("blocked", "Stale worker result rejected: attempt identity does not match the current fenced attempt; outcome unknown, never completed.", ["Stale worker result rejected; outcome unknown."]);
+          Object.assign(staleResult, { taskId: id, attemptId: envelope.attemptId });
+          outcome = { ...outcome, worker: undefined, result: staleResult };
         }
         record.usage = {
           contextTokens:
@@ -978,7 +992,7 @@ export class SequentialPlanExecutor {
               : (record.usage.costUsd ?? 0) + (outcome.usage.costUsd ?? 0),
         };
         this.addUsage(outcome.usage);
-        if (fence && !fence()) {
+        if (leaseFence && !leaseFence()) {
           record.status = "unknown";
           record.decisionReason = "Worker lease expired without heartbeat; outcome unknown, never completed.";
           record.result = emptyWorkerResult("blocked", record.decisionReason, [record.decisionReason]);
