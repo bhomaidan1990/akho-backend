@@ -26,6 +26,9 @@ jobs:
           repository: bhomaidan1990/akho-plugins
           ref: 455e63da2443849fd49534bededbeaf64a18641a
           path: .ci/akho-plugins
+      - run: node scripts/check-plugin-pin.mjs && node --test scripts/check-plugin-pin.test.mjs
+      - run: test "$(git -C .ci/akho-plugins rev-parse HEAD)" = "455e63da2443849fd49534bededbeaf64a18641a"
+      - run: test "$(git -C .ci/akho-plugins rev-parse HEAD)" = "455e63da2443849fd49534bededbeaf64a18641a"
       - run: npm run test:host
       - run: npx vitest run tools/readSkillCatalog.vitest.ts memory/contextAssembly.vitest.ts
         env:
