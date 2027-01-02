@@ -168,6 +168,87 @@ describe("coalesced runner (one init promise per workspace)", () => {
   });
 });
 
+describe("pinned repository index identity and cancellation", () => {
+  test("refreshCodebaseIndex preserves an exact commit-scoped branch tag", async () => {
+    const seen: Array<{ dirs: string[]; tags?: Record<string, string> }> = [];
+    class TaggedIndexer extends CodebaseIndexer {
+      async *refreshDirs(
+        dirs: string[],
+        _signal: AbortSignal,
+        branchOverrides?: Record<string, string>,
+      ) {
+        seen.push({ dirs, tags: branchOverrides });
+        yield {
+          progress: 1,
+          desc: "Indexed exact pinned reference",
+          status: "done" as const,
+        };
+      }
+    }
+    const configHandler: any = {
+      loadConfig: async () => ({ config: undefined }),
+      onConfigUpdate: () => undefined,
+    };
+    const ide: any = {
+      getIdeSettings: async () => ({}),
+      getWorkspaceDirs: async () => [],
+      getBranch: async () => "main",
+    };
+    const indexer = new TaggedIndexer(configHandler, ide);
+    await indexer.initPromise;
+
+    const path = "file:///references/backend";
+    const tag = "main@" + "a".repeat(40);
+    await indexer.refreshCodebaseIndex([path], { [path]: tag });
+
+    expect(seen).toEqual([{ dirs: [path], tags: { [path]: tag } }]);
+    expect(indexer.currentIndexingState.status).toBe("done");
+  });
+
+  test("manual cancellation aborts the active index operation and discards queued work", async () => {
+    let calls = 0;
+    let activeSignal: AbortSignal | undefined;
+    class CancellableIndexer extends CodebaseIndexer {
+      async *refreshDirs(dirs: string[], signal: AbortSignal) {
+        calls++;
+        activeSignal = signal;
+        yield { progress: 0.1, desc: "Indexing", status: "indexing" as const };
+        await new Promise<void>((resolve) => {
+          if (signal.aborted) resolve();
+          else signal.addEventListener("abort", () => resolve(), { once: true });
+        });
+        yield {
+          progress: 0,
+          desc: "Cancelled",
+          status: "cancelled" as const,
+        };
+      }
+    }
+    const configHandler: any = {
+      loadConfig: async () => ({ config: undefined }),
+      onConfigUpdate: () => undefined,
+    };
+    const ide: any = {
+      getIdeSettings: async () => ({}),
+      getWorkspaceDirs: async () => [],
+      getBranch: async () => "main",
+    };
+    const indexer = new CancellableIndexer(configHandler, ide);
+    await indexer.initPromise;
+
+    const first = indexer.refreshCodebaseIndex(["file:///references/first"]);
+    await delay(20);
+    const queued = indexer.refreshCodebaseIndex(["file:///references/queued"]);
+    expect(indexer.cancelCodebaseIndexRefresh()).toBe(true);
+    await Promise.all([first, queued]);
+
+    expect(activeSignal?.aborted).toBe(true);
+    expect(calls).toBe(1);
+    expect(indexer.currentIndexingState.status).toBe("cancelled");
+    expect(indexer.cancelCodebaseIndexRefresh()).toBe(false);
+  });
+});
+
 describe("CodebaseIndexer refresh serialization", () => {
   test("second refresh aborts first, awaits its settle, then runs latest", async () => {
     let active = 0;
