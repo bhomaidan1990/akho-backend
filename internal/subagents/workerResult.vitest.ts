@@ -65,12 +65,12 @@ describe("worker lifecycle transitions", () => {
 });
 
 describe("attempt identity stamping gap-A", () => {
-  it("restamps a stale attemptId after worker and run remap, preserving repair turn", () => {
+  it("never restamps stale identity into the current attempt", () => {
     const worker: any = { workerId: "new-id", attempt: 1, attemptId: deriveRepairAttemptId("old-run", "old-id", 1, 2), result: { taskId: "old-id", attemptId: deriveRepairAttemptId("old-run", "old-id", 1, 2) } };
     stampWorkerAttempt(worker, "new-run", 2);
-    expect(worker.attemptId).toBe(deriveRepairAttemptId("new-run", "new-id", 2, 2));
+    expect(worker.attemptId).toBe(deriveRepairAttemptId("old-run", "old-id", 1, 2));
     expect(worker.result.attemptId).toBe(worker.attemptId);
-    expect(worker.result.taskId).toBe("new-id");
+    expect(worker.result.taskId).toBe("old-id");
   });
   it("keeps a matching repair attemptId", () => {
     const id = deriveRepairAttemptId("run-1", "w1", 1, 1);

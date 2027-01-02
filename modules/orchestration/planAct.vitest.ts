@@ -112,7 +112,7 @@ function decompositionPlan() {
 function recordingRunner(journal?: WorkerJournal) {
   const calls: Array<{ id: string; prompt: string }> = [];
   const runningPersisted: boolean[] = [];
-  const runner: SubtaskRunner = async ({ subtask, prompt }) => {
+  const runner: SubtaskRunner = async ({ subtask, prompt, attemptId }) => {
     calls.push({ id: subtask.id, prompt });
     if (journal) {
       runningPersisted.push(
@@ -128,6 +128,8 @@ function recordingRunner(journal?: WorkerJournal) {
     }
     return {
       result: {
+        taskId: subtask.id,
+        attemptId,
         schemaVersion: 1,
         status: "completed",
         summary: `done-${subtask.id}`,
