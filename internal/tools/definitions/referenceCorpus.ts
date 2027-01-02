@@ -32,20 +32,25 @@ export const refreshReferenceCorpusTool: Tool = {
 export const cancelReferenceCorpusRefreshTool: Tool = {
   type: "function",
   displayTitle: "Cancel Reference Indexing",
-  wouldLikeTo: "cancel the active codebase indexing operation",
-  isCurrently: "cancelling codebase indexing",
-  hasAlready: "cancelled codebase indexing",
+  wouldLikeTo: 'cancel the reference corpus refresh for "{{{ name }}}"',
+  isCurrently: 'cancelling the reference corpus refresh for "{{{ name }}}"',
+  hasAlready: 'cancelled the reference corpus refresh for "{{{ name }}}"',
   readonly: false,
   isInstant: true,
   group: BUILT_IN_GROUP_NAME,
   function: {
     name: BuiltInToolNames.CancelReferenceCorpusRefresh,
     description:
-      "Cancel the currently active codebase indexing operation, including a manual pinned-reference refresh.",
+      "Cancel only an active or queued indexing operation for one named, configured pinned reference corpus. This does not cancel unrelated workspace indexing.",
     parameters: {
       type: "object",
-      required: [],
-      properties: {},
+      required: ["name"],
+      properties: {
+        name: {
+          type: "string",
+          description: "Exact name of the configured reference corpus.",
+        },
+      },
     },
   },
   defaultToolPolicy: "allowedWithPermission",
