@@ -473,16 +473,26 @@ export class LanceDbIndex implements CodebaseIndex {
 
     const db = await lance.connect(getLanceDbPath());
 
-    let allResults = [];
+    let allResults: LanceDbRow[] = [];
     for (const tag of tags) {
-      const results = await this._retrieveForTag(
-        { ...tag, artifactId: this.artifactId },
-        n,
-        filterDirectory,
-        vector,
-        db,
-      );
-      allResults.push(...results);
+      try {
+        const results = await this._retrieveForTag(
+          { ...tag, artifactId: this.artifactId },
+          n,
+          filterDirectory,
+          vector,
+          db,
+        );
+        allResults.push(...results);
+      } catch (error) {
+        // Multi-corpus retrieval is best-effort per repository. A stale or
+        // corrupt reference index must not suppress healthy workspaces or
+        // other independently pinned corpora.
+        console.warn(
+          `LanceDB retrieval skipped index tag ${tag.directory}@${tag.branch}:`,
+          error,
+        );
+      }
     }
 
     allResults = allResults
