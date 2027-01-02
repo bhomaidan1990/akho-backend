@@ -38,7 +38,7 @@ export function isLoopbackApiBase(apiBase?: string): boolean {
         ? apiBase.trim()
         : `http://${apiBase.trim()}`,
     ).hostname.toLowerCase();
-    return ["localhost", "127.0.0.1", "::1", "[::1]", "0.0.0.0"].includes(host);
+    return ["localhost", "127.0.0.1", "::1", "[::1]", "0.0.0.0", "host.docker.internal", "gateway.docker.internal"].includes(host);
   } catch {
     return false;
   }
