@@ -150,6 +150,7 @@ describe("local delegation plan runner", () => {
         callTool,
         journal: { append: (event: any) => events.push(event), readAll: () => events } as any,
         runId: "run-stale-lease",
+        backend: "test",
         scheduler: { acquire: async () => release } as any,
       });
       const outcome = await runner({
