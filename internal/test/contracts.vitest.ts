@@ -239,6 +239,9 @@ describe("pinned reference corpus config", () => {
     { ...valid, commit: "a".repeat(39) },
     { ...valid, license: "" },
     { ...valid, refreshPolicy: "automatic" },
+    { ...valid, includePaths: ["src"] },
+    { ...valid, includePaths: ["../src/"] },
+    { ...valid, includePaths: ["src//"] },
   ])("rejects an unsafe or mutable pinned reference: %o", (corpus) => {
     expect(
       experimentalConfigYamlSchema.safeParse({
