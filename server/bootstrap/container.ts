@@ -20,6 +20,7 @@ import {
   realpathSync,
   rmSync,
   statSync,
+  appendFileSync,
   writeFileSync,
 } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
@@ -120,7 +121,11 @@ export function createBackendServer(options: ServerOptions) {
         : "Backend";
     const severity = /error|failed|missing/i.test(line) ? "ERROR" : "INFO";
     const stamped = `${new Date().toISOString()} ${severity} [${source}] ${line}`;
-    toolLogs.push(stamped);
+    if (line.startsWith("ssh ")) {
+      try { appendFileSync(join(options.dataDir, "ssh-journal.log"), stamped + "\n", { mode: 0o600 }); } catch { toolLogs.push(stamped); }
+    } else {
+      toolLogs.push(stamped);
+    }
     if (toolLogs.length > 500) toolLogs.splice(0, toolLogs.length - 500);
     console.error(`akho-backend: ${line}`);
   };
