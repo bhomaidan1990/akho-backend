@@ -11,6 +11,7 @@ import {
   McpToolCaller,
 } from "../internal/subagents/localDelegation";
 import { MCPManagerSingleton } from "../context/mcp/MCPManagerSingleton";
+import { MCP_INTERNAL_CALL } from "../context/mcp/mcpAdapter";
 import { readDisabledMcpServers } from "../context/mcp/mcpDisabledStore";
 import { getMcpTrustState } from "../context/mcp/workspaceTrust";
 import {
@@ -101,7 +102,7 @@ export async function probeLocalSwarmEndpoints(workspaceDirs: string[] = []): Pr
   const candidates = localSwarmCandidates(workspaceDirs);
   await Promise.all(candidates.map(async ({ connection, tools, endpointId }) => {
     const probe = connection.status === "connected" && localSwarmToolsValid(tools)
-      ? await probeLocalSwarmHealth((tool, args) => connection.callTool(tool, args, { internal: true }))
+      ? await probeLocalSwarmHealth((tool, args) => connection.callTool(tool, args, { internal: MCP_INTERNAL_CALL }))
       : { healthy: false, reconnect: true };
     if (probe.healthy) {
       unhealthyLocalSwarmEndpoints.delete(endpointId);
@@ -123,7 +124,7 @@ export async function probeLocalSwarmEndpoints(workspaceDirs: string[] = []): Pr
     if (
       refreshed?.connection.status === "connected" &&
       localSwarmToolsValid(refreshed.tools) &&
-      (await probeLocalSwarmHealth((tool, args) => refreshed.connection.callTool(tool, args, { internal: true }))).healthy
+      (await probeLocalSwarmHealth((tool, args) => refreshed.connection.callTool(tool, args, { internal: MCP_INTERNAL_CALL }))).healthy
     ) {
       unhealthyLocalSwarmEndpoints.delete(endpointId);
       localSwarmReconnectAttempts.delete(endpointId);
@@ -193,7 +194,7 @@ export function findLocalSwarmEndpoint(
       throw new Error(`Local delegation tool ${tool} is not allowlisted.`);
     }
     try {
-      const result = await current.connection.callTool(tool, args, { internal: true });
+      const result = await current.connection.callTool(tool, args, { internal: MCP_INTERNAL_CALL });
       if (result.isError) {
         const text = Array.isArray(result.content)
           ? result.content.map((part: any) => part?.type === "text" ? String(part.text ?? "") : "").join("\n")
