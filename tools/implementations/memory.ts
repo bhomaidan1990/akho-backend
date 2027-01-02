@@ -7,7 +7,7 @@ import { detectSecret, getMemoryStore } from "../../memory/memoryStore";
 import historyManager from "../../util/history";
 import { getOptionalStringArg, getStringArg } from "../parseArgs";
 
-const MEMORY_SCOPE_PATTERN = /^(?:workspace|project|personal|legacy|agent:[A-Za-z0-9][A-Za-z0-9._-]{0,79}|task:[A-Za-z0-9][A-Za-z0-9._-]{0,79})$/;
+const MEMORY_SCOPE_PATTERN = /^(?:workspace|project|personal|user|legacy|agent:[A-Za-z0-9][A-Za-z0-9._-]{0,79}|task:[A-Za-z0-9][A-Za-z0-9._-]{0,79})$/;
 
 function memoryScopeArg(
   args: unknown,
