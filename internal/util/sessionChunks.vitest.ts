@@ -18,9 +18,25 @@ describe("sessionChunks", () => {
   it("rejects corrupted chunk and final checksum, accepts legacy no-checksum", () => {
     const parts = splitSessionJson("hello session");
     expect(parts[0].checksum).toMatch(/^[0-9a-f]{16}$/);
-    expect(() => new SessionTransfers().addChunk("s", "t", { ...parts[0], data: "tampered" })).toThrow(/checksum/);
-    expect(() => new SessionTransfers().addChunk("s", "t", { ...parts[0], totalChecksum: "0".repeat(16) })).toThrow(/checksum/);
-    expect(new SessionTransfers().addChunk("s", "t", { index: 0, count: 1, data: "legacy" })?.serialized).toBe("legacy");
+    expect(() =>
+      new SessionTransfers().addChunk("s", "t", {
+        ...parts[0],
+        data: "tampered",
+      }),
+    ).toThrow(/checksum/);
+    expect(() =>
+      new SessionTransfers().addChunk("s", "t", {
+        ...parts[0],
+        totalChecksum: "0".repeat(16),
+      }),
+    ).toThrow(/checksum/);
+    expect(
+      new SessionTransfers().addChunk("s", "t", {
+        index: 0,
+        count: 1,
+        data: "legacy",
+      })?.serialized,
+    ).toBe("legacy");
   });
 
   it("round-trips a >8MB serialized session", () => {
@@ -203,5 +219,18 @@ describe("sessionChunks", () => {
       "Invalid session chunk",
     );
     expect(() => sessionChunkAt("abc", 1)).toThrow("Invalid session chunk");
+  });
+});
+
+describe("#132 load chunk final integrity", () => {
+  it("loadChunk carries totalChecksum matching the whole session", async () => {
+    const { sessionChecksum } = await import("./sessionChunks.js");
+    const serialized = JSON.stringify({ content: "x".repeat(10) });
+    const transfers = new SessionTransfers();
+    const part = transfers.loadChunk("load-1", "s1", 0, () => serialized);
+    expect(part.totalChecksum).toBe(sessionChecksum(serialized));
+    expect(
+      sessionChunkAt(serialized, 0, sessionChecksum(serialized)).totalChecksum,
+    ).toBe(sessionChecksum(serialized));
   });
 });

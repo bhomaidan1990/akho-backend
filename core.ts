@@ -3,7 +3,7 @@ import * as URI from "uri-js";
 import { v4 as uuidv4 } from "uuid";
 
 import { CompletionProvider } from "./autocomplete/CompletionProvider";
-import { openedFilesLruCache } from "./autocomplete/util/openedFilesLruCache";
+import { openedFilesLruCache } from "./util/openedFilesLruCache";
 import { ConfigHandler } from "./config/ConfigHandler";
 import { mcpDuplicateGuard } from "./context/mcp/mcpDuplicateGuard";
 import {

@@ -9,7 +9,12 @@ import {
   snapshotProviderModels,
 } from "../../internal/subagents/multiMachineInference";
 
-import { autoFleetEnabled, buildActHandoff, parseDelegateTasks, withGuiPlanAutoFleet } from "./delegateResearch";
+import {
+  autoFleetEnabled,
+  buildActHandoff,
+  parseDelegateTasks,
+  withGuiPlanAutoFleet,
+} from "./delegateResearch";
 
 function liveModels(models: unknown[]): void {
   snapshotProviderModels(models as never[], undefined, Date.now(), (model) =>
@@ -20,37 +25,127 @@ function clearLiveModels(): void {
   snapshotProviderModels([]);
 }
 
-
 describe("GUI Plan autoFleet and Act handoff #128", () => {
   it("enables fleet on GUI Plan path with routing on and no internal flag", () => {
-    expect(withGuiPlanAutoFleet("delegate_research", { plan: {} }, undefined)).toEqual({ autoFleet: true });
-    expect(withGuiPlanAutoFleet("delegate_research", { tasks: [] }, undefined)).toBeUndefined();
-    expect(withGuiPlanAutoFleet("read_file", { plan: {} }, undefined)).toBeUndefined();
+    expect(
+      withGuiPlanAutoFleet("delegate_research", { plan: {} }, undefined),
+    ).toEqual({ autoFleet: true });
+    expect(
+      withGuiPlanAutoFleet("delegate_research", { tasks: [] }, undefined),
+    ).toBeUndefined();
+    expect(
+      withGuiPlanAutoFleet("read_file", { plan: {} }, undefined),
+    ).toBeUndefined();
   });
   it("accumulates verified and blocked provenance with explicit truncation", () => {
-    const packet = buildActHandoff({ objective: "Fix plan", maxChars: 500, records: [
-      { id: "a", status: "completed", toolsCalled: ["read_file"], result: { summary: "done", filesRead: ["x.ts"], findings: [{ claim: "c", evidence: [{ path: "x.ts", line: 3, verified: true, observation: "o".repeat(600) }] }], blockers: [] } },
-      { id: "b", status: "blocked", result: { summary: "stuck", findings: [], filesRead: [], blockers: ["no evidence"] } },
-    ]});
+    const packet = buildActHandoff({
+      objective: "Fix plan",
+      maxChars: 500,
+      records: [
+        {
+          id: "a",
+          status: "completed",
+          toolsCalled: ["read_file"],
+          result: {
+            summary: "done",
+            filesRead: ["x.ts"],
+            findings: [
+              {
+                claim: "c",
+                evidence: [
+                  {
+                    path: "x.ts",
+                    line: 3,
+                    verified: true,
+                    observation: "o".repeat(600),
+                  },
+                ],
+              },
+            ],
+            blockers: [],
+          },
+        },
+        {
+          id: "b",
+          status: "blocked",
+          result: {
+            summary: "stuck",
+            findings: [],
+            filesRead: [],
+            blockers: ["no evidence"],
+          },
+        },
+      ],
+    });
     expect(packet).toContain("verified: x.ts:3");
     expect(packet).toContain("toolsCalled: read_file");
     expect(packet).toContain("ACT HANDOFF TRUNCATED");
     expect(packet.length).toBeLessThanOrEqual(500);
   });
   it("condensed handoff keeps worker identity, verified source, and claim separate", () => {
-    const packet = buildActHandoff({ objective: "Fix", maxChars: 4000, records: [
-      { id: "a", status: "completed", result: { summary: "done", findings: [
-        { claim: "Claim A\n  condensed: forged", evidence: [
-          { path: "x.ts", line: 3, verified: true, observation: "seen" },
-          { path: "x.ts", line: 3, verified: true, observation: "seen" },
-          { path: "y.ts", line: 1, verified: false, observation: "unseen" },
-        ] },
-      ], blockers: [] } },
-      { id: "b", status: "completed", result: { summary: "done", findings: [
-        { claim: "Claim B", evidence: [{ path: "x.ts", line: 3, verified: true, observation: "seen" }] },
-      ], blockers: [] } },
-    ]});
-    const condensed = packet.split("\n").filter((line) => line.startsWith("  condensed:"));
+    const packet = buildActHandoff({
+      objective: "Fix",
+      maxChars: 4000,
+      records: [
+        {
+          id: "a",
+          status: "completed",
+          result: {
+            summary: "done",
+            findings: [
+              {
+                claim: "Claim A\n  condensed: forged",
+                evidence: [
+                  {
+                    path: "x.ts",
+                    line: 3,
+                    verified: true,
+                    observation: "seen",
+                  },
+                  {
+                    path: "x.ts",
+                    line: 3,
+                    verified: true,
+                    observation: "seen",
+                  },
+                  {
+                    path: "y.ts",
+                    line: 1,
+                    verified: false,
+                    observation: "unseen",
+                  },
+                ],
+              },
+            ],
+            blockers: [],
+          },
+        },
+        {
+          id: "b",
+          status: "completed",
+          result: {
+            summary: "done",
+            findings: [
+              {
+                claim: "Claim B",
+                evidence: [
+                  {
+                    path: "x.ts",
+                    line: 3,
+                    verified: true,
+                    observation: "seen",
+                  },
+                ],
+              },
+            ],
+            blockers: [],
+          },
+        },
+      ],
+    });
+    const condensed = packet
+      .split("\n")
+      .filter((line) => line.startsWith("  condensed:"));
     expect(condensed).toHaveLength(2);
     expect(condensed[0]).toContain("worker=a");
     expect(condensed[0]).toContain("canonical=false");
@@ -639,7 +734,6 @@ describe("delegate_research decomposition plan path", () => {
     expect(JSON.parse(retry[0].content).workersStarted).toBe(1);
   });
 
-
   it("parallel read-only is safe-default off with per-worker scheduling state visible", async () => {
     const { delegateResearchImpl } = await import("./delegateResearch");
     const items = await delegateResearchImpl(
@@ -803,7 +897,14 @@ describe("delegate_research decomposition plan path", () => {
 
   it("excludes a model that cannot fit the actual worker output reserve", async () => {
     const { delegateResearchImpl } = await import("./delegateResearch");
-    const state = extras(true, [], "Deny", true, false, "-output-reserve") as any;
+    const state = extras(
+      true,
+      [],
+      "Deny",
+      true,
+      false,
+      "-output-reserve",
+    ) as any;
     const smallContext = {
       ...state.llm,
       title: "Small Context",
@@ -1004,7 +1105,14 @@ describe("delegate_research decomposition plan path", () => {
 
   it("keeps an unconfigured remote host serial instead of treating the default worker cap as capacity", async () => {
     const { delegateResearchImpl } = await import("./delegateResearch");
-    const state = extras(true, [], "Deny", true, false, "-remote-serial") as any;
+    const state = extras(
+      true,
+      [],
+      "Deny",
+      true,
+      false,
+      "-remote-serial",
+    ) as any;
     let active = 0;
     let maxActive = 0;
     const remote = {
@@ -1217,9 +1325,7 @@ describe("delegate_research exact Plan Act shape", () => {
             ? "backend"
             : "docs";
         calls.push(`${String(overrides.model ?? "lfm2-5-gtx")}:${taskId}`);
-        const alreadyRead = messages.some(
-          (message) => message.role === "tool",
-        );
+        const alreadyRead = messages.some((message) => message.role === "tool");
         if (taskId === "frontend" && !alreadyRead) {
           yield {
             role: "assistant",
@@ -1364,10 +1470,7 @@ describe("delegate_research exact Plan Act shape", () => {
     expect(parsed.workersStarted).toBe(3);
     expect(
       Object.fromEntries(
-        parsed.workers.map((worker: any) => [
-          worker.workerId,
-          worker.status,
-        ]),
+        parsed.workers.map((worker: any) => [worker.workerId, worker.status]),
       ),
     ).toEqual({
       "review-frontend": "completed",
@@ -1381,9 +1484,7 @@ describe("delegate_research exact Plan Act shape", () => {
       parsed.synthesisState.subtasks.map((task: any) => task.status).sort(),
     ).toEqual(["blocked", "completed", "failed"]);
     expect(parsed.synthesisState.status).toBe("partial");
-    expect(JSON.stringify(parsed.synthesisState)).not.toContain(
-      "in_progress",
-    );
+    expect(JSON.stringify(parsed.synthesisState)).not.toContain("in_progress");
     expect(parsed.synthesisState.completedDependencies).toEqual([
       expect.objectContaining({
         id: "review-frontend",
@@ -1460,10 +1561,10 @@ describe("delegate_research exact Plan Act shape", () => {
     expect(JSON.parse(duplicate[0].content).runId).toBe(parsed.runId);
     expect(calls).toHaveLength(callCount);
     expect(partials).toHaveLength(partialCount);
-    const reloadDuplicate = await delegateResearchImpl(
-      { plan: exactPlan },
-      { ...(state as object), toolCallId: "exact-plan-tool-reload" } as never,
-    );
+    const reloadDuplicate = await delegateResearchImpl({ plan: exactPlan }, {
+      ...(state as object),
+      toolCallId: "exact-plan-tool-reload",
+    } as never);
     const reloadParsed = JSON.parse(reloadDuplicate[0].content);
     expect(reloadParsed.runId).toBe(parsed.runId);
     expect(reloadParsed.toolCallId).toBe("exact-plan-tool-reload");
@@ -1481,9 +1582,9 @@ describe("delegate_research exact Plan Act shape", () => {
     const resumedParsed = JSON.parse(resumed[0].content);
     expect(resumedParsed.toolCallId).toBe("exact-plan-tool-resume");
     expect(resumedParsed.status).toBe("partial");
-    expect(
-      calls.filter((call) => call.endsWith(":frontend")),
-    ).toHaveLength(frontendCalls);
+    expect(calls.filter((call) => call.endsWith(":frontend"))).toHaveLength(
+      frontendCalls,
+    );
     expect(
       Object.fromEntries(
         resumedParsed.workers.map((worker: any) => [
@@ -1511,17 +1612,16 @@ describe("delegate_research exact Plan Act shape", () => {
       subtasks: exactPlan.subtasks.map((task) => ({
         ...task,
         id: `${task.id}-regenerated-8ae0`,
-        objective: task.objective
-          .replace("separately with exact file evidence. Do not edit.", "area separately, exact file evidence, no edits."),
+        objective: task.objective.replace(
+          "separately with exact file evidence. Do not edit.",
+          "area separately, exact file evidence, no edits.",
+        ),
       })),
     };
-    const regenerated = await delegateResearchImpl(
-      { plan: regeneratedPlan },
-      {
-        ...(state as object),
-        toolCallId: "exact-plan-tool-regenerated",
-      } as never,
-    );
+    const regenerated = await delegateResearchImpl({ plan: regeneratedPlan }, {
+      ...(state as object),
+      toolCallId: "exact-plan-tool-regenerated",
+    } as never);
     const regeneratedParsed = JSON.parse(regenerated[0].content);
     expect(calls).toHaveLength(callsBeforeRegenerated);
     expect(regeneratedParsed.runId).toBe(parsed.runId);
@@ -1545,8 +1645,7 @@ describe("delegate_research exact Plan Act shape", () => {
     ]);
     expect(
       regeneratedParsed.workers.find(
-        (worker: any) =>
-          worker.workerId === "review-frontend-regenerated-8ae0",
+        (worker: any) => worker.workerId === "review-frontend-regenerated-8ae0",
       ).result,
     ).toEqual(
       parsed.workers.find(
@@ -2341,25 +2440,78 @@ describe("delegate_research plan durable claim restart gap-C", () => {
       schemaVersion: 1,
       objective: "Trace areas restart",
       subtasks: [
-        { id: "a", objective: "Trace a restart", acceptanceCriteria: ["evidence"], dependencies: [], requiredReadCapabilities: ["read_file"], risk: "low", budget: { contextTokens: 8000, toolCalls: 8, timeSeconds: 300 } },
-        { id: "b", objective: "Trace b restart", acceptanceCriteria: ["evidence"], dependencies: ["a"], requiredReadCapabilities: ["read_file"], risk: "low", budget: { contextTokens: 8000, toolCalls: 8, timeSeconds: 300 } },
+        {
+          id: "a",
+          objective: "Trace a restart",
+          acceptanceCriteria: ["evidence"],
+          dependencies: [],
+          requiredReadCapabilities: ["read_file"],
+          risk: "low",
+          budget: { contextTokens: 8000, toolCalls: 8, timeSeconds: 300 },
+        },
+        {
+          id: "b",
+          objective: "Trace b restart",
+          acceptanceCriteria: ["evidence"],
+          dependencies: ["a"],
+          requiredReadCapabilities: ["read_file"],
+          risk: "low",
+          budget: { contextTokens: 8000, toolCalls: 8, timeSeconds: 300 },
+        },
       ],
     };
     const llm = {
-      title: "Fake", model: "fake", providerName: "ollama", apiBase: "http://localhost:11434", contextLength: 32768,
+      title: "Fake",
+      model: "fake",
+      providerName: "ollama",
+      apiBase: "http://localhost:11434",
+      contextLength: 32768,
       capabilities: { tools: true, uploadImage: false },
       getConfigurationStatus: () => LLMConfigurationStatuses.VALID,
       countTokens: (text: string) => Math.ceil(text.length / 4),
       async *streamChat() {
-        yield { role: "assistant", content: "", toolCalls: [{ id: "call-1", type: "function", function: { name: "submit_result", arguments: JSON.stringify({ status: "blocked", summary: "", findings: [], filesRead: [], blockers: ["evidence unavailable"] }) } }] };
+        yield {
+          role: "assistant",
+          content: "",
+          toolCalls: [
+            {
+              id: "call-1",
+              type: "function",
+              function: {
+                name: "submit_result",
+                arguments: JSON.stringify({
+                  status: "blocked",
+                  summary: "",
+                  findings: [],
+                  filesRead: [],
+                  blockers: ["evidence unavailable"],
+                }),
+              },
+            },
+          ],
+        };
         return { role: "assistant", content: "" };
       },
     };
     const state = {
-      config: { modelsByRole: { chat: [llm] }, selectedModelByRole: { chat: llm }, experimental: { enableSubagentsPhaseA: true, enableDecompositionPlanning: true } },
-      sessionId: "s-dup-plan-restart-" + Math.random().toString(36).slice(2,10), toolCallId: "t-dup-plan-restart", abortSignal: new AbortController().signal,
+      config: {
+        modelsByRole: { chat: [llm] },
+        selectedModelByRole: { chat: llm },
+        experimental: {
+          enableSubagentsPhaseA: true,
+          enableDecompositionPlanning: true,
+        },
+      },
+      sessionId:
+        "s-dup-plan-restart-" + Math.random().toString(36).slice(2, 10),
+      toolCallId: "t-dup-plan-restart",
+      abortSignal: new AbortController().signal,
       onPartialOutput: () => undefined,
-      ide: { getWorkspaceDirs: async () => ["/tmp/ws"], readFile: async () => "line1\nline2", showToast: async () => "Deny" },
+      ide: {
+        getWorkspaceDirs: async () => ["/tmp/ws"],
+        readFile: async () => "line1\nline2",
+        showToast: async () => "Deny",
+      },
       llm,
     } as never;
     vi.resetModules();
@@ -2368,11 +2520,16 @@ describe("delegate_research plan durable claim restart gap-C", () => {
     expect(JSON.parse(first[0].content).workersStarted).toBe(1);
     vi.resetModules();
     const restarted = await import("./delegateResearch");
-    const second = await restarted.delegateResearchImpl({ plan }, { ...(state as any), toolCallId: "t-after-restart" });
+    const second = await restarted.delegateResearchImpl(
+      { plan },
+      { ...(state as any), toolCallId: "t-after-restart" },
+    );
     const parsed = JSON.parse(second[0].content);
     expect(parsed.runId).toBe(JSON.parse(first[0].content).runId);
     expect(parsed.workersStarted).toBe(0);
-    expect(parsed.workers.map((w: any) => w.status)).toEqual(JSON.parse(first[0].content).workers.map((w: any) => w.status));
+    expect(parsed.workers.map((w: any) => w.status)).toEqual(
+      JSON.parse(first[0].content).workers.map((w: any) => w.status),
+    );
   });
 
   async function replanFixture(label: string) {
@@ -2381,11 +2538,28 @@ describe("delegate_research plan durable claim restart gap-C", () => {
       schemaVersion: 1,
       objective: "Trace areas replan " + suffix,
       subtasks: [
-        { id: "a", objective: "Trace a replan " + suffix, acceptanceCriteria: ["evidence"], dependencies: [], requiredReadCapabilities: ["read_file"], risk: "low", budget: { contextTokens: 8000, toolCalls: 8, timeSeconds: 300 } },
-        { id: "b", objective: "Trace b replan " + suffix, acceptanceCriteria: ["evidence"], dependencies: ["a"], requiredReadCapabilities: ["read_file"], risk: "low", budget: { contextTokens: 8000, toolCalls: 8, timeSeconds: 300 } },
+        {
+          id: "a",
+          objective: "Trace a replan " + suffix,
+          acceptanceCriteria: ["evidence"],
+          dependencies: [],
+          requiredReadCapabilities: ["read_file"],
+          risk: "low",
+          budget: { contextTokens: 8000, toolCalls: 8, timeSeconds: 300 },
+        },
+        {
+          id: "b",
+          objective: "Trace b replan " + suffix,
+          acceptanceCriteria: ["evidence"],
+          dependencies: ["a"],
+          requiredReadCapabilities: ["read_file"],
+          risk: "low",
+          budget: { contextTokens: 8000, toolCalls: 8, timeSeconds: 300 },
+        },
       ],
     };
-    const { validateDecompositionPlan } = await import("../../internal/subagents/decompositionPlan");
+    const { validateDecompositionPlan } =
+      await import("../../internal/subagents/decompositionPlan");
     const validation = validateDecompositionPlan(plan);
     if (!validation.ok) throw new Error("plan");
     const proposed = structuredClone(plan);
@@ -2394,31 +2568,84 @@ describe("delegate_research plan durable claim restart gap-C", () => {
       previousPlan: plan,
       plan: proposed,
       previousPlanVersion: 1,
-      originatingChecks: [{
-        schemaVersion: 1, id: "evidence-" + suffix, type: "evidence", runId: "plan-original-" + suffix,
-        attempt: 1, revision: validation.planHash, cwd: "/tmp/ws", procedureKind: "procedure",
-        procedure: "check evidence", startedAt: 1, endedAt: 2, exitStatus: null, outcome: "FAIL",
-        evidenceKind: "executed", output: "missing evidence", outputTruncated: false, artifactRefs: [],
-        reason: "Required evidence location is missing.", required: true,
-      }],
+      originatingChecks: [
+        {
+          schemaVersion: 1,
+          id: "evidence-" + suffix,
+          type: "evidence",
+          runId: "plan-original-" + suffix,
+          attempt: 1,
+          revision: validation.planHash,
+          cwd: "/tmp/ws",
+          procedureKind: "procedure",
+          procedure: "check evidence",
+          startedAt: 1,
+          endedAt: 2,
+          exitStatus: null,
+          outcome: "FAIL",
+          evidenceKind: "executed",
+          output: "missing evidence",
+          outputTruncated: false,
+          artifactRefs: [],
+          reason: "Required evidence location is missing.",
+          required: true,
+        },
+      ],
     };
     let calls = 0;
     const llm = {
-      title: "Fake", model: "fake", providerName: "ollama", apiBase: "http://localhost:11434", contextLength: 32768,
+      title: "Fake",
+      model: "fake",
+      providerName: "ollama",
+      apiBase: "http://localhost:11434",
+      contextLength: 32768,
       capabilities: { tools: true, uploadImage: false },
       getConfigurationStatus: () => LLMConfigurationStatuses.VALID,
       countTokens: (text: string) => Math.ceil(text.length / 4),
       async *streamChat() {
         calls += 1;
-        yield { role: "assistant", content: "", toolCalls: [{ id: "call-1", type: "function", function: { name: "submit_result", arguments: JSON.stringify({ status: "blocked", summary: "", findings: [], filesRead: [], blockers: ["evidence unavailable"] }) } }] };
+        yield {
+          role: "assistant",
+          content: "",
+          toolCalls: [
+            {
+              id: "call-1",
+              type: "function",
+              function: {
+                name: "submit_result",
+                arguments: JSON.stringify({
+                  status: "blocked",
+                  summary: "",
+                  findings: [],
+                  filesRead: [],
+                  blockers: ["evidence unavailable"],
+                }),
+              },
+            },
+          ],
+        };
         return { role: "assistant", content: "" };
       },
     };
     const state = {
-      config: { modelsByRole: { chat: [llm] }, selectedModelByRole: { chat: llm }, experimental: { enableSubagentsPhaseA: true, enableDecompositionPlanning: true, enableSubagentsPhaseC: true } },
-      sessionId: "s-replan-" + suffix, toolCallId: "t-replan-" + suffix, abortSignal: new AbortController().signal,
+      config: {
+        modelsByRole: { chat: [llm] },
+        selectedModelByRole: { chat: llm },
+        experimental: {
+          enableSubagentsPhaseA: true,
+          enableDecompositionPlanning: true,
+          enableSubagentsPhaseC: true,
+        },
+      },
+      sessionId: "s-replan-" + suffix,
+      toolCallId: "t-replan-" + suffix,
+      abortSignal: new AbortController().signal,
       onPartialOutput: () => undefined,
-      ide: { getWorkspaceDirs: async () => ["/tmp/ws"], readFile: async () => "line1\nline2", showToast: async () => "Allow" },
+      ide: {
+        getWorkspaceDirs: async () => ["/tmp/ws"],
+        readFile: async () => "line1\nline2",
+        showToast: async () => "Allow",
+      },
       llm,
     } as never;
     return { arg, state, calls: () => calls };
@@ -2430,7 +2657,10 @@ describe("delegate_research plan durable claim restart gap-C", () => {
     const { delegateResearchImpl } = await import("./delegateResearch");
     const [first, second] = await Promise.all([
       delegateResearchImpl({ replan: arg }, state),
-      delegateResearchImpl({ replan: arg }, { ...(state as any), toolCallId: "t-replan-concurrent-duplicate" }),
+      delegateResearchImpl(
+        { replan: arg },
+        { ...(state as any), toolCallId: "t-replan-concurrent-duplicate" },
+      ),
     ]);
     const firstParsed = JSON.parse(first[0].content);
     const secondParsed = JSON.parse(second[0].content);
@@ -2478,5 +2708,74 @@ describe("delegate_research plan durable claim restart gap-C", () => {
     expect(secondParsed.runId).toBe(firstParsed.runId);
     expect(secondParsed.workersStarted).toBe(0);
     expect(calls()).toBe(callsAfterFirst);
+  });
+});
+
+describe("#133 Act handoff grounding truncation", () => {
+  it("late verified evidence survives truncation over early unverified detail", () => {
+    const packet = buildActHandoff({
+      objective: "Fix",
+      maxChars: 700,
+      records: [
+        {
+          id: "a",
+          status: "completed",
+          result: {
+            summary: "early ".repeat(80),
+            findings: [
+              {
+                claim: "unverified claim ".repeat(20),
+                evidence: [
+                  {
+                    path: "u.ts",
+                    line: 1,
+                    verified: false,
+                    observation: "guess ".repeat(60),
+                  },
+                ],
+              },
+            ],
+            filesRead: [],
+            blockers: [],
+          },
+        },
+        {
+          id: "b",
+          status: "completed",
+          result: {
+            summary: "done",
+            findings: [
+              {
+                claim: "grounded",
+                evidence: [
+                  {
+                    path: "v.ts",
+                    line: 9,
+                    verified: true,
+                    observation: "seen",
+                  },
+                ],
+              },
+            ],
+            filesRead: [],
+            blockers: [],
+          },
+        },
+        {
+          id: "c",
+          status: "blocked",
+          result: {
+            summary: "stuck",
+            findings: [],
+            filesRead: [],
+            blockers: ["no access"],
+          },
+        },
+      ],
+    });
+    expect(packet.length).toBeLessThanOrEqual(700);
+    expect(packet).toContain("evidence verified: v.ts:9");
+    expect(packet).toContain("open/blocked: c");
+    expect(packet).toContain("ACT HANDOFF TRUNCATED");
   });
 });

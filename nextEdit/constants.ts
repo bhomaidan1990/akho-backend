@@ -15,7 +15,7 @@ export const MODEL_WINDOW_SIZES: Record<
   instinct: { topMargin: 1, bottomMargin: 5 },
 };
 
-export const UNIQUE_TOKEN = "<|!@#IS_NEXT_EDIT!@#|>";
+export { NEXT_EDIT_UNIQUE_TOKEN as UNIQUE_TOKEN } from "../internal/edit/constants";
 
 // Model 1-specific tokens.
 export const INSTINCT_USER_CURSOR_IS_HERE_TOKEN = "<|user_cursor_is_here|>";

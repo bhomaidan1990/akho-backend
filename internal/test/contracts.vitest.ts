@@ -389,11 +389,11 @@ describe("#133 auto-compact and compression", () => {
   });
   it("explicit token budget also bounds recent tool outputs, evidence kept", () => {
     const msgs: any[] = [
-      { role: "tool", content: "verified evidence file.ts:1 " + "x".repeat(5000) },
+      { role: "tool", content: "fleet packet file.ts:1 " + "x".repeat(5000), metadata: { contextRequired: true } },
       { role: "tool", content: "y ".repeat(3000) },
     ];
     const r = summarizeOldToolOutputs(msgs, { keepRecent: 4, maxTokens: 100 });
-    expect(r.messages[0].content).toContain("verified evidence");
+    expect(r.messages[0].content).toContain("fleet packet");
     expect(r.messages[0].content.length).toBeGreaterThan(5000);
     expect(r.messages[1].content).toContain("re-expand reference");
     expect(r.messages[1].content.length).toBeLessThan(900);

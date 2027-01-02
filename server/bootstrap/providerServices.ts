@@ -21,10 +21,14 @@ export function sshInferenceProvider(
   env: Record<string, string | undefined> = process.env,
   legacySaved = false,
 ): SshInferenceProvider {
+  const fromEnv = input === undefined || input === null || input === "";
   const raw = String(input ?? env.AKHO_SSH_INFERENCE_PROVIDER ?? "")
     .trim()
     .toLowerCase();
   if (!raw) return "llamarack";
+  if (fromEnv && raw === "ollama" && env.AKHO_LEGACY_OLLAMA !== "1") {
+    return "llamarack";
+  }
   if (raw === "openai" || raw === "openai-compatible") return "llamarack";
   if (raw === "llamacpp") return "llama.cpp";
   if (raw === "llamarack" || raw === "llama.cpp" || raw === "ollama") {

@@ -2,7 +2,7 @@ import { IDE } from "../../index";
 import { findUriInDirs } from "../../internal/util/uri";
 import { ContextRetrievalService } from "../context/ContextRetrievalService";
 import { HelperVars } from "../util/HelperVars";
-import { openedFilesLruCache } from "../util/openedFilesLruCache";
+import { openedFilesLruCache } from "../../util/openedFilesLruCache";
 import { getDiffsFromCache } from "./gitDiffCache";
 
 import {

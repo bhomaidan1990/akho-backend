@@ -56,15 +56,24 @@ export function shouldAutoCompact(args: {
   if (!args.settings.enabled) {
     return false;
   }
+  const estimate =
+    args.estimatedTokens !== undefined &&
+    Number.isFinite(args.estimatedTokens) &&
+    args.estimatedTokens >= 0 &&
+    args.effectiveWindowTokens !== undefined &&
+    Number.isFinite(args.effectiveWindowTokens) &&
+    args.effectiveWindowTokens > 0
+      ? args.estimatedTokens / args.effectiveWindowTokens
+      : undefined;
   const percentage =
-    args.usedTokens !== undefined && args.currentWindow !== undefined && Number.isFinite(args.usedTokens) && args.usedTokens >= 0 && Number.isSafeInteger(args.currentWindow) && args.currentWindow > 0
+    args.usedTokens !== undefined &&
+    args.currentWindow !== undefined &&
+    Number.isFinite(args.usedTokens) &&
+    args.usedTokens >= 0 &&
+    Number.isSafeInteger(args.currentWindow) &&
+    args.currentWindow > 0
       ? args.usedTokens / args.currentWindow
-      : args.contextPercentage ??
-        (args.estimatedTokens !== undefined &&
-        args.effectiveWindowTokens !== undefined &&
-        args.effectiveWindowTokens > 0
-          ? args.estimatedTokens / args.effectiveWindowTokens
-          : undefined);
+      : (estimate ?? args.contextPercentage);
   if (percentage === undefined || !Number.isFinite(percentage)) return false;
   const heavy = percentage >= Math.max(args.settings.threshold, 0.95);
   if (!heavy && (args.historyLength < 4 || args.messagesSinceSummary < 4)) {
@@ -98,8 +107,14 @@ export function effectiveContextPercentage(args: {
       (breakdown.outputReserve ?? 0);
     return required / currentWindow;
   }
-  if (args.storedWindow && currentWindow && args.storedWindow !== currentWindow) return undefined;
-  if (breakdown?.contextLength && currentWindow && breakdown.contextLength !== currentWindow) return undefined;
+  if (args.storedWindow && currentWindow && args.storedWindow !== currentWindow)
+    return undefined;
+  if (
+    breakdown?.contextLength &&
+    currentWindow &&
+    breakdown.contextLength !== currentWindow
+  )
+    return undefined;
   return args.storedPercentage;
 }
 
@@ -126,8 +141,9 @@ export function summarizeToolOutputText(
     `[... older tool output summarized for context: ${omittedLines} lines / ${omittedChars} chars omitted; re-expand reference: original tool output in chat history, ${text.length} chars ...]`;
 
   // Reserve room for the marker, split the rest head/tail (tail gets more:
-  // errors and summaries usually land at the end).
-  const budget = Math.max(200, maxChars - 160);
+  // errors and summaries usually land at the end). Output never exceeds
+  // maxChars, so an explicit token budget stays a real bound.
+  const budget = Math.max(0, maxChars - 220);
   const headBudget = Math.floor(budget * 0.4);
   const tailBudget = budget - headBudget;
 
@@ -205,7 +221,9 @@ export function summarizeOldToolOutputs(
       message.metadata?.contextRequired === true ||
       message.metadata?.reviewDiff === true ||
       (typeof message.content === "string" &&
-        /(?:verified[^\n]{0,40}evidence|evidence[^\n]{0,40}verified|Act handoff packet)/i.test(message.content)) ||
+        /(?:verified[^\n]{0,40}evidence|evidence[^\n]{0,40}verified|Act handoff packet)/i.test(
+          message.content,
+        )) ||
       typeof message.content !== "string"
     ) {
       return message;

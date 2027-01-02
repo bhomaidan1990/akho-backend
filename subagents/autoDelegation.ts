@@ -775,6 +775,7 @@ export function buildAutoDelegationContextMessages(
       {
         role: "user",
         content: `Automatic delegation evidence (system generated, not a user message):\n${result.contextText ?? result.snapshotText}`,
+        metadata: { contextRequired: true },
       },
     ];
   }
@@ -807,6 +808,7 @@ export function buildAutoDelegationContextMessages(
           toolCallId,
         }),
       toolCallId,
+      metadata: { contextRequired: true },
     },
   ];
 }
