@@ -26,7 +26,9 @@ import {
 } from "../internal/subagents/repairReplan";
 import {
   deriveAttemptId,
+  deriveRepairAttemptId,
   emptyWorkerResult,
+  stampWorkerAttempt,
   WorkerResult,
   WorkerSnapshot,
   WorkerRoutingTrace,
@@ -73,6 +75,8 @@ export type SubtaskRunner = (args: {
   subtask: DecompositionSubtask;
   prompt: string;
   attempt: number;
+  attemptId?: string;
+  fence?: () => boolean;
   repair?: { errors: string[] };
   signal: AbortSignal;
   envelope?: TaskEnvelope;
@@ -204,6 +208,7 @@ export class SequentialPlanExecutor {
     runId?: string;
     planVersion?: number;
   }) {
+    this.runId = args.runId ?? "plan-run";
     this.plan = args.plan;
     this.order = args.order;
     this.runSubtask = args.runSubtask;
@@ -924,7 +929,7 @@ export class SequentialPlanExecutor {
           runId: this.runId,
           planVersion: this.planVersion,
           taskId: id,
-          attemptId: deriveAttemptId(this.runId, id, record.attempt),
+          attemptId: deriveRepairAttemptId(this.runId, id, record.attempt, record.repairTurns),
           objective: attemptSubtask.objective,
           acceptanceCriteria: attemptSubtask.acceptanceCriteria,
           inputArtifacts: attemptSubtask.files ?? [],
@@ -943,6 +948,8 @@ export class SequentialPlanExecutor {
               ? `${prompt}\n\nYour previous typed result was rejected: ${repairErrors.join("; ")}. Repair budget is small: do not redo the full research. Verify only the cited evidence you need, then submit one corrected typed result with verified file and line evidence and an empty blockers array, or a blocked result naming the blocker.`
               : prompt,
             attempt: record.attempt,
+            attemptId: deriveRepairAttemptId(this.runId, id, record.attempt, record.repairTurns),
+            fence,
             repair: repairErrors ? { errors: repairErrors } : undefined,
             signal: controller.signal,
           });
@@ -973,10 +980,13 @@ export class SequentialPlanExecutor {
               : (record.usage.costUsd ?? 0) + (outcome.usage.costUsd ?? 0),
         };
         this.addUsage(outcome.usage);
+        Object.assign(outcome.result, { taskId: id, attemptId: deriveRepairAttemptId(this.runId, id, record.attempt, record.repairTurns) });
+        if (outcome.worker) stampWorkerAttempt(outcome.worker, this.runId, record.attempt, deriveRepairAttemptId(this.runId, id, record.attempt, record.repairTurns));
         if (fence && !fence()) {
           record.status = "unknown";
           record.decisionReason = "Worker lease expired without heartbeat; outcome unknown, never completed.";
           record.result = emptyWorkerResult("blocked", record.decisionReason, [record.decisionReason]);
+          Object.assign(record.result, { taskId: id, attemptId: deriveRepairAttemptId(this.runId, id, record.attempt, record.repairTurns) });
           break;
         }
         record.result = outcome.result;
@@ -1157,7 +1167,7 @@ export function createPhaseASubtaskRunner(deps: {
   minContextTokens?: number;
   onWorkerSnapshot?: (worker: WorkerSnapshot) => void;
 }): SubtaskRunner {
-  return async ({ subtask, prompt, attempt, signal, onWorkerSnapshot }) => {
+  return async ({ subtask, prompt, attempt, attemptId, fence, signal, onWorkerSnapshot }) => {
     const assignment = deps.modelForSubtask?.(subtask);
     const workerLlm = assignment?.llm ?? deps.llm;
     const tools: Tool[] = workerToolDefinitions(
@@ -1182,6 +1192,8 @@ export function createPhaseASubtaskRunner(deps: {
       runTimeoutMs: Math.max(1000, subtask.budget.timeSeconds * 1000),
       recordDir: deps.recordDir,
       attempt,
+      attemptId,
+      fence,
       runId: deps.runId,
       verifyEvidenceFile: deps.verifyEvidenceFile,
       onSnapshot: (snapshot) => {
