@@ -20,6 +20,7 @@ import {
   realpathSync,
   rmSync,
   statSync,
+  appendFileSync,
   writeFileSync,
 } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
@@ -120,7 +121,11 @@ export function createBackendServer(options: ServerOptions) {
         : "Backend";
     const severity = /error|failed|missing/i.test(line) ? "ERROR" : "INFO";
     const stamped = `${new Date().toISOString()} ${severity} [${source}] ${line}`;
-    toolLogs.push(stamped);
+    if (line.startsWith("ssh ")) {
+      try { appendFileSync(join(options.dataDir, "ssh-journal.log"), stamped + "\n", { mode: 0o600 }); } catch { toolLogs.push(stamped); }
+    } else {
+      toolLogs.push(stamped);
+    }
     if (toolLogs.length > 500) toolLogs.splice(0, toolLogs.length - 500);
     console.error(`akho-backend: ${line}`);
   };
@@ -306,6 +311,7 @@ export function createBackendServer(options: ServerOptions) {
       child: ChildProcess;
       localPort: number;
       models: string[];
+      modelIdentities?: unknown[];
       machine: SshMachine;
     }
   >();
@@ -342,10 +348,10 @@ export function createBackendServer(options: ServerOptions) {
     const byKey = new Map<string, SshMachine & { source: string }>();
     for (const host of configHosts) {
       const machine = validateSshMachine({ host, sshPort: 22 });
-      byKey.set(sshMachineKey(machine), { ...machine, source: "ssh-config" });
+      byKey.set(machine.host, { ...machine, source: "ssh-config" });
     }
     for (const machine of savedSshMachines()) {
-      byKey.set(sshMachineKey(machine), { ...machine, source: "saved" });
+      byKey.set(machine.host, { ...machine, source: "saved" });
     }
     return [...byKey.values()];
   };
@@ -397,23 +403,55 @@ export function createBackendServer(options: ServerOptions) {
       scope,
       ...(ollamaParallelSettings()[scope] ?? {}),
     });
-  const ollamaEndpointForScope = (scope: string): string | undefined => {
-    if (scope === "local") return options.ollamaUrl;
-    if (/^https?:\/\//i.test(scope)) return scope.replace(/\/+$/, "");
+  const ollamaEndpointForScope = (
+    scope: string,
+  ): { endpoint?: string; configured: boolean; error?: string } => {
+    if (scope === "local") {
+      return options.ollamaUrl
+        ? { endpoint: options.ollamaUrl, configured: true }
+        : {
+            configured: false,
+            error:
+              "Ollama is legacy explicit only: set OLLAMA_URL or configure an Ollama provider explicitly. No default Ollama endpoint is probed.",
+          };
+    }
+    if (/^https?:\/\//i.test(scope)) {
+      const endpoint = scope.replace(/\/+$/, "");
+      return options.ollamaUrl && endpoint === options.ollamaUrl
+        ? { endpoint, configured: true }
+        : {
+            configured: false,
+            error:
+              "Ollama is legacy explicit only: a URL scope must match the explicitly configured OLLAMA_URL. No other endpoint is probed.",
+          };
+    }
     const machine = knownSshMachines().find((entry) => entry.host === scope);
-    if (!machine) return undefined;
+    if (!machine) {
+      return { configured: false, error: "device disconnected" };
+    }
+    if (machine.provider !== "ollama") {
+      return {
+        configured: false,
+        error: `Ollama is legacy explicit only: ${scope} uses ${machine.provider}, so no Ollama endpoint is probed.`,
+      };
+    }
     const tunnel = sshTunnels.get(sshMachineKey(machine));
-    return tunnel ? `http://127.0.0.1:${tunnel.localPort}` : undefined;
+    return tunnel
+      ? { endpoint: `http://127.0.0.1:${tunnel.localPort}`, configured: true }
+      : { configured: true, error: "device disconnected" };
   };
   const ollamaParallelHealth = async (scope: string) => {
-    const endpoint = ollamaEndpointForScope(scope);
+    const resolved = ollamaEndpointForScope(scope);
+    const endpoint = resolved.endpoint;
     if (!endpoint) {
       return {
         ok: false,
+        configured: resolved.configured,
+        legacy: true,
         endpoint: null,
         models: [],
         loaded: [],
-        error: "device disconnected",
+        error: resolved.error ?? "device disconnected",
       };
     }
     try {
@@ -428,6 +466,8 @@ export function createBackendServer(options: ServerOptions) {
       if (!tags.ok)
         return {
           ok: false,
+          configured: true,
+          legacy: true,
           endpoint,
           models: [],
           loaded: [],
@@ -441,6 +481,8 @@ export function createBackendServer(options: ServerOptions) {
         : { models: [] };
       return {
         ok: true,
+        configured: true,
+        legacy: true,
         endpoint,
         models: (tagPayload.models ?? [])
           .map((model) => model.name)
@@ -454,6 +496,8 @@ export function createBackendServer(options: ServerOptions) {
     } catch (error) {
       return {
         ok: false,
+        configured: true,
+        legacy: true,
         endpoint,
         models: [],
         loaded: [],

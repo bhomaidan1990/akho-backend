@@ -14,7 +14,9 @@ import { spawn, type ChildProcess } from "node:child_process";
 import {
   chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
+  rmdirSync,
   readdirSync,
   readFileSync,
   realpathSync,
@@ -38,6 +40,8 @@ import { workspaceIdForPath } from "../../shared/contracts/workspaceId";
 import { EngineManager } from "../../runtime/engine/EngineManager";
 import type { EngineMessage } from "../../shared/contracts/envelope";
 import { installBundledSkills } from "../../host/main/bundledSkills";
+import { mergeLogLines } from "../../util/sessionLog";
+import { deriveModelIdentities } from "../../internal/llm/modelSelection";
 import { handleGitRequest, type GitRequest } from "../../host/main/gitService";
 import {
   ShellRunManager,
@@ -62,6 +66,8 @@ import {
   readAuthorizedText,
   renameAuthorized,
   writeAuthorizedText,
+  writeManagedPlanAuthorized,
+  deleteManagedPlanAuthorized,
 } from "../../host/security/safeFs";
 
 import {
@@ -120,6 +126,7 @@ export interface HttpContext {
       child: ChildProcess;
       localPort: number;
       models: string[];
+      modelIdentities?: unknown[];
       machine: SshMachine;
     }
   >;
@@ -180,6 +187,7 @@ export function createHttpHandler(ctx: HttpContext) {
   return async (req: IncomingMessage, res: ServerResponse) => {
     try {
       const url = new URL(req.url ?? "/", "http://localhost");
+      if (url.pathname.length > 1) url.pathname = url.pathname.replace(/\/+$/, "");
       const route = matchRoute(url.pathname, req.method);
       if (
         !isAllowedHost(
@@ -238,13 +246,29 @@ export function createHttpHandler(ctx: HttpContext) {
           client,
         });
       }
+      if (
+        req.method === "OPTIONS" &&
+        (url.pathname === "/api/ssh/connect" ||
+          url.pathname === "/api/ssh/status") &&
+        req.headers.origin &&
+        isAllowedOrigin(req.headers.origin, options.allowedOrigins)
+      ) {
+        res.writeHead(204, {
+          "access-control-allow-origin": req.headers.origin,
+          "access-control-allow-methods": "GET, POST, PUT, DELETE, OPTIONS",
+          "access-control-allow-headers": "content-type, authorization",
+        });
+        return res.end();
+      }
       if (!authorized(req, options.token)) {
+        if (url.pathname === "/api/ssh/connect") toolLog("ssh connect rejected state=unauthorized");
         return sendJson(res, 401, { error: "unauthorized" });
       }
       if (
         req.headers.origin &&
         !isAllowedOrigin(req.headers.origin, options.allowedOrigins)
       ) {
+        if (url.pathname === "/api/ssh/connect") toolLog("ssh connect rejected state=untrusted-origin");
         return sendJson(res, 403, { error: "untrusted request origin" });
       }
       if (
@@ -255,6 +279,19 @@ export function createHttpHandler(ctx: HttpContext) {
         return sendJson(res, 403, { error: "missing request origin" });
       }
       if (url.pathname === "/api/ollama/health" && req.method === "GET") {
+        if (!options.ollamaUrl) {
+          return sendJson(res, 200, {
+            ok: false,
+            configured: false,
+            legacy: true,
+            provider: "ollama",
+            url: null,
+            models: [],
+            modelCount: 0,
+            error:
+              "Ollama is legacy explicit only: set OLLAMA_URL or configure an Ollama provider explicitly. No default Ollama endpoint is probed.",
+          });
+        }
         try {
           const response = await fetch(
             new URL("api/tags", `${options.ollamaUrl}/`),
@@ -263,6 +300,9 @@ export function createHttpHandler(ctx: HttpContext) {
           if (!response.ok) {
             return sendJson(res, 503, {
               ok: false,
+              configured: true,
+              legacy: true,
+              provider: "ollama",
               url: options.ollamaUrl,
               models: [],
               status: response.status,
@@ -276,6 +316,9 @@ export function createHttpHandler(ctx: HttpContext) {
             .filter((name): name is string => Boolean(name));
           return sendJson(res, 200, {
             ok: true,
+            configured: true,
+            legacy: true,
+            provider: "ollama",
             url: options.ollamaUrl,
             models,
             modelCount: models.length,
@@ -283,6 +326,9 @@ export function createHttpHandler(ctx: HttpContext) {
         } catch (error) {
           return sendJson(res, 503, {
             ok: false,
+            configured: true,
+            legacy: true,
+            provider: "ollama",
             url: options.ollamaUrl,
             models: [],
             error: String((error as Error)?.message ?? error),
@@ -310,6 +356,15 @@ export function createHttpHandler(ctx: HttpContext) {
         try {
           const body = JSON.parse(await readBody(req));
           const settings = validateOllamaParallel(body);
+          if (
+            /^https?:\/\//i.test(settings.scope) &&
+            settings.scope.replace(/\/+$/, "") !== options.ollamaUrl
+          ) {
+            return sendJson(res, 400, {
+              error:
+                "Ollama is legacy explicit only: a URL scope must match the explicitly configured OLLAMA_URL.",
+            });
+          }
           const all = ollamaParallelSettings();
           all[settings.scope] = settings;
           writeFileSync(
@@ -340,6 +395,9 @@ export function createHttpHandler(ctx: HttpContext) {
         return sendJson(res, 200, capabilities());
       }
       if (url.pathname === "/api/ssh/status" && req.method === "GET") {
+        const sig = knownSshMachines().map((m) => m.host).join(",");
+        const g = globalThis as any;
+        if (g.__akhoSshStatusSig !== sig) { g.__akhoSshStatusSig = sig; toolLog(`ssh status served hosts=${knownSshMachines().length}`); }
         const blockers = readFleetBlockers();
         return sendJson(res, 200, {
           capability: true,
@@ -359,8 +417,15 @@ export function createHttpHandler(ctx: HttpContext) {
             );
             return {
               ...machine,
+              id: machine.host,
+              label: machine.host,
+              displayName: machine.host,
+              detail: tunnel ? (((tunnel.modelIdentities ?? []) as any[]).map((m) => m.displayName).filter(Boolean).join("; ") || `Connected, ${tunnel.models.length} models`) : (last?.error ?? "Disconnected, 0 models"),
               connected: Boolean(tunnel),
+              state: tunnel ? "connected" : (last?.state ?? "disconnected"),
               models: tunnel?.models ?? [],
+              modelIdentities: tunnel?.modelIdentities ?? [],
+              modelInfo: Object.fromEntries(((tunnel?.modelIdentities ?? []) as any[]).map((m) => [m.upstreamId, m])),
               ...(tunnel
                 ? {
                     inferenceUrl: sshInferenceUrl(machine, tunnel.localPort),
@@ -371,7 +436,6 @@ export function createHttpHandler(ctx: HttpContext) {
                 : {}),
               ...(last
                 ? {
-                    state: last.state,
                     error: last.error,
                     ...(approvalUrl ? { approvalUrl } : {}),
                   }
@@ -402,14 +466,17 @@ export function createHttpHandler(ctx: HttpContext) {
               (body?.provider ? undefined : known?.remotePort),
           });
         } catch (error) {
+          toolLog("ssh connect rejected state=invalid");
           return sendJson(res, 400, {
             ok: false,
             connected: false,
+            state: "invalid",
             models: [],
             error: String((error as Error)?.message ?? error),
           });
         }
         const key = sshMachineKey(machine);
+        toolLog(body?.disconnect ? `ssh disconnect requested host=${machine.host}` : `ssh connect requested host=${machine.host} user=${machine.user ?? ""} provider=${machine.provider} remotePort=${machine.remotePort}`);
         if (body?.save) saveSshMachine(machine);
         if (body?.disconnect) {
           sshTunnels.get(key)?.child.kill();
@@ -420,23 +487,32 @@ export function createHttpHandler(ctx: HttpContext) {
             purgeSshProviderModels(machine.host);
           } catch {}
           for (const manager of managers.values()) {
-            void manager.restart().catch(() => undefined);
+            void manager.restartWhenIdle().catch(() => undefined);
           }
           return sendJson(res, 200, {
             ok: true,
             ...machine,
             connected: false,
+            state: "disconnected",
             models: [],
+            modelIdentities: [],
           });
         }
         const existing = sshTunnels.get(key);
         if (existing) {
           clearFleetBlocker(machine);
+          toolLog(`ssh connect already-connected host=${machine.host}`);
           return sendJson(res, 200, {
             ok: true,
             ...machine,
             connected: true,
+            state: "connected",
             models: existing.models,
+            id: machine.host, label: machine.host, displayName: machine.host,
+            detail: ((existing.modelIdentities ?? []) as any[]).map((m) => m.displayName).filter(Boolean).join("; "),
+            modelIdentities: existing.modelIdentities ?? [],
+            modelInfo: Object.fromEntries(((existing.modelIdentities ?? []) as any[]).map((m) => [m.upstreamId, m])),
+            hosts: knownSshMachines().map((m) => { const t = sshTunnels.get(sshMachineKey(m)); return { ...m, id: m.host, label: m.host, displayName: m.host, detail: t ? (((t.modelIdentities ?? []) as any[]).map((x) => x.displayName).filter(Boolean).join("; ") || `Connected, ${t.models.length} models`) : "Disconnected, 0 models", connected: Boolean(t), state: t ? "connected" : "disconnected", models: t?.models ?? [], modelIdentities: t?.modelIdentities ?? [], modelInfo: Object.fromEntries(((t?.modelIdentities ?? []) as any[]).map((x) => [x.upstreamId, x])) }; }),
             inferenceUrl: sshInferenceUrl(machine, existing.localPort),
             ...(machine.provider === "ollama"
               ? { ollamaUrl: `http://127.0.0.1:${existing.localPort}` }
@@ -487,6 +563,7 @@ export function createHttpHandler(ctx: HttpContext) {
           stderr = (stderr + String(chunk)).slice(-2000);
         });
         let models: string[] | undefined;
+        let modelIdentities: unknown[] = [];
         const modelContextLengths = new Map<string, number>();
         let approvalUrl: string | undefined;
         let probeStatus: number | undefined;
@@ -530,6 +607,7 @@ export function createHttpHandler(ctx: HttpContext) {
                         model.contextLength ??
                         model.max_model_len,
                     }));
+              modelIdentities = deriveModelIdentities(entries.map((e:any)=>({id:e.id, context_length:e.contextLength})), { origin: "ssh", originName: machine.host });
               models = entries
                 .map((entry) => entry.id)
                 .filter((name): name is string => Boolean(name));
@@ -605,7 +683,8 @@ export function createHttpHandler(ctx: HttpContext) {
         }
         sshLastResult.delete(key);
         clearFleetBlocker(machine);
-        sshTunnels.set(key, { child, localPort, models, machine });
+        sshTunnels.set(key, { child, localPort, models, modelIdentities, machine });
+        toolLog(`ssh connect succeeded host=${machine.host} provider=${machine.provider} models=${models.join(",")}`);
         for (const model of models) {
           try {
             addCustomProviderModel({
@@ -627,7 +706,7 @@ export function createHttpHandler(ctx: HttpContext) {
           } catch {}
         }
         for (const manager of managers.values()) {
-          void manager.restart().catch(() => undefined);
+          void manager.restartWhenIdle().catch(() => undefined);
         }
         child.on("exit", () => {
           if (sshTunnels.get(key)?.child !== child) return;
@@ -637,14 +716,20 @@ export function createHttpHandler(ctx: HttpContext) {
             purgeSshProviderModels(machine.host);
           } catch {}
           for (const manager of managers.values()) {
-            void manager.restart().catch(() => undefined);
+            void manager.restartWhenIdle().catch(() => undefined);
           }
         });
         return sendJson(res, 200, {
           ok: true,
           ...machine,
           connected: true,
+          state: "connected",
           models,
+          id: machine.host, label: machine.host, displayName: machine.host,
+          detail: (modelIdentities as any[]).map((m) => m.displayName).filter(Boolean).join("; "),
+          modelIdentities,
+          modelInfo: Object.fromEntries((modelIdentities as any[]).map((m) => [m.upstreamId, m])),
+          hosts: knownSshMachines().map((m) => { const t = sshTunnels.get(sshMachineKey(m)); return { ...m, id: m.host, label: m.host, displayName: m.host, detail: t ? (((t.modelIdentities ?? []) as any[]).map((x) => x.displayName).filter(Boolean).join("; ") || `Connected, ${t.models.length} models`) : "Disconnected, 0 models", connected: Boolean(t), state: t ? "connected" : "disconnected", models: t?.models ?? [], modelIdentities: t?.modelIdentities ?? [], modelInfo: Object.fromEntries(((t?.modelIdentities ?? []) as any[]).map((x) => [x.upstreamId, x])) }; }),
           inferenceUrl: sshInferenceUrl(machine, localPort),
           ...(machine.provider === "ollama"
             ? { ollamaUrl: `http://127.0.0.1:${localPort}` }
@@ -664,7 +749,7 @@ export function createHttpHandler(ctx: HttpContext) {
           });
         }
         for (const manager of managers.values()) {
-          void manager.restart().catch(() => undefined);
+          void manager.restartWhenIdle().catch(() => undefined);
         }
         return sendJson(res, 201, { ok: true, names: secrets.names() });
       }
@@ -677,19 +762,13 @@ export function createHttpHandler(ctx: HttpContext) {
         return sendJson(res, 200, toolStatus());
       }
       if (url.pathname === "/api/logs" && req.method === "GET") {
-        let sessionLogs = "";
-        try {
-          sessionLogs = readFileSync(
-            join(options.dataDir, "global", "logs", "session-debug.log"),
-            "utf8",
-          )
-            .split(/\n/)
-            .filter(Boolean)
-            .slice(-500)
-            .join("\n");
-        } catch {}
+        const readLines = (file: string) => {
+          try {
+            return readFileSync(file, "utf8").split(/\n/).filter(Boolean).slice(-500);
+          } catch { return []; }
+        };
         return sendJson(res, 200, {
-          logs: [toolLogs.join("\n"), sessionLogs].filter(Boolean).join("\n"),
+          logs: mergeLogLines([toolLogs, readLines(join(options.dataDir, "ssh-journal.log")), readLines(join(options.dataDir, "global", "logs", "session-debug.log"))]),
         });
       }
       if (url.pathname === "/api/workspaces" && req.method === "GET") {
@@ -930,6 +1009,43 @@ export function createHttpHandler(ctx: HttpContext) {
         }
         return sendJson(res, 405, { error: "method not allowed" });
       }
+      const plansMatch = url.pathname.match(/^\/api\/workspaces\/([^/]+)\/plans(?:\/([^/]+))?$/);
+      if (plansMatch) {
+        const entry = registry.get(decodeURIComponent(plansMatch[1]));
+        if (!entry) return sendJson(res, 404, { error: "unknown workspace" });
+        const policy = createWorkspaceFsPolicy({ actor: "human", workspaceRoot: entry.path } as any);
+        const plansDir = join(entry.path, ".continue", "plans");
+        const planInfo = async (id: string) => {
+          const dirStat = lstatSync(join(plansDir, id));
+          const fileStat = lstatSync(join(plansDir, id, "PLAN.md"));
+          if (dirStat.isSymbolicLink() || !dirStat.isDirectory() || fileStat.isSymbolicLink() || !fileStat.isFile()) throw new Error("managed plan path is not a regular plan file");
+          const content = (await readAuthorizedText(policy, `.continue/plans/${id}/PLAN.md`)).slice(0, 65536);
+          let status = "unknown";
+          const meta = content.match(/<!--\s*continue-plan:\s*(\{[^}]*\})\s*-->/);
+          if (meta) { try { const parsed = JSON.parse(meta[1]); if (typeof parsed.status === "string") status = parsed.status; } catch {} }
+          return { id, path: `.continue/plans/${id}/PLAN.md`, title: content.match(/^#\s+(.+)$/m)?.[1]?.slice(0, 200) ?? id, status, terminal: status === "completed", updatedAt: fileStat.mtimeMs, size: fileStat.size };
+        };
+        if (!plansMatch[2] && req.method === "GET") {
+          let ids: string[] = [];
+          try { const d = lstatSync(plansDir); if (!d.isSymbolicLink() && d.isDirectory()) ids = readdirSync(plansDir).filter((id) => /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(id)).slice(0, 200); } catch {}
+          const plans = [];
+          for (const id of ids) { try { plans.push(await planInfo(id)); } catch {} }
+          plans.sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id));
+          return sendJson(res, 200, { plans });
+        }
+        if (plansMatch[2] && req.method === "DELETE") {
+          const id = decodeURIComponent(plansMatch[2]);
+          if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(id) || id === "..") return sendJson(res, 400, { error: "invalid managed plan id" });
+          let info;
+          try { info = await planInfo(id); } catch (error: any) { return sendJson(res, error?.code === "ENOENT" ? 404 : 400, { error: String(error?.message ?? error) }); }
+          if ((info.status === "in_progress" || info.status === "unknown") && url.searchParams.get("confirm") !== "1") return sendJson(res, 409, { error: `managed plan is ${info.status}; confirm deletion explicitly`, plan: info });
+          await deleteManagedPlanAuthorized(policy, info.path);
+          let dirRemoved = false;
+          try { rmdirSync(join(plansDir, id)); dirRemoved = true; } catch {}
+          return sendJson(res, 200, { id, path: info.path, deleted: true, dirRemoved });
+        }
+        return sendJson(res, 405, { error: "method not allowed" });
+      }
       const fileMatch = url.pathname.match(
         /^\/api\/workspaces\/([^/]+)\/(file|files|binary)$/,
       );
@@ -990,20 +1106,26 @@ export function createHttpHandler(ctx: HttpContext) {
           return sendJson(res, 405, { error: "method not allowed" });
         }
         if (fileMatch[2] === "file" && req.method === "DELETE") {
-          await deleteAuthorized(policy, relPath);
+          if (relPath.startsWith(".continue/plans/")) {
+            await deleteManagedPlanAuthorized(createWorkspaceFsPolicy({ actor: "human", workspaceRoot: entry.path } as any), relPath);
+            try { rmdirSync(join(entry.path, ...relPath.split("/").slice(0, 3))); } catch {}
+          } else {
+            await deleteAuthorized(policy, relPath);
+          }
           return sendJson(res, 200, { path: relPath, deleted: true });
         }
         if (req.method === "PUT") {
           const body = JSON.parse(await readBody(req));
-          await writeAuthorizedText(
-            policy,
-            relPath,
-            String(body.content ?? ""),
-          );
+          if (relPath.startsWith(".continue/plans/")) {
+            await writeManagedPlanAuthorized(createWorkspaceFsPolicy({ actor: "human", workspaceRoot: entry.path } as any), relPath, String(body.content ?? ""));
+          } else {
+            await writeAuthorizedText(policy, relPath, String(body.content ?? ""));
+          }
           return sendJson(res, 200, { path: relPath, written: true });
         }
       }
-      return sendJson(res, 404, { error: "not found" });
+      if (url.pathname.startsWith("/api/ssh/")) toolLog("ssh connect rejected state=unknown-route");
+      return sendJson(res, 404, url.pathname.startsWith("/api/ssh/") ? { error: "not found", state: "unknown-route" } : { error: "not found" });
     } catch (error: any) {
       return sendJson(res, 400, { error: String(error?.message ?? error) });
     }
