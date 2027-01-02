@@ -27,11 +27,11 @@ function memoryScopeArg(
   if (
     !MEMORY_SCOPE_PATTERN.test(value) ||
     (!allowLegacy && value === "legacy") ||
-    (!allowPersonal && value === "personal")
+    (!allowPersonal && (value === "personal" || value === "user"))
   ) {
     throw new Error(
       "Invalid memory scope. Use workspace, project, agent:<id>, task:<id>" +
-        (allowPersonal ? ", personal" : "") +
+        (allowPersonal ? ", personal/user" : "") +
         (allowLegacy ? ", or legacy (read only)" : "") +
         ".",
     );
