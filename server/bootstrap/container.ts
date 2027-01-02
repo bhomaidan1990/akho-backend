@@ -28,14 +28,18 @@ import { fileURLToPath } from "node:url";
 import { WebSocketServer, type WebSocket } from "ws";
 
 import type { ServerOptions } from "./configuration";
+import {
+  createWebSocketGateway,
+  wsProtocols,
+} from "../transport/websocket/gateway";
+
+export { wsProtocols };
 import * as pty from "node-pty";
 
 import { validateEnvelope, IPC_SCHEMA_VERSION } from "../../host/ipc/envelope";
 import { workspaceIdForPath } from "../../host/ipc/workspaceId";
-import {
-  EngineManager,
-  type EngineMessage,
-} from "../../host/main/engineManager";
+import { EngineManager } from "../../host/main/engineManager";
+import type { EngineMessage } from "../../shared/contracts/engineMessage";
 import { installBundledSkills } from "../../host/main/bundledSkills";
 import { handleGitRequest, type GitRequest } from "../../host/main/gitService";
 import {
@@ -79,11 +83,7 @@ import {
 } from "./providerServices";
 import { SecretStoreFile } from "./authServices";
 import { createHttpHandler } from "./httpServices";
-import {
-  authorizedWs,
-  isAllowedOrigin,
-  normalizePairingCode,
-} from "../transport/http/middleware";
+import { normalizePairingCode } from "../transport/http/middleware";
 export * from "./workspaceServices";
 export * from "./providerServices";
 export * from "./authServices";
@@ -587,122 +587,16 @@ export function createBackendServer(options: ServerOptions) {
     }),
   );
 
-  const wss = new WebSocketServer({
-    noServer: true,
-    handleProtocols: (protocols) =>
-      protocols.has("akho.v1") ? "akho.v1" : false,
+  const wss = createWebSocketGateway({
+    server,
+    options,
+    registry,
+    clients,
+    requestClients,
+    managerFor,
+    validateEnvelope,
+    schemaVersion: IPC_SCHEMA_VERSION,
   });
-  server.on("upgrade", (req, socket, head) => {
-    const url = new URL(req.url ?? "/", "http://localhost");
-    const origin = req.headers.origin;
-    if (origin && !isAllowedOrigin(origin, options.allowedOrigins)) {
-      socket.write("HTTP/1.1 403 Forbidden\r\n\r\n");
-      socket.destroy();
-      return;
-    }
-    if (url.pathname !== "/ws" || !authorizedWs(req, options.token)) {
-      socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
-      socket.destroy();
-      return;
-    }
-    const workspaceId =
-      url.searchParams.get("workspace") ?? registry.list()[0]?.id;
-    const entry = workspaceId ? registry.get(workspaceId) : undefined;
-    if (!entry) {
-      socket.write("HTTP/1.1 404 Not Found\r\n\r\n");
-      socket.destroy();
-      return;
-    }
-    wss.handleUpgrade(req, socket, head, (client) => {
-      let set = clients.get(entry.id);
-      if (!set) clients.set(entry.id, (set = new Set()));
-      set.add(client);
-      const manager = managerFor(entry);
-      void manager.start().catch((error) => {
-        client.send(
-          JSON.stringify({
-            messageType: "akho/engineState",
-            messageId: "state-error",
-            data: { state: "crashed", error: String(error?.message ?? error) },
-            schemaVersion: IPC_SCHEMA_VERSION,
-          }),
-        );
-      });
-      client.send(
-        JSON.stringify({
-          messageType: "akho/hello",
-          messageId: "hello",
-          data: { workspace: entry, schemaVersion: IPC_SCHEMA_VERSION },
-          schemaVersion: IPC_SCHEMA_VERSION,
-        }),
-      );
-      client.on("message", (raw) => {
-        const checked = validateEnvelope(String(raw), {
-          workspaceId: entry.id,
-        });
-        if (!checked.ok) {
-          client.send(
-            JSON.stringify({
-              messageType: "akho/error",
-              messageId: "invalid",
-              data: { error: `invalid envelope: ${checked.reason}` },
-              schemaVersion: IPC_SCHEMA_VERSION,
-            }),
-          );
-          return;
-        }
-        const msg = checked.message as EngineMessage;
-        if (msg.messageId) requestClients.set(msg.messageId, client);
-        const tracked = manager.trackRequest(msg);
-        tracked?.catch((error) => {
-          if (client.readyState === client.OPEN) {
-            client.send(
-              JSON.stringify({
-                messageType: msg.messageType,
-                messageId: msg.messageId,
-                data: {
-                  done: true,
-                  status: "error",
-                  error: String(error?.message ?? error),
-                },
-                schemaVersion: IPC_SCHEMA_VERSION,
-                workspaceId: entry.id,
-              }),
-            );
-          }
-        });
-        try {
-          manager.send(msg);
-        } catch (error) {
-          // Engine stopping or crashed during a restart: the tracked
-          // request already rejected with an error frame above. A
-          // configUpdate here must never crash the backend process.
-          if (!tracked && client.readyState === client.OPEN) {
-            client.send(
-              JSON.stringify({
-                messageType: msg.messageType,
-                messageId: msg.messageId,
-                data: {
-                  done: true,
-                  status: "error",
-                  error: String((error as Error)?.message ?? error),
-                },
-                schemaVersion: IPC_SCHEMA_VERSION,
-                workspaceId: entry.id,
-              }),
-            );
-          }
-        }
-      });
-      client.on("close", () => {
-        set.delete(client);
-        for (const [messageId, owner] of requestClients) {
-          if (owner === client) requestClients.delete(messageId);
-        }
-      });
-    });
-  });
-
   return {
     server,
     registry,

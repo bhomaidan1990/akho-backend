@@ -32,10 +32,8 @@ import * as pty from "node-pty";
 
 import { validateEnvelope, IPC_SCHEMA_VERSION } from "../../host/ipc/envelope";
 import { workspaceIdForPath } from "../../host/ipc/workspaceId";
-import {
-  EngineManager,
-  type EngineMessage,
-} from "../../host/main/engineManager";
+import { EngineManager } from "../../host/main/engineManager";
+import type { EngineMessage } from "../../shared/contracts/engineMessage";
 import { installBundledSkills } from "../../host/main/bundledSkills";
 import { handleGitRequest, type GitRequest } from "../../host/main/gitService";
 import {
@@ -82,7 +80,6 @@ import { BINARY_TYPES, capabilities } from "./capabilityServices";
 
 import {
   authorized,
-  authorizedWs,
   isAllowedHost,
   isAllowedOrigin,
   isMutationMethod,
@@ -92,6 +89,7 @@ import {
   sendJson,
 } from "../transport/http/middleware";
 import { matchRoute } from "../transport/http/router";
+import { authorizedWs } from "../transport/websocket/gateway";
 
 export interface HttpContext {
   options: ServerOptions;

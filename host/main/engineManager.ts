@@ -48,6 +48,7 @@ import {
 } from "../ipc/envelope.ts";
 import { killProcessTree } from "../security/processExecution.ts";
 import { canonicalWorkspacePath } from "../ipc/workspaceId.ts";
+import type { EngineMessage } from "../../shared/contracts/engineMessage.ts";
 
 export { canonicalWorkspacePath };
 
@@ -60,14 +61,7 @@ export type EngineState =
   | "crashed"
   | "restarting";
 
-export interface EngineMessage {
-  messageType: string;
-  messageId: string;
-  data: any;
-  engineGeneration?: number;
-  workspaceId?: string;
-  schemaVersion?: number;
-}
+export type { EngineMessage };
 
 export type EngineStoppedCode =
   | "engine-stopped"
