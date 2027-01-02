@@ -429,6 +429,7 @@ export function backendNamesFromToolResult(result: unknown): string[] {
 export class LocalDelegationAdapter {
   private static readonly sharedSubmitted = new Map<string, string>();
   private static readonly sharedFingerprints = new Map<string, string>();
+  private static readonly sharedSettled = new Set<string>();
   private static readonly sharedInflight = new Map<string, Promise<string>>();
   private static readonly sharedCancelled = new Set<string>();
   private static readonly sharedCancelRequested = new Set<string>();
@@ -526,7 +527,12 @@ export class LocalDelegationAdapter {
     const priorFingerprint = fingerprintMap.get(key);
     if (priorFingerprint && priorFingerprint !== fingerprint &&
         (this.externalTaskId(workerId) || this.inflightMap().has(key))) {
-      return Promise.reject(new Error("Delegated worker already submitted with a different backend or prompt; duplicate submission refused."));
+      if (LocalDelegationAdapter.sharedSettled.has(key) && !this.inflightMap().has(key)) {
+        LocalDelegationAdapter.sharedSettled.delete(key);
+        this.submittedMap().delete(key);
+      } else {
+        return Promise.reject(new Error("Delegated worker already submitted with a different backend or prompt; duplicate submission refused."));
+      }
     }
     fingerprintMap.set(key, fingerprint);
     const existing = this.externalTaskId(workerId);
@@ -951,6 +957,7 @@ export class LocalDelegationAdapter {
             : "failed",
       };
     } finally {
+      LocalDelegationAdapter.sharedSettled.add(key);
       options.signal?.removeEventListener("abort", onAbort);
     }
   }
