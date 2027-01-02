@@ -2530,6 +2530,7 @@ async function delegatePlanImplInner(
     {
       runId,
       autoFleet,
+      plannerError: plannerError?.message,
       subtaskCount: validation.plan.subtasks.length,
       contextTokens: [
         ...new Set(
@@ -2555,7 +2556,6 @@ async function delegatePlanImplInner(
   let result: Awaited<ReturnType<typeof planActCaller.submit>["promise"]>;
   let executionError: string | undefined;
   try {
-    if (plannerError) throw plannerError;
     const submitInput = {
     planInput: validation.plan,
     validationOptions,

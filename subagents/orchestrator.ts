@@ -1716,7 +1716,7 @@ export class SubagentOrchestrator {
       this.setStatus(state, "running");
     }
     if ((result.filesRead?.length ?? 0) === 0) {
-      const paths = result.findings.flatMap((finding) => finding.evidence.map((e) => e.path)).filter(Boolean);
+      const paths = result.findings.flatMap((finding) => finding.evidence.filter((e) => e.verified === true).map((e) => e.path)).filter(Boolean);
       if (paths.length > 0) result.filesRead = [...new Set(paths)];
     }
     state.snapshot.result = result;
