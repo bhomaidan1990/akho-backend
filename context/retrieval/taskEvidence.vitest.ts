@@ -70,7 +70,7 @@ describe("task-scoped evidence prefetch", () => {
   it("keeps successful corpus results when another workspace fails", async () => {
     const ide = createIde({
       getWorkspaceDirs: vi.fn(async () => ["/work/one", "/work/two"]),
-      getSearchResults: vi.fn(async (_query, _count, directory) =>
+      getSearchResults: vi.fn(async (_query: string, _count?: number, directory?: string) =>
         directory === "/work/one"
           ? "./src/one.ts\n  4: one();"
           : Promise.reject(new Error("index unavailable")),
