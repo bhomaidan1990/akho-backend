@@ -27,7 +27,12 @@ import {
   MEMORY_EMBED_TIMEOUT_MS,
   recalledMemory,
 } from "../modules/context/assembly";
-import { detectSecret, getMemoryStore, MemoryStore } from "./memoryStore";
+import {
+  detectSecret,
+  forgetSessionMemory,
+  getMemoryStore,
+  MemoryStore,
+} from "./memoryStore";
 
 describe("MemoryStore", () => {
   let dir: string;
@@ -645,7 +650,13 @@ describe("MemoryStore", () => {
     const store = new MemoryStore(filepath);
     store.setEnabled(true);
     store.recordSession(
-      { sessionId: "session-7", title: "Architecture review", messageCount: 12 },
+      {
+        sessionId: "session-7",
+        title: "Architecture review",
+        dateCreated: new Date().toISOString(),
+        workspaceDirectory: dir,
+        messageCount: 12,
+      },
       {
         summary: "Reviewed the architecture",
         facts: [{ text: "The service uses a local SQLite index" }],
@@ -683,6 +694,33 @@ describe("MemoryStore", () => {
     expect(forgotten.provenance?.sessionId).toBeUndefined();
     expect(forgotten.provenance?.sessionTitle).toBeUndefined();
     expect(forgotten.provenance?.kind).toBe("session_review");
+  });
+
+  test("forgets session provenance from agent/task memory files too", async () => {
+    const ide = { getWorkspaceDirs: async () => [dir] };
+    const store = await getMemoryStore(ide);
+    store.setEnabled(true);
+    store.add(
+      "Task evidence from a reviewed session",
+      "tool",
+      "task:task-8",
+      {
+        evidenceStatus: "agent_inferred",
+        provenance: {
+          kind: "worker_result",
+          recordedAt: Date.now(),
+          sessionId: "session-private",
+          sessionTitle: "Sensitive session title",
+          taskId: "task-8",
+        },
+      },
+    );
+
+    forgetSessionMemory("session-private");
+    const [remaining] = store.recall(undefined, { scope: "task:task-8" });
+    expect(remaining.provenance?.sessionId).toBeUndefined();
+    expect(remaining.provenance?.sessionTitle).toBeUndefined();
+    expect(remaining.provenance?.taskId).toBe("task-8");
   });
 
   test("forgets an entire fact correction lineage", () => {
