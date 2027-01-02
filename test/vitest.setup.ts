@@ -1,15 +1,10 @@
 import { TextDecoder, TextEncoder } from "util";
 
-import fetch, { Request, Response } from "node-fetch";
 import { beforeAll } from "vitest";
 
 beforeAll(() => {
-  // @ts-ignore
-  globalThis.fetch = fetch;
-  // @ts-ignore
-  globalThis.Request = Request;
-  // @ts-ignore
-  globalThis.Response = Response;
+  if (!globalThis.fetch)
+    throw new Error("Native fetch is required for vitest tests");
   globalThis.TextEncoder = TextEncoder;
   // @ts-ignore
   globalThis.TextDecoder = TextDecoder;

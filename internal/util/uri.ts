@@ -35,6 +35,7 @@ export function findUriInDirs(
     throw new Error(`Invalid uri: ${uri}`);
   }
   const uriPathParts = getCleanUriPath(uri).split("/");
+  let best: { dir: string; relativePath: string; depth: number } | undefined;
 
   for (const dir of dirUriCandidates) {
     const dirComps = URI.parse(dir);
@@ -66,12 +67,19 @@ export function findUriInDirs(
         .slice(dirPathParts.length)
         .map(decodeURIComponent)
         .join("/");
-      return {
-        uri,
-        relativePathOrBasename: relativePath,
-        foundInDir: dir,
-      };
+      // Nested roots: the longest matching root owns the file, not the
+      // first candidate in list order.
+      if (!best || dirPathParts.length > best.depth) {
+        best = { dir, relativePath, depth: dirPathParts.length };
+      }
     }
+  }
+  if (best) {
+    return {
+      uri,
+      relativePathOrBasename: best.relativePath,
+      foundInDir: best.dir,
+    };
   }
   // Not found
   return {

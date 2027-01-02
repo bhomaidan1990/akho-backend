@@ -8,6 +8,7 @@ import {
   recordMcpToolFailure,
 } from "../diagnostics/mcpFailureLedger";
 import { mcpValidationLoopGuard } from "../context/mcp/mcpValidationLoopGuard";
+import { mcpDuplicateGuard } from "../context/mcp/mcpDuplicateGuard";
 
 // Observe ledger writes and field scans without touching disk. The
 // real field extraction and canonicalization still run.
@@ -24,7 +25,7 @@ vi.mock("../diagnostics/mcpFailureLedger", async (importOriginal) => {
 });
 
 describe("call_mcp_tool", () => {
-  afterEach(() => vi.restoreAllMocks());
+  afterEach(() => { vi.restoreAllMocks(); mcpDuplicateGuard.clearAll(); });
 
   it("resolves the selected server tool and forwards its arguments through the existing MCP call path", async () => {
     const callToolMock = vi.fn().mockResolvedValue({
@@ -599,10 +600,64 @@ describe("call_mcp_tool", () => {
     expect(retry.contextItems[0].content).toBe("created");
     expect(createMock).toHaveBeenCalledTimes(2);
   });
+
+  it("blocks identical ambiguous MCP retry even without a session id", async () => {
+    const timeout = Object.assign(
+      new Error('MCP tool "create_item" timed out after 20s'),
+      { code: -32001 },
+    );
+    const createMock = vi.fn().mockRejectedValueOnce(timeout).mockResolvedValue({
+      content: [{ type: "text", text: "created" }],
+      isError: false,
+    });
+    const connection = {
+      status: "connected",
+      options: { timeout: 20000 },
+      tools: [
+        { name: "create_item" },
+        { name: "list_items", annotations: { readOnlyHint: true } },
+      ],
+      callTool: vi.fn(async (name: string) =>
+        name === "create_item"
+          ? createMock()
+          : { content: [{ type: "text", text: "[]" }], isError: false },
+      ),
+    };
+    vi.spyOn(MCPManagerSingleton.getInstance(), "getConnection").mockReturnValue(connection as any);
+    const createTool = {
+      type: "function" as const,
+      function: { name: "nosession_create", description: "Create", parameters: {} },
+      displayTitle: "NoSession create_item",
+      uri: encodeMCPToolUri("inventory-nosession", "create_item"),
+      group: "Inventory",
+    };
+    const listTool = {
+      ...createTool,
+      function: { name: "nosession_list", description: "List", parameters: {} },
+      displayTitle: "NoSession list_items",
+      uri: encodeMCPToolUri("inventory-nosession", "list_items"),
+    };
+    const call = (tool: any, name: string) =>
+      callTool(tool, {
+        id: `call-${name}`,
+        type: "function",
+        function: { name, arguments: JSON.stringify({ name: "a" }) },
+      } as any, { tool, config: { tools: [createTool, listTool] } } as any);
+    const first = await call(createTool, "nosession_create");
+    expect(first.errorMessage).toContain("SIDE_EFFECT_UNKNOWN");
+    const blocked = await call(createTool, "nosession_create");
+    expect(blocked.errorMessage).toContain("Blocked duplicate MCP call");
+    expect(createMock).toHaveBeenCalledTimes(1);
+    const read = await call(listTool, "nosession_list");
+    expect(read.errorMessage).toBeUndefined();
+    const retry = await call(createTool, "nosession_create");
+    expect(retry.errorMessage).toBeUndefined();
+    expect(createMock).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe("MCP retry discipline (#432)", () => {
-  afterEach(() => vi.restoreAllMocks());
+  afterEach(() => { vi.restoreAllMocks(); mcpDuplicateGuard.clearAll(); });
 
   const listTool = {
     type: "function" as const,

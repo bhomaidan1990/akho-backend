@@ -247,6 +247,16 @@ export const installSkillImpl: ToolImpl = async (args, extras) => {
       ).frontmatter,
       skill.name,
     );
+    if (extras.abortSignal?.aborted) {
+      throw new Error(
+        `Skill "${skill.name}" install was cancelled before commit; not installed.`,
+      );
+    }
+    if (existsSync(target)) {
+      throw new Error(
+        `Skill "${skill.name}" was not installed: ${target} already exists.`,
+      );
+    }
     await fs.mkdir(path.dirname(target), { recursive: true });
     await fs.rename(staging, target);
   } finally {

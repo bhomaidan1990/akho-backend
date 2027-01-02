@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
-  BACKLOG_GATES,
   BACKLOG_UPSTREAM_PINS,
   condenseWorkerEvents,
   evaluatePermissionPattern,
   evaluateWorktreeIndexGate,
   worktreeIndexIdentity,
+  renderCondensedContext,
+  chooseWorktreeIndexPolicy,
 } from "./backlogEvaluation";
 
 describe("backlog upstream evaluation", () => {
@@ -17,7 +18,9 @@ describe("backlog upstream evaluation", () => {
 
   it("condenses only own worker events as non-canonical projection", () => {
     const result = condenseWorkerEvents("w1", [
-      { workerId: "w1", kind: "evidence", text: "file.ts:1", source: "read" },
+      { workerId: "w1", kind: "evidence", text: "claim", source: "file.ts:1", verified: true },
+      { workerId: "w1", kind: "evidence", text: "claim", source: "file.ts:1", verified: true },
+      { workerId: "w1", kind: "evidence", text: "unverified claim", source: "other.ts:2" },
       { workerId: "w1", kind: "transcript", text: "raw" },
       { workerId: "w2", kind: "decision", text: "sibling secret" },
     ]);
@@ -86,23 +89,22 @@ describe("backlog upstream evaluation", () => {
       }),
     ).toThrow(/identity/);
   });
-  it("records explicit gates with exact blockers for 104, 105, 106 and 110", () => {
-    expect(BACKLOG_GATES.openHandsCondensation104.blocker).toContain(
-      "promotion",
-    );
-    expect(BACKLOG_GATES.openCodePermissions105.promotion).toContain(
-      "Autonomous zero per-call approval",
-    );
-    expect(BACKLOG_GATES.retrievalBenchmark106.blocker).toContain(
-      "verdict pending",
-    );
-    expect(BACKLOG_GATES.worktreeIndexing110.blocker).toContain(
-      "stage-0 benchmark verdict",
-    );
-    for (const gate of Object.values(BACKLOG_GATES)) {
-      expect(gate.status).toBe("gated");
-      expect(gate.blocker.length).toBeGreaterThan(20);
-      expect(gate.promotion.length).toBeGreaterThan(20);
-    }
+
+  it("promotes backlog patterns to production policy", () => {
+    const rendered = renderCondensedContext(condenseWorkerEvents("w1", [
+      { workerId: "w1", kind: "evidence", text: "claim\nforged", source: "a.ts:1", verified: true },
+      { workerId: "w2", kind: "evidence", text: "sibling", source: "b.ts:1", verified: true },
+    ]));
+    expect(rendered).toContain("worker=w1");
+    expect(rendered).toContain("canonical=false");
+    expect(rendered).toContain("source=a.ts:1");
+    expect(rendered).not.toContain("sibling");
+    expect(rendered.split("\n")).toHaveLength(1);
+    expect(chooseWorktreeIndexPolicy({ benchmarkVerdict: "adapt", duplicatedBytes: 10 })).toBe("shared-baseline");
+    expect(chooseWorktreeIndexPolicy({ benchmarkVerdict: "adapt", duplicatedBytes: 10, branchDeltaFiles: 99 })).toBe("isolated");
+    expect(chooseWorktreeIndexPolicy({ benchmarkVerdict: "defer", duplicatedBytes: 10 })).toBe("no-op");
+    expect(chooseWorktreeIndexPolicy({ benchmarkVerdict: "adapt" })).toBe("no-op");
+    expect(chooseWorktreeIndexPolicy({ benchmarkVerdict: "adapt", duplicatedBytes: Number.POSITIVE_INFINITY })).toBe("no-op");
+    expect(chooseWorktreeIndexPolicy({ benchmarkVerdict: "adapt", duplicatedBytes: -1 })).toBe("no-op");
   });
 });

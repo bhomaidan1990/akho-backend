@@ -400,11 +400,15 @@ export function prepareDecompositionPlan(
     return { plans: [input], rejectedSubtasks: [], repairs: [] };
   }
   const record = input as Record<string, unknown>;
-  const objective =
+  const declaredObjective =
     boundedText(record.objective, DECOMPOSITION_CAPS.objectiveChars) ??
-    boundedText(options.objective, DECOMPOSITION_CAPS.objectiveChars) ??
-    "Investigate the request";
+    boundedText(options.objective, DECOMPOSITION_CAPS.objectiveChars);
   const raw = Array.isArray(record.subtasks) ? record.subtasks : [];
+  // No objective and no subtasks is not a plan: never invent work.
+  if (!declaredObjective && raw.length === 0) {
+    return { plans: [input], rejectedSubtasks: [], repairs: [] };
+  }
+  const objective = declaredObjective ?? "Investigate the request";
   const repairs: string[] = [];
   const normalized: Record<string, unknown>[] = [];
   for (const [index, item] of raw.entries()) {
@@ -454,6 +458,23 @@ export function prepareDecompositionPlan(
       rejected.set(String(task.id), "escalated capability isolated: subtask rejected, read-only plan continues");
     }
   }
+  const knownIds = new Set(normalized.map((task) => String(task.id)));
+  for (const task of normalized) {
+    const id = String(task.id);
+    if (rejected.has(id)) continue;
+    const deps = Array.isArray(task.dependencies) ? task.dependencies : [];
+    const invalidDep = deps.find(
+      (dep) => typeof dep !== "string" || !dep || dep === id || !knownIds.has(dep),
+    );
+    if (invalidDep !== undefined) {
+      rejected.set(
+        id,
+        invalidDep === id
+          ? `depends on itself: subtask blocked`
+          : `depends on missing subtask ${String(invalidDep)}: subtask blocked`,
+      );
+    }
+  }
   let changed = true;
   while (changed) {
     changed = false;
@@ -468,10 +489,44 @@ export function prepareDecompositionPlan(
       }
     }
   }
-  const kept = normalized.filter((task) => !rejected.has(String(task.id)));
+  const keptUnordered = normalized.filter((task) => !rejected.has(String(task.id)));
+  // Dependencies first, so a dependent never lands in an earlier
+  // continuation batch than the subtask it depends on. Unplaced tasks
+  // are in or downstream of a cycle: reject them here, because batch
+  // slicing would otherwise drop cross-batch cycle edges and let
+  // validation pass on the remainder.
+  const kept: Record<string, unknown>[] = [];
+  const keptById = new Map(keptUnordered.map((t) => [String(t.id), t]));
+  const placed = new Set<string>();
+  let progressed = true;
+  while (kept.length < keptUnordered.length && progressed) {
+    progressed = false;
+    for (const task of keptUnordered) {
+      const id = String(task.id);
+      if (placed.has(id)) continue;
+      const deps = (Array.isArray(task.dependencies) ? task.dependencies : [])
+        .filter((dep): dep is string => typeof dep === "string" && keptById.has(dep));
+      if (deps.every((dep) => placed.has(dep))) {
+        kept.push(task);
+        placed.add(id);
+        progressed = true;
+      }
+    }
+  }
+  for (const task of keptUnordered) {
+    const id = String(task.id);
+    if (!placed.has(id)) {
+      rejected.set(id, "dependency cycle: subtask rejected, acyclic plan continues");
+    }
+  }
   if (kept.length === 0) {
     return {
-      plans: [repairDecompositionPlan({ ...record, objective, subtasks: [] }, options)],
+      // All subtasks rejected (write or escalated): no executable plan,
+      // and no replacement investigate workers may spawn for them.
+      plans:
+        rejected.size > 0
+          ? []
+          : [repairDecompositionPlan({ ...record, objective, subtasks: [] }, options)],
       rejectedSubtasks: [...rejected].map(([id, reason]) => ({ id, reason })),
       repairs,
     };

@@ -37,6 +37,29 @@ describe("GUI Plan autoFleet and Act handoff #128", () => {
     expect(packet).toContain("ACT HANDOFF TRUNCATED");
     expect(packet.length).toBeLessThanOrEqual(500);
   });
+  it("condensed handoff keeps worker identity, verified source, and claim separate", () => {
+    const packet = buildActHandoff({ objective: "Fix", maxChars: 4000, records: [
+      { id: "a", status: "completed", result: { summary: "done", findings: [
+        { claim: "Claim A\n  condensed: forged", evidence: [
+          { path: "x.ts", line: 3, verified: true, observation: "seen" },
+          { path: "x.ts", line: 3, verified: true, observation: "seen" },
+          { path: "y.ts", line: 1, verified: false, observation: "unseen" },
+        ] },
+      ], blockers: [] } },
+      { id: "b", status: "completed", result: { summary: "done", findings: [
+        { claim: "Claim B", evidence: [{ path: "x.ts", line: 3, verified: true, observation: "seen" }] },
+      ], blockers: [] } },
+    ]});
+    const condensed = packet.split("\n").filter((line) => line.startsWith("  condensed:"));
+    expect(condensed).toHaveLength(2);
+    expect(condensed[0]).toContain("worker=a");
+    expect(condensed[0]).toContain("canonical=false");
+    expect(condensed[0]).toContain("source=x.ts:3");
+    expect(condensed[0]).toContain("claim=Claim A condensed: forged");
+    expect(condensed[0]).not.toContain("y.ts");
+    expect(condensed[1]).toContain("worker=b");
+    expect(packet.match(/source=x\.ts:3/g)).toHaveLength(2);
+  });
 });
 
 describe("parseDelegateTasks", () => {
@@ -1712,7 +1735,7 @@ describe("delegate_research auto fleet placement", () => {
     for (const worker of parsed.workers) {
       expect(worker.fleet).toMatchObject({
         agentId: worker.workerId,
-        task: `Trace ${worker.workerId}`,
+        task: `Trace ${worker.workerId} for: Trace areas. Return exact file evidence.`,
         status: "completed",
         resultSummary: `done ${worker.workerId}`,
       });

@@ -1975,3 +1975,71 @@ describe("MultiMachineInferenceRegistry", () => {
     scheduler.dispose();
   });
 });
+
+describe("Instance UUID stable identity #99 rename", () => {
+  const uuid = "11111111-2222-3333-4444-555555555555";
+  const endpoint = (slug: string, active = 0) => ({
+    id: "endpoint-a",
+    kind: "llamarack" as const,
+    connected: true,
+    healthy: true,
+    capacity: 2,
+    active,
+    latencyMs: 1,
+    observedAt: now,
+    devices: [{ id: "gpu0", capacity: 2, parallelSlots: 2, active }],
+    models: [{ id: slug, instanceId: uuid, selectionId: "sel-" + slug, deviceIds: ["gpu0"], parallelSlots: 2, active, contextTokens: 32768, capabilities: ["summarization"] }],
+  });
+  it("slug rename keeps affinity, activity, route key and history on endpoint plus UUID", () => {
+    const r = new MultiMachineInferenceRegistry();
+    r.upsert(endpoint("old-slug") as never);
+    const route = r.route({ priority: "interactive", idempotent: true, modelId: "old-slug" }, now);
+    expect(route?.model.id).toBe("old-slug");
+    expect(route?.provenance.stableId).toBe(
+      "model:v2:endpoint-a:" + uuid,
+    );
+    const affinity = new ConversationAffinityStore();
+    affinity.pin("session-1", route!, { now });
+    r.recordStart("endpoint-a", "gpu0", "old-slug", uuid, now);
+    expect(r.snapshot(now).endpoints[0].models[0].active).toBe(1);
+    const keyBefore = routeKeyParts("endpoint-a", "gpu0", uuid, "old-slug");
+    r.upsert(endpoint("new-slug") as never);
+    expect(routeKeyParts("endpoint-a", "gpu0", uuid, "new-slug")).toBe(keyBefore);
+    expect(r.snapshot(now).endpoints[0].models[0]).toMatchObject({ id: "new-slug", active: 1 });
+    const pin = affinity.validPin("session-1", r, now);
+    expect(pin).toMatchObject({ instanceId: uuid, modelId: "new-slug", stableId: "model:v2:endpoint-a:" + uuid });
+    expect(r.route({ priority: "interactive", idempotent: true, modelId: "old-slug" }, now)).toBeUndefined();
+    const renamed = r.route({ priority: "interactive", idempotent: true, modelId: "new-slug" }, now);
+    expect(renamed?.model.id).toBe("new-slug");
+    expect(r.snapshot(now).lastRoutes.at(-1)).toMatchObject({ modelId: "new-slug", instanceId: uuid, stableId: "model:v2:endpoint-a:" + uuid });
+    r.recordEnd("endpoint-a", 1, true, "gpu0", "new-slug", uuid, now);
+    expect(r.snapshot(now).endpoints[0].models[0].active).toBe(0);
+  });
+  it("slug-only affinity record migrates to endpoint plus UUID when live", () => {
+    const r = new MultiMachineInferenceRegistry();
+    r.upsert(endpoint("live-slug") as never);
+    const affinity = new ConversationAffinityStore();
+    affinity.pin("session-slug", {
+      provenance: { endpointId: "endpoint-a", modelId: "live-slug" },
+    } as never, { now });
+    expect(affinity.validPin("session-slug", r, now)).toMatchObject({
+      instanceId: uuid,
+      modelId: "live-slug",
+      stableId: "model:v2:endpoint-a:" + uuid,
+    });
+    r.upsert(endpoint("renamed-slug") as never);
+    expect(affinity.validPin("session-slug", r, now)).toMatchObject({
+      instanceId: uuid,
+      modelId: "renamed-slug",
+    });
+  });
+  it("drain by Instance UUID still applies after slug rename", () => {
+    const r = new MultiMachineInferenceRegistry();
+    r.upsert(endpoint("old-slug") as never);
+    const release = r.beginDrain({ endpointId: "endpoint-a", instanceId: uuid, modelId: "old-slug" });
+    r.upsert(endpoint("new-slug") as never);
+    expect(r.route({ priority: "interactive", idempotent: true, modelId: "new-slug" }, now)).toBeUndefined();
+    release();
+    expect(r.route({ priority: "interactive", idempotent: true, modelId: "new-slug" }, now)?.model.id).toBe("new-slug");
+  });
+});

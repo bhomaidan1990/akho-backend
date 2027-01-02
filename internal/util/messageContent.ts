@@ -41,7 +41,7 @@ export function sanitizeAssistantText(text: string): string {
     // the first piece ended in a partial marker, this piece starts
     // with the rest of it.
     .replace(/^\/?CALLS\](?:[A-Za-z0-9_.-]*\])?/, "")
-    .replace(/^TOOL_CALLS\][A-Za-z0-9_.-]*\]/, "")
+    .replace(/^(?:TOOL_CALLS|OOL_CALLS|OL_CALLS|L_CALLS|_CALLS)\](?:[A-Za-z0-9_.-]*\])?/, "")
     .replace(/^tool\]/, "")
     // Partial marker at the end of a chunk or stored message.
     .replace(/\[\/?(?:T(?:O(?:O(?:L(?:_(?:C(?:A(?:L(?:L(?:S)?)?)?)?)?)?)?)?)?)?$/, "")
@@ -82,6 +82,11 @@ export function sanitizeAssistantText(text: string): string {
     const newline = out.indexOf("\n", cursor);
     return newline === -1 ? out.length : newline;
   };
+
+  // Fragment of a split [ARGS] marker at the start: drop its payload too.
+  if (out.startsWith("ARGS]")) {
+    out = out.slice(skipPayload("ARGS]".length));
+  }
 
   // A JSON value right after the marker is a tool-call payload only
   // when it carries a call identity, the same keys the streaming

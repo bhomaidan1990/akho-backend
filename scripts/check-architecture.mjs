@@ -152,6 +152,7 @@ const specifiersOf = (file) => {
   return specs;
 };
 const graph = new Map();
+const allGraph = new Map();
 for (const file of files) {
   if (file.startsWith("docs/") || file.includes("/docs/"))
     errors.push(
@@ -162,8 +163,10 @@ for (const file of files) {
   if (!/\.(ts|tsx|mts|js|mjs)$/.test(file)) continue;
   if (file.startsWith("vendor/")) continue;
   const edges = [];
+  const allEdges = [];
   for (const { spec, typeOnly } of specifiersOf(file)) {
     const target = resolveSpecifier(file, spec);
+    if (target) allEdges.push(target);
     if (target && !typeOnly) edges.push(target);
     if (!isArch(file)) continue;
     if (!target && spec.startsWith("."))
@@ -194,6 +197,7 @@ for (const file of files) {
       );
   }
   graph.set(file, edges);
+  allGraph.set(file, allEdges);
 }
 const cycleGroups = (nodes) => {
   let index = 0;
@@ -247,17 +251,20 @@ for (const group of allCycleGroups) {
     `NEW VIOLATION ${kind} (${group.length} files): ${group.join(" -> ")} (architecture cycles always fail, baseline cannot accept them)`,
   );
 }
-const legacyImporters = [...graph.entries()]
+const legacyImporters = [...allGraph.entries()]
   .filter(([file, edges]) => !legacy.some((dir) => file.startsWith(dir)) && edges.some((e) => legacy.some((dir) => e.startsWith(dir))))
   .map(([file]) => file)
+  .sort();
+const legacyFiles = files
+  .filter((file) => legacy.some((dir) => file.startsWith(dir)))
   .sort();
 const baselinePath = "scripts/architecture-baseline.json";
 if (process.env.ARCH_CHECK_WRITE_BASELINE === "1") {
   writeFileSync(
     baselinePath,
-    JSON.stringify({ legacyCycleGroups: baselineCycles, legacyImporters }, null, 2) + "\n",
+    JSON.stringify({ legacyCycleGroups: baselineCycles, legacyImporters, legacyFiles }, null, 2) + "\n",
   );
-  console.log(`architecture baseline written: ${baselineCycles.length} groups, ${legacyImporters.length} legacy importers`);
+  console.log(`architecture baseline written: ${baselineCycles.length} groups, ${legacyImporters.length} legacy importers, ${legacyFiles.length} legacy files`);
 }
 let trackedBaseline = [];
 try {
@@ -295,10 +302,62 @@ if (Array.isArray(trackedImporters)) {
     if (!currentSet.has(file))
       errors.push(`STALE BASELINE legacy importer no longer present ${file}: run ARCH_CHECK_WRITE_BASELINE=1 npm run check:architecture to ratchet down`);
 }
+let trackedLegacyFiles = null;
+try { trackedLegacyFiles = JSON.parse(readFileSync(baselinePath, "utf8")).legacyFiles; } catch {}
+if (Array.isArray(trackedLegacyFiles)) {
+  const trackedSet = new Set(trackedLegacyFiles);
+  for (const file of legacyFiles)
+    if (!trackedSet.has(file))
+      errors.push(`NEW VIOLATION legacy file ${file}: quarantined Continue surface grows, baseline is shrinking-only`);
+  const currentSet = new Set(legacyFiles);
+  for (const file of trackedLegacyFiles)
+    if (!currentSet.has(file))
+      errors.push(`STALE BASELINE legacy file no longer present ${file}: run ARCH_CHECK_WRITE_BASELINE=1 npm run check:architecture to ratchet down`);
+} else if (legacyFiles.length) {
+  errors.push(`NEW VIOLATION legacy surface untracked (${legacyFiles.length} files): run ARCH_CHECK_WRITE_BASELINE=1 npm run check:architecture to track deliberately`);
+}
+const gitText = (args) => {
+  try {
+    return execFileSync("git", args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+  } catch {
+    return "";
+  }
+};
+const baseRef =
+  process.env.ARCH_CHECK_BASE_REF ||
+  gitText(["merge-base", "HEAD", "origin/devel"]);
+const headRef = gitText(["rev-parse", "HEAD"]);
+const baseCommit = baseRef ? gitText(["rev-parse", baseRef + "^{commit}"]) : "";
+if (baseCommit && baseCommit !== headRef) {
+  let baseBaseline = null;
+  try {
+    baseBaseline = JSON.parse(
+      gitText(["show", baseCommit + ":" + baselinePath]),
+    );
+  } catch {}
+  if (baseBaseline) {
+    const growth = (label, current, base) => {
+      if (!Array.isArray(current) || !Array.isArray(base)) return;
+      const baseSet = new Set(base);
+      for (const entry of current)
+        if (!baseSet.has(entry))
+          errors.push(`BASELINE GROWTH ${label} ${entry}: baseline is shrinking-only against ${baseRef}, remove the new legacy surface instead of tracking it`);
+    };
+    growth("legacy importer", trackedImporters, baseBaseline.legacyImporters);
+    growth("legacy file", trackedLegacyFiles, baseBaseline.legacyFiles);
+    const cycleFiles = (groups) =>
+      Array.isArray(groups) ? groups.flat() : null;
+    growth(
+      "cycle group file",
+      cycleFiles(trackedBaseline),
+      cycleFiles(baseBaseline.legacyCycleGroups),
+    );
+  }
+}
 if (errors.length) {
   console.error(errors.join("\n"));
   process.exit(1);
 }
 console.log(
-  `architecture check PASS (${files.length} tracked files, ${baselineCycles.length} tracked baseline cycle groups, ${legacyImporters.length} legacy importers ratcheted)`,
+  `architecture check PASS (${files.length} tracked files, ${baselineCycles.length} tracked baseline cycle groups, ${legacyImporters.length} legacy importers ratcheted, ${legacyFiles.length} legacy files ratcheted)`,
 );

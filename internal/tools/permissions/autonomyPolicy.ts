@@ -12,9 +12,8 @@ export interface AutonomySettings {
 
 /**
  * Settings for a caller that supplied none. Fail closed: Manual, no
- * opt-in. (The GUI's own fresh-install default remains Smart in uiSlice;
- * this guards callers that forget to pass settings,
- * programmatic callers.)
+ * opt-in. This is the single backend autonomy default; callers that
+ * forget to pass settings get Manual, never a more permissive mode.
  */
 export const FAIL_CLOSED_AUTONOMY_SETTINGS: AutonomySettings = {
   mode: "manual",

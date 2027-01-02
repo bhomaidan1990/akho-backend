@@ -620,6 +620,29 @@ describe("review2 unforgeable grant and packet tool scope", () => {
     expect(() => issueDelegationGrant({ sessionId: "missing-session" })).toThrow(/no central registry/);
   });
 
+  it("permission resolver integration: session mode, user override, deny, ask, autonomous", () => {
+    const bind = (sessionId: string, extra: Record<string, unknown>) =>
+      bindSessionToolAuthorization(sessionId, {
+        permissionMode: "autonomous", autonomousOptedIn: true,
+        effectiveTools: ["delegate_research", "delegate_write"],
+        toolPolicies: { delegate_research: "allowedWithPermission", delegate_write: "allowedWithPermission" },
+        ...extra,
+      } as never);
+    bind("perm-chat", { sessionMode: "chat" });
+    expect(() => issueDelegationGrant({ sessionId: "perm-chat", capability: "delegate_write", capabilities: ["delegate_write"] })).toThrow(/disables delegate_write/);
+    bind("perm-chat-override", { sessionMode: "chat", toolModeAccess: { chat: ["read", "write"] } });
+    expect(issueDelegationGrant({ sessionId: "perm-chat-override", capability: "delegate_write", capabilities: ["delegate_write"] }).toolName).toBe("delegate_write");
+    bind("perm-deny", { sessionMode: "agent", permissionRules: [{ id: "r1", createdAt: 1, toolName: "delegate_research", decision: "deny" }] });
+    expect(() => issueDelegationGrant({ sessionId: "perm-deny" })).toThrow(/remembered-deny/);
+    bind("perm-manual", { sessionMode: "agent", permissionMode: "manual" });
+    expect(() => issueDelegationGrant({ sessionId: "perm-manual" })).toThrow(/requires approval/);
+    bind("perm-auto", { sessionMode: "agent" });
+    expect(issueDelegationGrant({ sessionId: "perm-auto" }).toolName).toBe("delegate_research");
+    bind("perm-inactive", { sessionMode: "agent", effectiveTools: [] });
+    expect(() => issueDelegationGrant({ sessionId: "perm-inactive" })).toThrow(/inactive/);
+    for (const s of ["perm-chat", "perm-chat-override", "perm-deny", "perm-manual", "perm-auto", "perm-inactive"]) forgetSessionToolAuthorization(s);
+  });
+
   it("empty packet scope denies read write list and delete at the tool boundary", async () => {
     const { createPacketFileAccess } = await import("./workerIsolation");
     const { guardWorkerPacketScope } = await import("../../subagents/toolExecutor");

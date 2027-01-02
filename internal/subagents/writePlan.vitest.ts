@@ -203,6 +203,19 @@ describe("write plan approval presentation", () => {
     expect(local.requiredApprovals).toEqual(["write-plan"]);
     expect(local.testExecution).toBe("blocked");
   });
+
+  it("unknown cost requires paid approval even for local origin", () => {
+    const unknown = buildWritePlanApprovalRequest({
+      plan: validation.plan,
+      order: validation.order,
+      planHash: validation.planHash,
+      totals: { ...validation.totals, costUsd: undefined },
+      modelTitle: "Local",
+      origin: "local",
+      testExecutionEnabled: false,
+    });
+    expect(unknown.requiredApprovals).toEqual(["write-plan", "paid-cloud"]);
+  });
 });
 
 describe("validateExclusiveWriteScopes", () => {

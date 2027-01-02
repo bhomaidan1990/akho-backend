@@ -31,11 +31,7 @@ test("every advertised built-in tool can be dispatched", async () => {
   const names = new Set(
     [...getBaseToolDefinitions(), ...advertised.flat()]
       .map((tool) => tool.function.name)
-      .filter(
-        (name) =>
-          name !== BuiltInToolNames.CallMcpTool &&
-          !CLIENT_TOOLS_IMPLS.includes(name as BuiltInToolNames),
-      ),
+      .filter((name) => name !== BuiltInToolNames.CallMcpTool),
   );
 
   const missing: string[] = [];
@@ -46,5 +42,9 @@ test("every advertised built-in tool can be dispatched", async () => {
   }
 
   expect(names).toContain(BuiltInToolNames.ViewRepoMap);
-  expect(missing).toEqual([]);
+  // Exact registry: advertised tools the server cannot dispatch must be
+  // precisely the declared client implementations, no drift either way.
+  expect(missing.sort()).toEqual(
+    CLIENT_TOOLS_IMPLS.filter((name) => names.has(name)).sort(),
+  );
 });

@@ -24,6 +24,8 @@ export interface ContextEvent {
   kind: "evidence" | "decision" | "open-task" | "transcript";
   text: string;
   source?: string;
+  verified?: boolean;
+  observation?: string;
 }
 
 export interface CondensationProjection {
@@ -42,14 +44,25 @@ export function condenseWorkerEvents(
   if (!Number.isSafeInteger(floorTokens) || floorTokens < 32768) {
     throw new Error("worker context floor must be at least 32768");
   }
+  if (!workerId.trim()) {
+    throw new Error("worker identity is required for condensation");
+  }
   const own = events.filter((event) => event.workerId === workerId);
-  const kept = own.filter((event) => event.kind !== "transcript");
+  const seen = new Set<string>();
+  const kept = own.filter((event) => {
+    if (event.kind === "transcript" || !event.text.trim()) return false;
+    if (event.kind === "evidence" && (event.verified !== true || !event.source?.trim())) return false;
+    const key = [event.kind, event.text, event.source ?? "", event.observation ?? ""].join("\0");
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
   return {
     workerId,
     canonical: false,
     floorTokens,
     kept,
-    droppedTranscripts: own.length - kept.length,
+    droppedTranscripts: own.filter((event) => event.kind === "transcript").length,
   };
 }
 
@@ -105,10 +118,17 @@ export function evaluateWorktreeIndexGate(
       reason: "stage-0 benchmark verdict missing, shared indexing not started",
     };
   }
-  const demonstrated =
-    (measurement.duplicatedBytes ?? 0) > 0 ||
-    (measurement.lockContentionMs ?? 0) > 0 ||
-    (measurement.staleResults ?? 0) > 0;
+  if (measurement.benchmarkVerdict === "defer") {
+    return {
+      verdict: "no-op",
+      reason: "stage-0 benchmark verdict is defer, shared indexing not started",
+    };
+  }
+  const values = [measurement.duplicatedBytes, measurement.lockContentionMs, measurement.staleResults];
+  if (values.some((value) => value !== undefined && (!Number.isFinite(value) || value < 0))) {
+    return { verdict: "no-op", reason: "invalid worktree index measurement, fails closed" };
+  }
+  const demonstrated = values.some((value) => (value ?? 0) > 0);
   if (!demonstrated) {
     return {
       verdict: "no-op",
@@ -117,8 +137,7 @@ export function evaluateWorktreeIndexGate(
   }
   return {
     verdict: "investigate",
-    reason:
-      "measured problem exists, compare shared baseline and isolated namespace",
+    reason: "measured problem exists, compare shared baseline and isolated namespace",
   };
 }
 
@@ -130,40 +149,28 @@ export function worktreeIndexIdentity(input: {
 }): string {
   const parts = [input.commonDir, input.worktreeId, input.branch, input.commit];
   if (parts.some((part) => !part.trim())) {
-    throw new Error(
-      "worktree identity requires common-dir, worktree, branch, commit",
-    );
+    throw new Error("worktree identity requires common-dir, worktree, branch, commit");
   }
   return parts.map((part) => encodeURIComponent(part)).join(":");
 }
 
-export const BACKLOG_GATES = {
-  openHandsCondensation104: {
-    status: "gated",
-    blocker:
-      "P3 backlog, no Belal promotion decision, no production condensation consumer named",
-    promotion:
-      "Belal promotes it, then wire condenseWorkerEvents as a non-canonical projection behind the existing context assembly with isolated worker histories preserved",
-  },
-  openCodePermissions105: {
-    status: "gated",
-    blocker:
-      "P3 backlog, no Belal promotion decision, central registry already owns authorization",
-    promotion:
-      "Belal promotes it, then map allow, ask, deny only as central registry policy inputs with user overrides winning and Autonomous zero per-call approval",
-  },
-  retrievalBenchmark106: {
-    status: "gated",
-    blocker:
-      "paired baseline versus prefetch model runs with identical model, prompt, revisions and acceptance tests have not been run, verdict pending",
-    promotion:
-      "run the 15 task manifest in context/retrieval/benchmark/manifest.json paired per task on a named model config, publish metrics by task type and adopt, adapt, or defer verdict in the issue",
-  },
-  worktreeIndexing110: {
-    status: "gated",
-    blocker:
-      "stage-0 benchmark verdict from 106 missing and no measured duplication, lock contention, or stale-result problem in parallel worktree indexing",
-    promotion:
-      "both gates measured, then evaluateWorktreeIndexGate returns investigate and shared baseline versus isolated namespace is implemented with linked-worktree identity tests",
-  },
-} as const;
+function oneLine(value: string, maxChars: number): string {
+  return value.replace(/\s+/g, " ").trim().slice(0, maxChars);
+}
+
+export function renderCondensedContext(projection: CondensationProjection): string {
+  return projection.kept.map((e) => [
+    "worker=" + oneLine(projection.workerId, 128),
+    "canonical=false",
+    "floor=" + projection.floorTokens,
+    e.kind + (e.kind === "evidence" ? " verified" : ""),
+    e.source ? "source=" + oneLine(e.source, 300) : "",
+    (e.kind === "evidence" ? "claim=" : "text=") + oneLine(e.text, 600),
+    e.observation ? "observation=" + oneLine(e.observation, 300) : "",
+  ].filter(Boolean).join(" ")).join("\n");
+}
+export function chooseWorktreeIndexPolicy(input: WorktreeIndexMeasurement & { branchDeltaFiles?: number }): "shared-baseline" | "isolated" | "no-op" {
+  if (input.branchDeltaFiles !== undefined && (!Number.isSafeInteger(input.branchDeltaFiles) || input.branchDeltaFiles < 0)) return "no-op";
+  if (evaluateWorktreeIndexGate(input).verdict !== "investigate") return "no-op";
+  return (input.branchDeltaFiles ?? 0) > 50 ? "isolated" : "shared-baseline";
+}

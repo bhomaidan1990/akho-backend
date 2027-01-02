@@ -117,14 +117,13 @@ export const PERMISSION_AUDIT_OUTCOMES: readonly PermissionAuditOutcome[] = [
 ];
 
 /**
- * Fail-closed mode sanitization for persisted/untrusted values: a missing
- * value keeps the historical Smart default, but any present-but-invalid
- * value (corrupt/tampered storage) degrades to Manual, never to a more
- * permissive mode.
+ * Fail-closed mode sanitization for persisted/untrusted values: the
+ * single backend default is Manual, matching autonomyPolicy. Missing
+ * or invalid values never degrade to a more permissive mode.
  */
 export function sanitizePermissionMode(value: unknown): PermissionMode {
   if (value === undefined || value === null) {
-    return "smart";
+    return "manual";
   }
   return (PERMISSION_MODES as readonly unknown[]).includes(value)
     ? (value as PermissionMode)
@@ -399,6 +398,7 @@ export function decidePermission(input: PermissionInput): PermissionDecision {
   const risk = classifyToolRisk(input.toolName, {
     isMcp: input.isMcp,
     readonly: input.readonly,
+    args: input.args,
   });
   const rules = input.rules ?? [];
   const decide = (
@@ -676,6 +676,7 @@ export function decideToolAuthorization(
       risk: classifyToolRisk(input.toolName, {
         isMcp: input.isMcp,
         readonly: input.readonly,
+        args: input.args,
       }),
       reason: "tool-mode-deny",
       autoApproved: false,

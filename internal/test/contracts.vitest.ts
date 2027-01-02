@@ -8,6 +8,8 @@ import { experimentalConfigYamlSchema } from "../config/yaml-schema/schemas/inde
 import { modelSchema } from "../config/yaml-schema/schemas/models.js";
 import { MessageIde } from "../protocol/messenger/messageIde.js";
 import { ReverseMessageIde } from "../protocol/messenger/reverseMessageIde.js";
+import { inferResolvedUriFromRelativePath } from "../util/ideUtils.js";
+import { findUriInDirs } from "../util/uri.js";
 import {
   countMessagesSinceSummary,
   resolveAutoCompactSettings,
@@ -384,5 +386,58 @@ describe("#133 auto-compact and compression", () => {
     expect(r.messages[0].content).toContain("verified evidence");
     expect(r.messages[1].content).toContain("re-expand reference");
     expect(r.messages[1].content.length).toBeLessThan(900);
+  });
+  it("explicit token budget also bounds recent tool outputs, evidence kept", () => {
+    const msgs: any[] = [
+      { role: "tool", content: "verified evidence file.ts:1 " + "x".repeat(5000) },
+      { role: "tool", content: "y ".repeat(3000) },
+    ];
+    const r = summarizeOldToolOutputs(msgs, { keepRecent: 4, maxTokens: 100 });
+    expect(r.messages[0].content).toContain("verified evidence");
+    expect(r.messages[0].content.length).toBeGreaterThan(5000);
+    expect(r.messages[1].content).toContain("re-expand reference");
+    expect(r.messages[1].content.length).toBeLessThan(900);
+  });
+});
+
+describe("#132 ambiguous relative path fails closed", () => {
+  const ide = (existing: string[], active?: string) => ({
+    getWorkspaceDirs: async () => ["file:///ws-a", "file:///ws-b"],
+    fileExists: async (uri: string) => existing.includes(uri),
+    getCurrentFile: async () => (active ? { path: active } : undefined),
+  }) as never;
+  it("rejects when the same relative path exists in two workspaces", async () => {
+    await expect(
+      inferResolvedUriFromRelativePath("src/app.ts", ide(["file:///ws-a/src/app.ts", "file:///ws-b/src/app.ts"])),
+    ).rejects.toThrow(/ambiguous/i);
+  });
+  it("rejects a new path with no unique workspace instead of first workspace", async () => {
+    await expect(
+      inferResolvedUriFromRelativePath("src/new.ts", ide([])),
+    ).rejects.toThrow(/ambiguous/i);
+  });
+  it("active file must match on a path segment boundary", async () => {
+    await expect(
+      inferResolvedUriFromRelativePath("app.ts", ide([], "file:///ws-a/src/xapp.ts")),
+    ).rejects.toThrow(/ambiguous/i);
+    await expect(
+      inferResolvedUriFromRelativePath("app.ts", ide([], "file:///ws-a/src/app.ts")),
+    ).resolves.toBe("file:///ws-a/src/app.ts");
+  });
+  it("single workspace still resolves a new path", async () => {
+    await expect(
+      inferResolvedUriFromRelativePath("src/new.ts", ide([]), ["file:///only"]),
+    ).resolves.toBe("file:///only/src/new.ts");
+  });
+});
+
+describe("#132 nested URI root", () => {
+  it("longest matching root owns the file", () => {
+    const r = findUriInDirs("file:///workspace/project1/src/file.ts", [
+      "file:///workspace",
+      "file:///workspace/project1",
+    ]);
+    expect(r.foundInDir).toBe("file:///workspace/project1");
+    expect(r.relativePathOrBasename).toBe("src/file.ts");
   });
 });

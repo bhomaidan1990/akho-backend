@@ -349,6 +349,302 @@ describe("production PlanAct caller", () => {
   });
 });
 
+describe("crash recovery without duplicate side effects", () => {
+  const claim = (
+    journal: WorkerJournal,
+    runId: string,
+    key: string,
+    claimedAt?: number,
+  ) =>
+    journal.append({
+      runId,
+      attempt: 1,
+      type: "dispatch_claim",
+      payload: {
+        idempotencyKey: key,
+        planExecution: true,
+        planVersion: 1,
+        runRef: runId,
+        ...(claimedAt === undefined ? {} : { claimedAt }),
+      },
+    });
+  const state = (
+    journal: WorkerJournal,
+    runId: string,
+    id: string,
+    status: string,
+  ) =>
+    journal.append({
+      runId,
+      workerId: id,
+      attempt: 1,
+      type: "worker_state",
+      payload: {
+        planExecution: true,
+        status,
+        record: {
+          id,
+          objective: `Objective ${id}`,
+          status,
+          attempt: 1,
+          usage: { contextTokens: 0, toolCalls: 0, tokens: 0, wallMs: 0 },
+          repairTurns: 0,
+          ...(status === "completed"
+            ? {
+                result: {
+                  taskId: id,
+                  schemaVersion: 1,
+                  status: "completed",
+                  summary: `done-${id}`,
+                  findings: [
+                    {
+                      claim: `claim-${id}`,
+                      evidence: [
+                        {
+                          path: `${id}.ts`,
+                          line: 3,
+                          observation: `evidence-${id}`,
+                          verified: true,
+                        },
+                      ],
+                    },
+                  ],
+                  filesRead: [`${id}.ts`],
+                  blockers: [],
+                },
+              }
+            : {}),
+        },
+      },
+    });
+
+  it("stale claim-only crash recovers once, fresh claim stays fenced", async () => {
+    const stale = tempJournal();
+    claim(stale.journal, "run-stale", "plan:stale", Date.now() - 10 * 60_000);
+    const recovered = recordingRunner();
+    const retry = createPlanActCaller(
+      new PlanExecutionService({ journal: stale.journal }),
+    ).submit({
+      planInput: decompositionPlan(),
+      runSubtask: recovered.runner,
+      idempotencyKey: "plan:stale",
+      runId: "run-stale-retry",
+      planVersion: 1,
+    });
+    expect(retry.duplicate).toBe(false);
+    const retryResult = await retry.promise;
+    expect(recovered.calls.map((call) => call.id)).toEqual(["a", "b", "c"]);
+    expect(retryResult.records.map((entry) => entry.status)).toEqual([
+      "completed",
+      "completed",
+      "completed",
+    ]);
+    const again = recordingRunner();
+    const duplicate = createPlanActCaller(
+      new PlanExecutionService({ journal: new WorkerJournal(stale.dir) }),
+    ).submit({
+      planInput: decompositionPlan(),
+      runSubtask: again.runner,
+      idempotencyKey: "plan:stale",
+      runId: "run-stale-retry",
+      planVersion: 1,
+    });
+    expect(duplicate.duplicate).toBe(true);
+    await duplicate.promise;
+    expect(again.calls).toEqual([]);
+
+    const fresh = tempJournal();
+    claim(fresh.journal, "run-fresh", "plan:fresh", Date.now());
+    const fenced = recordingRunner();
+    const blocked = createPlanActCaller(
+      new PlanExecutionService({ journal: fresh.journal }),
+    ).submit({
+      planInput: decompositionPlan(),
+      runSubtask: fenced.runner,
+      idempotencyKey: "plan:fresh",
+      runId: "run-fresh",
+      planVersion: 1,
+    });
+    expect(blocked.duplicate).toBe(true);
+    const blockedResult = await blocked.promise;
+    expect(fenced.calls).toEqual([]);
+    expect(blockedResult.records.map((entry) => entry.status)).toEqual([
+      "blocked",
+      "blocked",
+      "blocked",
+    ]);
+  });
+
+  it("journal failure before dispatch leaves the claim retryable after restart", async () => {
+    const { journal, dir } = tempJournal();
+    const original = journal.recordPlanVersion.bind(journal);
+    let failOnce = true;
+    journal.recordPlanVersion = ((input: never) => {
+      if (failOnce) {
+        failOnce = false;
+        throw new Error("disk full");
+      }
+      return original(input);
+    }) as typeof journal.recordPlanVersion;
+    const first = recordingRunner();
+    expect(() =>
+      createPlanActCaller(new PlanExecutionService({ journal })).submit({
+        planInput: decompositionPlan(),
+        runSubtask: first.runner,
+        idempotencyKey: "plan:journal",
+        runId: "run-journal",
+        planVersion: 1,
+      }),
+    ).toThrow(/journal unavailable before dispatch/);
+    expect(first.calls).toEqual([]);
+    const restarted = recordingRunner();
+    const retry = createPlanActCaller(
+      new PlanExecutionService({ journal: new WorkerJournal(dir) }),
+    ).submit({
+      planInput: decompositionPlan(),
+      runSubtask: restarted.runner,
+      idempotencyKey: "plan:journal",
+      runId: "run-journal-retry",
+      planVersion: 1,
+    });
+    expect(retry.duplicate).toBe(false);
+    await retry.promise;
+    expect(restarted.calls.map((call) => call.id)).toEqual(["a", "b", "c"]);
+  });
+
+  it("same idempotency key bound to a different plan fails closed in memory and after restart", async () => {
+    const { journal, dir } = tempJournal();
+    const service = new PlanExecutionService({ journal });
+    const { runner, calls } = recordingRunner();
+    await service.submit({
+      planInput: decompositionPlan(),
+      runSubtask: runner,
+      idempotencyKey: "plan:identity",
+      runId: "run-identity",
+      planVersion: 1,
+    }).promise;
+    const changed = { ...decompositionPlan(), objective: "Different work" };
+    expect(() =>
+      service.submit({
+        planInput: changed,
+        runSubtask: runner,
+        idempotencyKey: "plan:identity",
+        runId: "run-identity-2",
+        planVersion: 1,
+      }),
+    ).toThrow(/different plan/);
+    expect(() =>
+      new PlanExecutionService({ journal: new WorkerJournal(dir) }).submit({
+        planInput: changed,
+        runSubtask: runner,
+        idempotencyKey: "plan:identity",
+        runId: "run-identity-2",
+        planVersion: 1,
+      }),
+    ).toThrow(/different plan/);
+    expect(calls.map((call) => call.id)).toEqual(["a", "b", "c"]);
+  });
+
+  it("crash during verification blocks unknown work, crash after verification returns existing records", async () => {
+    const during = tempJournal();
+    claim(during.journal, "run-verify", "plan:verify");
+    state(during.journal, "run-verify", "a", "completed");
+    state(during.journal, "run-verify", "b", "verifying");
+    state(during.journal, "run-verify", "c", "running");
+    const duringRunner = recordingRunner();
+    const duringResult = await createPlanActCaller(
+      new PlanExecutionService({ journal: during.journal }),
+    ).submit({
+      planInput: decompositionPlan(),
+      runSubtask: duringRunner.runner,
+      idempotencyKey: "plan:verify",
+      runId: "run-verify",
+      planVersion: 1,
+    }).promise;
+    expect(duringRunner.calls).toEqual([]);
+    expect(duringResult.records.map((entry) => entry.status)).toEqual([
+      "completed",
+      "blocked",
+      "blocked",
+    ]);
+
+    const after = tempJournal();
+    claim(after.journal, "run-verified", "plan:verified");
+    for (const id of ["a", "b", "c"])
+      state(after.journal, "run-verified", id, "completed");
+    const afterRunner = recordingRunner();
+    const afterSubmission = createPlanActCaller(
+      new PlanExecutionService({ journal: new WorkerJournal(after.dir) }),
+    ).submit({
+      planInput: decompositionPlan(),
+      runSubtask: afterRunner.runner,
+      idempotencyKey: "plan:verified",
+      runId: "run-verified",
+      planVersion: 1,
+    });
+    expect(afterSubmission.duplicate).toBe(true);
+    const afterResult = await afterSubmission.promise;
+    expect(afterRunner.calls).toEqual([]);
+    expect(afterResult.records.map((entry) => entry.status)).toEqual([
+      "completed",
+      "completed",
+      "completed",
+    ]);
+    expect(afterResult.synthesis?.status).toBe("completed");
+  });
+
+  it("settled payload alone restores the existing execution after restart", async () => {
+    const { journal, dir } = tempJournal();
+    claim(journal, "run-settled", "plan:settled");
+    journal.append({
+      runId: "run-settled",
+      attempt: 1,
+      type: "worker_state",
+      payload: {
+        planExecution: true,
+        planExecutionSettled: true,
+        status: "settled",
+        workers: ["a", "b", "c"].map((id) => ({
+          workerId: id,
+          status: "completed",
+          attempt: 1,
+          objective: `Objective ${id}`,
+          result: {
+            taskId: id,
+            schemaVersion: 1,
+            status: "completed",
+            summary: `done-${id}`,
+            findings: [],
+            filesRead: [`${id}.ts`],
+            blockers: [],
+          },
+          usage: { contextTokens: 1, toolCalls: 1, tokens: 2, wallMs: 3 },
+          repairTurns: 0,
+        })),
+      },
+    });
+    const { runner, calls } = recordingRunner();
+    const submission = createPlanActCaller(
+      new PlanExecutionService({ journal: new WorkerJournal(dir) }),
+    ).submit({
+      planInput: decompositionPlan(),
+      runSubtask: runner,
+      idempotencyKey: "plan:settled",
+      runId: "run-settled",
+      planVersion: 1,
+    });
+    expect(submission.duplicate).toBe(true);
+    const result = await submission.promise;
+    expect(calls).toEqual([]);
+    expect(result.records.map((entry) => entry.status)).toEqual([
+      "completed",
+      "completed",
+      "completed",
+    ]);
+    expect(result.records[0].result?.summary).toBe("done-a");
+  });
+});
+
 describe("planner executor packet consumer", () => {
   const identity = (role: "planner" | "executor", modelId: string) => ({
     role,

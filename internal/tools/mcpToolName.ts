@@ -49,6 +49,8 @@ export function closestMcpToolName(
   available: readonly string[],
 ): string | undefined {
   const wanted = requested.trim().toLowerCase().slice(0, MAX_TOOL_NAME_CHARS);
+  // Short names are too ambiguous to suggest a different tool; an exact
+  // configured match below still returns itself.
   if (!wanted) return undefined;
   let best: { name: string; distance: number } | undefined;
   for (const name of new Set(available)) {
@@ -58,7 +60,7 @@ export function closestMcpToolName(
     const distance = editDistance(wanted, candidate);
     if (!best || distance < best.distance) best = { name, distance };
   }
-  if (!best) return undefined;
+  if (!best || wanted.length < 5) return undefined;
   const threshold = Math.max(2, Math.floor(wanted.length / 3));
   return best.distance <= threshold ? best.name : undefined;
 }

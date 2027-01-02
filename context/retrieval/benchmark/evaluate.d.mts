@@ -53,6 +53,7 @@ export type RetrievalRunMetricsSummary = Record<
 
 export interface RetrievalAlternativeComparison {
   queries: number;
+  verdict: "adopt" | "adapt" | "defer";
   baseline: RetrievalBenchmarkSummary;
   candidate: RetrievalBenchmarkSummary;
   delta: {

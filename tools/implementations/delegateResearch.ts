@@ -8,6 +8,7 @@ import {
   prepareDecompositionPlan,
   validateDecompositionPlan,
 } from "../../internal/subagents/decompositionPlan";
+import { condenseWorkerEvents, renderCondensedContext } from "../../modules/context/backlogEvaluation";
 import { appendSessionLog } from "../../util/sessionLog";
 import { deriveOrchestrationAvailability } from "../../internal/subagents/orchestrationAvailability";
 import {
@@ -298,26 +299,29 @@ export function buildActHandoff(args: {
     toolsCalled?: string[];
   }>;
 }): string {
+  const oneLine = (value: string) => value.replace(/\s+/g, " ").trim();
   const lines = [
     "Act handoff packet (fresh Act session, accumulated Plan evidence, untrusted worker output):",
-    `Objective: ${args.objective}`,
+    `Objective: ${oneLine(args.objective)}`,
   ];
   for (const record of args.records.filter((r) => r.status !== "completed")) {
-    lines.push(`open/blocked: ${record.id} [${record.status}] ${(record.result?.blockers ?? []).join("; ")}`);
+    lines.push(`open/blocked: ${oneLine(record.id)} [${oneLine(record.status)}] ${(record.result?.blockers ?? []).map(oneLine).join("; ")}`);
   }
   for (const record of args.records) {
-    lines.push(`- ${record.id} [${record.status}] ${record.result?.summary ?? ""}`);
-    if (record.result?.filesRead?.length) lines.push(`  filesRead: ${record.result.filesRead.join(", ")}`);
-    if (record.toolsCalled?.length) lines.push(`  toolsCalled: ${record.toolsCalled.join(", ")}`);
+    lines.push(`- ${oneLine(record.id)} [${oneLine(record.status)}] ${oneLine(record.result?.summary ?? "")}`);
+    if (record.result?.filesRead?.length) lines.push(`  filesRead: ${record.result.filesRead.map(oneLine).join(", ")}`);
+    if (record.toolsCalled?.length) lines.push(`  toolsCalled: ${record.toolsCalled.map(oneLine).join(", ")}`);
     for (const finding of record.result?.findings ?? []) {
-      lines.push(`  finding: ${finding.claim}`);
+      lines.push(`  finding: ${oneLine(finding.claim)}`);
       for (const evidence of finding.evidence ?? []) {
-        lines.push(`  evidence ${evidence.verified === true ? "verified" : "unverified"}: ${evidence.path}${evidence.line ? `:${evidence.line}` : ""} ${(evidence.observation ?? "").slice(0, 300)}`);
+        lines.push(`  evidence ${evidence.verified === true ? "verified" : "unverified"}: ${oneLine(evidence.path)}${evidence.line ? `:${evidence.line}` : ""} ${oneLine((evidence.observation ?? "").slice(0, 300))}`);
       }
     }
-    for (const blocker of record.result?.blockers ?? []) lines.push(`  blocker: ${blocker}`);
-    if (record.decisionReason) lines.push(`  decision: ${record.decisionReason}`);
-    if (record.status !== "completed") lines.push(`  open: ${record.id} is ${record.status}, do not present as completed`);
+    for (const blocker of record.result?.blockers ?? []) lines.push(`  blocker: ${oneLine(blocker)}`);
+    if (record.decisionReason) lines.push(`  decision: ${oneLine(record.decisionReason)}`);
+    const condensed = renderCondensedContext(condenseWorkerEvents(record.id, (record.result?.findings ?? []).flatMap((f) => (f.evidence ?? []).filter((e) => e.path?.trim() && f.claim?.trim()).map((e) => ({ workerId: record.id, kind: "evidence" as const, text: f.claim, source: e.path + (e.line ? ":" + e.line : ""), verified: e.verified === true, observation: e.observation })))));
+    if (condensed) lines.push("  condensed: " + condensed.split("\n").join("; "));
+    if (record.status !== "completed") lines.push(`  open: ${oneLine(record.id)} is ${oneLine(record.status)}, do not present as completed`);
   }
   const text = lines.join("\n");
   const maxChars = Math.max(500, Math.floor(args.maxChars));
@@ -1545,7 +1549,45 @@ function mergeContinuationItems(
   toolCallId: string | undefined,
 ): ContextItem[] {
   const snapshots = batches.map(parseSnapshotItems).filter(Boolean) as Record<string, unknown>[];
-  if (snapshots.length === 0) return batches[0] ?? [];
+  if (snapshots.length === 0) {
+    if (rejected.length === 0) return batches[0] ?? [];
+    const notice = `Decomposition plan rejected, falling back to the single-agent path. No workers started. Rejected isolated subtasks: ${rejected.map((t) => `${t.id} (${t.reason})`).join("; ")}`;
+    return [
+      {
+        name: "Delegate Research",
+        description:
+          "Decomposition fallback. Continue as a single agent and tell the user why no workers started.",
+        content: JSON.stringify({
+          toolCallId,
+          workers: rejected.map((item) => ({
+            workerId: item.id,
+            subtaskId: item.id,
+            attempt: 1,
+            title: item.id,
+            status: "blocked",
+            modelTitle: "Not assigned",
+            modelLocation: "Not assigned",
+            elapsedMs: 0,
+            tokensUsed: 0,
+            contextTokens: 0,
+            toolsAllowed: [],
+            toolsCalled: [],
+            validationFailures: 0,
+            waitingReason: item.reason,
+            decisionReason: item.reason,
+            result: emptyWorkerResult("blocked", item.reason, [item.reason]),
+            mode: "read",
+          })),
+          status: "blocked",
+          synthesis: notice,
+          mode: "single-agent",
+          notice,
+          workersStarted: 0,
+          rejectedSubtasks: rejected,
+        }),
+      },
+    ];
+  }
   const workers = snapshots.flatMap((snap) =>
     Array.isArray(snap.workers) ? snap.workers : [],
   ) as Record<string, unknown>[];

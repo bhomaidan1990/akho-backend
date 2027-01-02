@@ -212,6 +212,7 @@ describe("retrieval benchmark evaluator", () => {
     expect(result.prefetch!.baseline.hits).toBe(2);
     expect(result.prefetch!.candidate.hits).toBe(1);
     expect(result.prefetch!.delta.hitRate).toBe(-0.5);
+    expect(result.prefetch!.verdict).toBe("defer");
     expect(result.prefetch!.downstreamTaskSuccess.baseline.rate).toBe(1);
     expect(result.prefetch!.downstreamTaskSuccess.candidate.rate).toBe(0.5);
     expect(result.prefetch!.runMetrics.inputTokens).toMatchObject({
@@ -224,6 +225,23 @@ describe("retrieval benchmark evaluator", () => {
     expect(result.perTaskType.bugfix.prefetch).toBeNull();
     expect(result.xerj).toBeNull();
     expect(result.listwise.hits).toBe(2);
+  });
+
+  it("verdict requires paired coverage and no mrr, recall, or task success regression", () => {
+    const arm = (cases: Array<Record<string, unknown>>) => evaluateRetrievalCases(cases as never, 5).prefetch!.verdict;
+    const base = { expectedPaths: ["src/a.ts", "src/b.ts"], baselinePaths: ["src/a.ts"], selectedPaths: ["src/a.ts"] };
+    expect(arm([{ ...base, prefetchPaths: ["src/a.ts"] }])).toBe("adapt");
+    expect(arm([{ ...base, baselinePaths: ["src/a.ts", "src/b.ts"], prefetchPaths: ["src/x.ts", "src/a.ts"] }])).toBe("defer");
+    expect(arm([
+      { ...base, baselinePaths: [], prefetchPaths: ["src/a.ts", "src/b.ts"], baselineTaskSuccess: true, prefetchTaskSuccess: false },
+    ])).toBe("adapt");
+    expect(arm([
+      { ...base, baselinePaths: [], prefetchPaths: ["src/a.ts", "src/b.ts"], baselineTaskSuccess: false, prefetchTaskSuccess: true },
+    ])).toBe("adopt");
+    expect(arm([
+      { ...base, baselinePaths: [], prefetchPaths: ["src/a.ts", "src/b.ts"] },
+      { ...base },
+    ])).toBe("defer");
   });
 
   it("validates optional prefetch and XERJ result arms", () => {
@@ -295,9 +313,9 @@ import manifest from "./manifest.json";
 import { validateBenchmarkManifest } from "./evaluate.mjs";
 
 describe("benchmark manifest #106", () => {
-  it("has 15 pinned tasks across required types, runs NOT RUN", () => {
+  it("has 15 pinned tasks across required types, verdict adapt", () => {
     const res = validateBenchmarkManifest(manifest as any);
     expect(res.tasks).toBe(15);
-    expect((manifest as any).status).toMatch(/NOT RUN/);
+    expect((manifest as any).status).toMatch(/verdict adapt/);
   });
 });

@@ -1880,6 +1880,9 @@ export class SubagentOrchestrator {
       if (!allowlist.includes(name)) {
         return `Blocked: tool "${name}" is not available to this worker. Allowed tools: ${allowlist.join(", ")}, ${SUBMIT_RESULT_TOOL_NAME}. Record this as a blocker if it prevents the task.`;
       }
+      if (this.deps.fence && !this.deps.fence()) {
+        throw new WorkerAborted();
+      }
       let operation: ReturnType<WorkerJournal["recordOperation"]> | undefined;
       let journalError: string | undefined;
       if (this.deps.journal) {
@@ -1905,15 +1908,15 @@ export class SubagentOrchestrator {
             state.controller.signal,
           ),
         );
+        if (state.controller.signal.aborted || (this.deps.fence && !this.deps.fence())) {
+          throw new WorkerAborted();
+        }
         if (operation) {
           try {
             this.deps.journal?.finishOperation(operation, true);
           } catch {
             // Degraded health is reported on next emit.
           }
-        }
-        if (state.controller.signal.aborted) {
-          throw new WorkerAborted();
         }
         if (!toolOutputFailed(output)) {
           if ((EVIDENCE_TOOL_NAMES as readonly string[]).includes(name)) {
@@ -1981,7 +1984,7 @@ export class SubagentOrchestrator {
         }
         return output;
       } catch (error) {
-        if (state.controller.signal.aborted) {
+        if (state.controller.signal.aborted || (this.deps.fence && !this.deps.fence())) {
           throw new WorkerAborted();
         }
         return `Tool error: ${redactSecrets(error instanceof Error ? error.message : String(error)).slice(0, 1000)}`;
@@ -2784,6 +2787,13 @@ export class SubagentOrchestrator {
               "Run timeout reached. Narrow the task and retry.",
             ]),
             "Worker timed out.",
+          );
+        } else if (this.deps.fence && !this.deps.fence() && !state.controller.signal.aborted) {
+          this.finish(
+            state,
+            snapshot,
+            "unknown",
+            emptyWorkerResult("blocked", "Worker lease expired without heartbeat; outcome unknown, never completed.", ["Worker lease expired without heartbeat; outcome unknown, never completed."]),
           );
         } else {
           this.finish(
