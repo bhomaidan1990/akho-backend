@@ -10,7 +10,7 @@ export const TERMINAL_STATUSES: ReadonlySet<ExecutionStatus> = new Set([
 const ALLOWED: Record<ExecutionStatus, ExecutionStatus[]> = {
   pending: ["running", "blocked", "cancelled"],
   running: ["verifying", "blocked", "failed", "unknown", "cancelled"],
-  verifying: ["completed", "blocked", "failed", "unknown"],
+  verifying: ["completed", "blocked", "failed"],
   unknown: ["verifying", "blocked", "failed"],
   completed: [],
   blocked: [],

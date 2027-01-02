@@ -61,7 +61,7 @@ describe("shouldAutoCompact", () => {
         historyLength: 20,
         messagesSinceSummary: 1,
       }),
-    ).toBe(false);
+    ).toBe(true);
     expect(
       shouldAutoCompact({
         contextPercentage: 0.99,
@@ -78,15 +78,49 @@ describe("shouldAutoCompact", () => {
         messagesSinceSummary: 20,
       }),
     ).toBe(false);
+    expect(
+      shouldAutoCompact({
+        contextPercentage: undefined,
+        estimatedTokens: 32000,
+        effectiveWindowTokens: 32768,
+        settings,
+        historyLength: 3,
+        messagesSinceSummary: 1,
+      }),
+    ).toBe(true);
   });
 });
 
 describe("window change recompute", () => {
   it("recomputes against current window, stale stored percent ignored", () => {
     const settings = resolveAutoCompactSettings(undefined);
-    expect(shouldAutoCompact({ contextPercentage: 0.1, usedTokens: 9000, currentWindow: 10000, settings, historyLength: 20, messagesSinceSummary: 20 })).toBe(true);
-    expect(shouldAutoCompact({ contextPercentage: 0.99, usedTokens: 1000, currentWindow: 10000, settings, historyLength: 20, messagesSinceSummary: 20 })).toBe(false);
-    expect(effectiveContextPercentage({ storedPercentage: 0.99, storedWindow: 8000, currentWindow: 32000 })).toBeUndefined();
+    expect(
+      shouldAutoCompact({
+        contextPercentage: 0.1,
+        usedTokens: 9000,
+        currentWindow: 10000,
+        settings,
+        historyLength: 20,
+        messagesSinceSummary: 20,
+      }),
+    ).toBe(true);
+    expect(
+      shouldAutoCompact({
+        contextPercentage: 0.99,
+        usedTokens: 1000,
+        currentWindow: 10000,
+        settings,
+        historyLength: 20,
+        messagesSinceSummary: 20,
+      }),
+    ).toBe(false);
+    expect(
+      effectiveContextPercentage({
+        storedPercentage: 0.99,
+        storedWindow: 8000,
+        currentWindow: 32000,
+      }),
+    ).toBeUndefined();
   });
 });
 
@@ -150,6 +184,31 @@ describe("summarizeOldToolOutputs", () => {
     expect(contents[4]).toBe(messages[4].content);
     // input untouched (history keeps originals)
     expect((messages[1].content as string).length).toBeGreaterThan(5000);
+  });
+
+  it("preserves context-required and verified evidence outputs", () => {
+    const evidence = {
+      ...tool("evidence", 5000),
+      metadata: { contextRequired: true },
+    } as ChatMessage;
+    const verified = {
+      role: "tool",
+      content: "verified evidence " + "y".repeat(5000),
+      toolCallId: "verified",
+    } as ChatMessage;
+    const result = summarizeOldToolOutputs(
+      [
+        evidence,
+        verified,
+        tool("a", 5000),
+        tool("b", 5000),
+        tool("c", 5000),
+        tool("d", 5000),
+      ],
+      { keepRecent: 2, maxChars: 1200 },
+    );
+    expect(result.messages[0]).toBe(evidence);
+    expect(result.messages[1]).toBe(verified);
   });
 
   it("is a no-op when there are few tool outputs", () => {
