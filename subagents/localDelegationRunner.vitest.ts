@@ -173,6 +173,7 @@ describe("local delegation plan runner", () => {
     const events: any[] = [];
     let current = true;
     const callTool = vi.fn(async (tool: string) => {
+      if (tool === "list_backends") return { backends: [{ name: "test" }] };
       if (tool === "spawn_task") { current = false; return { task_id: "ext-orphan" }; }
       if (tool === "cancel_task") throw new Error("cancel failed");
       return { state: "completed", result: "Short summary" };
