@@ -896,6 +896,10 @@ export interface IDE {
 
   writeFile(path: string, contents: string): Promise<void>;
 
+  writeManagedPlanFile?(path: string, contents: string): Promise<void>;
+
+  deleteManagedPlanFile?(path: string): Promise<void>;
+
   removeFile(path: string): Promise<void>;
 
   /**

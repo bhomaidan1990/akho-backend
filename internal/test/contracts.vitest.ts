@@ -140,6 +140,67 @@ describe("shared IDE protocol adapter contracts", () => {
     expect(received).toEqual([["ollama serve", options]]);
   });
 
+  it("maps managed plan writes and deletes to the declared protocol payload", async () => {
+    const calls: unknown[] = [];
+    const ide = new MessageIde(
+      (async (type: string, data: unknown) => {
+        calls.push([type, data]);
+      }) as never,
+      (() => undefined) as never,
+    );
+    await ide.writeManagedPlanFile(
+      ".continue/plans/plan-1/PLAN.md",
+      "# Plan\n",
+    );
+    expect(calls).toEqual([
+      [
+        "writeManagedPlanFile",
+        { path: ".continue/plans/plan-1/PLAN.md", contents: "# Plan\n" },
+      ],
+    ]);
+    const handlers = new Map<string, (data: unknown) => unknown>();
+    const received: unknown[] = [];
+    new ReverseMessageIde(
+      ((type: string, handler: (data: unknown) => unknown) =>
+        handlers.set(type, handler)) as never,
+      {
+        writeManagedPlanFile: async (...args: unknown[]) =>
+          void received.push(args),
+        deleteManagedPlanFile: async (...args: unknown[]) =>
+          void received.push(args),
+      } as never,
+    );
+    await handlers.get("writeManagedPlanFile")?.({
+      data: { path: ".continue/plans/.gitignore", contents: "*\n" },
+    });
+    expect(received).toEqual([[".continue/plans/.gitignore", "*\n"]]);
+    await ide.deleteManagedPlanFile(".continue/plans/plan-1/PLAN.md");
+    expect(calls[1]).toEqual([
+      "deleteManagedPlanFile",
+      { path: ".continue/plans/plan-1/PLAN.md" },
+    ]);
+    await handlers.get("deleteManagedPlanFile")?.({
+      data: { path: ".continue/plans/plan-1/PLAN.md" },
+    });
+    expect(received[1]).toEqual([".continue/plans/plan-1/PLAN.md"]);
+    const unavailable = new Map<string, (data: unknown) => unknown>();
+    new ReverseMessageIde(
+      ((type: string, handler: (data: unknown) => unknown) =>
+        unavailable.set(type, handler)) as never,
+      {} as never,
+    );
+    expect(() =>
+      unavailable.get("writeManagedPlanFile")?.({
+        data: { path: ".continue/plans/.gitignore", contents: "*\n" },
+      }),
+    ).toThrow(/not available/);
+    expect(() =>
+      unavailable.get("deleteManagedPlanFile")?.({
+        data: { path: ".continue/plans/plan-1/PLAN.md" },
+      }),
+    ).toThrow(/not available/);
+  });
+
   it("has a responder for every request MessageIde sends", async () => {
     const requested = new Set<string>();
     const ide = new MessageIde(
