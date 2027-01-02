@@ -340,12 +340,12 @@ async function main() {
         "| " +
           name +
           " | " +
-          metrics.baselineMean.toFixed(2) +
+          metrics.baselineMean.toFixed(name === "billedUsd" ? 6 : 2) +
           " | " +
-          metrics.candidateMean.toFixed(2) +
+          metrics.candidateMean.toFixed(name === "billedUsd" ? 6 : 2) +
           " | " +
           (metrics.deltaMean >= 0 ? "+" : "") +
-          metrics.deltaMean.toFixed(2) +
+          metrics.deltaMean.toFixed(name === "billedUsd" ? 6 : 2) +
           " | " +
           metrics.evaluated +
           " |",
