@@ -26,7 +26,7 @@ export interface DelegationRequest {
   requiredJsonKeys?: string[];
   maxTokens?: number;
   temperature?: number;
-  backend?: string;
+  backend: string;
   risk?: "low" | "normal" | "high";
   acceptanceCriteria?: string[];
   maxOutputChars?: number;
@@ -103,10 +103,10 @@ export function classifyDelegationEligibility(
     return { eligible: false, reason: "temperature is outside the local delegation bound." };
   }
   if (
-    request.backend !== undefined &&
+    !request.backend ||
     !/^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(request.backend)
   ) {
-    return { eligible: false, reason: "Backend name is invalid for local delegation." };
+    return { eligible: false, reason: "Explicit swarm backend is required for local delegation." };
   }
   if (
     request.expectedFormat !== undefined &&
@@ -202,12 +202,15 @@ export interface DelegatedResult {
   text: string;
   reason: string;
   provenance: "local-swarm-mcp";
+  attemptId?: string;
   externalTaskId?: string;
   endpointId?: string;
   deviceId?: string;
   instanceId?: string;
   modelId?: string;
   state?: AkhoWorkerState;
+  submission?: "not-submitted" | "submitted" | "unknown";
+  cancelConfirmed?: boolean;
 }
 
 export function validateDelegatedResult(
@@ -314,6 +317,7 @@ export interface DelegationHooks {
 }
 
 export interface DelegationDurableState {
+  attemptId?: string;
   externalTaskId?: string;
   endpointId?: string;
   deviceId?: string;
@@ -324,6 +328,10 @@ export interface DelegationDurableState {
 }
 
 export interface LocalDelegationAdapterOptions {
+  fence?: () => boolean;
+  onHeartbeat?: () => void;
+  heartbeatIntervalMs?: number;
+  submitTimeoutMs?: number;
   scopeId?: string;
   durableState?: DelegationDurableState;
 }
@@ -369,8 +377,61 @@ function fieldFromToolResult(result: unknown, field: string): string {
   return "";
 }
 
+export function backendNamesFromToolResult(result: unknown): string[] {
+  const names = new Set<string>();
+  const blocked = new Set<string>();
+  const valid = (name: unknown): name is string =>
+    typeof name === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(name);
+  const negativeText = /\b(unhealthy|disabled|offline|unavailable|down|error|failed|dead|stopped|not-ready|degraded)\b/i;
+  const isNegative = (record: Record<string, unknown>): boolean => {
+    const boolBad = (key: string, bad: boolean) => {
+      const v = record[key];
+      return v === bad || (typeof v === "string" && v.toLowerCase() === String(bad)) || (bad === false && v === 0);
+    };
+    if (boolBad("healthy", false) || boolBad("enabled", false) || boolBad("available", false) ||
+        boolBad("connected", false) || boolBad("ready", false) || boolBad("ok", false) ||
+        boolBad("alive", false) || boolBad("reachable", false) || boolBad("disabled", true) ||
+        record.isError === true || (typeof record.error === "string" && !!record.error)) return true;
+    for (const key of ["status", "state", "health"]) {
+      const v = record[key];
+      if (typeof v === "string" && negativeText.test(v.trim())) return true;
+      if (v && typeof v === "object" && isNegative(v as Record<string, unknown>)) return true;
+    }
+    return false;
+  };
+  const collect = (value: unknown, parentNegative = false): void => {
+    if (typeof value === "string") {
+      const text = value.replace(/^\[UNTRUSTED[^\]]*\]\s*/, "");
+      try { collect(JSON.parse(text), parentNegative); } catch {
+        for (const line of text.split(/\r?\n/)) {
+          const match = line.trim().match(/^(?:[-*]\s*)?(?:backend[:=]\s*)?([A-Za-z0-9][A-Za-z0-9._-]{0,79})(?:\s*\(|\s+-\s|\s*:|\s*$)/);
+          if (!match || /^(backends?|available|name|model|status)$/i.test(match[1])) continue;
+          if (parentNegative || negativeText.test(line)) blocked.add(match[1]);
+          else names.add(match[1]);
+        }
+      }
+    } else if (Array.isArray(value)) value.forEach((v) => collect(v, parentNegative));
+    else if (value && typeof value === "object") {
+      const record = value as Record<string, unknown>;
+      const negative = parentNegative || isNegative(record);
+      const candidates = [record.backend, record.name].filter((v) => v !== undefined);
+      if (candidates.length && candidates.every(valid) && new Set(candidates).size === 1) {
+        const candidate = candidates[0] as string;
+        const idConflict = record.id !== undefined && record.backend === undefined && record.id !== candidate;
+        if (negative || idConflict) blocked.add(candidate);
+        else names.add(candidate);
+      }
+      for (const key of ["backends", "result", "output", "text", "content", "structuredContent", "data", "items"]) collect(record[key], negative);
+    }
+  };
+  collect(result);
+  return [...names].filter((name) => !blocked.has(name));
+}
+
 export class LocalDelegationAdapter {
   private static readonly sharedSubmitted = new Map<string, string>();
+  private static readonly sharedFingerprints = new Map<string, string>();
+  private static readonly sharedSettled = new Set<string>();
   private static readonly sharedInflight = new Map<string, Promise<string>>();
   private static readonly sharedCancelled = new Set<string>();
   private static readonly sharedCancelRequested = new Set<string>();
@@ -378,11 +439,13 @@ export class LocalDelegationAdapter {
   private static readonly sharedCancelInflight = new Map<string, Promise<boolean>>();
 
   private readonly submitted = new Map<string, string>();
+  private readonly fingerprints = new Map<string, string>();
   private readonly inflight = new Map<string, Promise<string>>();
   private readonly cancelled = new Set<string>();
   private readonly cancelRequested = new Set<string>();
   private readonly persistenceErrors = new Map<string, string>();
   private readonly cancelInflight = new Map<string, Promise<boolean>>();
+  private readonly submissionOutcomes = new Map<string, { submission: "not-submitted" | "submitted" | "unknown"; cancelConfirmed?: boolean }>();
 
   constructor(
     private readonly callTool: McpToolCaller,
@@ -436,7 +499,8 @@ export class LocalDelegationAdapter {
     detail: string,
   ): boolean {
     try {
-      this.hooks.onState?.(workerId, state, detail);
+      const published = state === "completed" && this.options.fence && !this.options.fence() ? "interrupted" : state;
+      this.hooks.onState?.(workerId, published, detail);
       return true;
     } catch (error) {
       this.persistenceMap().set(
@@ -460,6 +524,19 @@ export class LocalDelegationAdapter {
 
   submit(workerId: string, request: DelegationRequest): Promise<string> {
     const key = this.key(workerId);
+    const fingerprint = `${request.backend}\n${request.prompt}`;
+    const fingerprintMap = this.options.scopeId ? LocalDelegationAdapter.sharedFingerprints : this.fingerprints;
+    const priorFingerprint = fingerprintMap.get(key);
+    if (priorFingerprint && priorFingerprint !== fingerprint &&
+        (this.externalTaskId(workerId) || this.inflightMap().has(key))) {
+      if (LocalDelegationAdapter.sharedSettled.has(key) && !this.inflightMap().has(key)) {
+        LocalDelegationAdapter.sharedSettled.delete(key);
+        this.submittedMap().delete(key);
+      } else {
+        return Promise.reject(new Error("Delegated worker already submitted with a different backend or prompt; duplicate submission refused."));
+      }
+    }
+    fingerprintMap.set(key, fingerprint);
     const existing = this.externalTaskId(workerId);
     if (existing) {
       this.registerExternal(workerId, existing);
@@ -496,19 +573,56 @@ export class LocalDelegationAdapter {
     eligibilityReason: string,
   ): Promise<string> {
     const key = this.key(workerId);
+    if (this.options.fence && !this.options.fence()) {
+      this.submissionOutcomes.set(key, { submission: "not-submitted" });
+      this.safeState(workerId, "interrupted", "Worker lease expired before spawn_task; outcome unknown, never completed.");
+      throw new Error("Worker lease expired before spawn_task; outcome unknown, never completed.");
+    }
     this.safeState(workerId, "pending", eligibilityReason);
-    const result = await this.callTool("spawn_task", {
+    const listed = backendNamesFromToolResult(
+      await this.callTool("list_backends", {}),
+    );
+    if (!listed.includes(request.backend)) {
+      this.safeState(workerId, "interrupted", `Swarm backend ${request.backend} not in list_backends, delegation refused.`);
+      throw new Error(`Swarm backend ${request.backend} is not available.`);
+    }
+    if (this.options.fence && !this.options.fence()) {
+      this.submissionOutcomes.set(key, { submission: "not-submitted" });
+      this.safeState(workerId, "interrupted", "Worker lease expired in spawn_task window; outcome unknown, never completed.");
+      throw new Error("Worker lease expired in spawn_task window; outcome unknown, never completed.");
+    }
+    const spawnPromise = this.callTool("spawn_task", {
       prompt: request.prompt,
-      ...(request.backend ? { backend: request.backend } : {}),
+      backend: request.backend,
       max_tokens: request.maxTokens ?? 1024,
       temperature: request.temperature ?? 0.2,
     });
+    let result: unknown;
+    try {
+      result = await Promise.race([
+        spawnPromise,
+        new Promise((_, reject) => setTimeout(() => reject(new Error("Delegated submission timed out, manual review required.")), this.options.submitTimeoutMs ?? 30000)),
+      ]);
+    } catch (error) {
+      this.submissionOutcomes.set(key, { submission: "unknown" });
+      void spawnPromise.then(async (late) => {
+        const lateId = fieldFromToolResult(late, "task_id") || fieldFromToolResult(late, "id");
+        if (lateId) {
+          this.registerExternal(workerId, lateId);
+          try { this.hooks.onExternalId?.(workerId, lateId); } catch { /* recovery reads journal claim */ }
+          const cancelled = await this.cancelExternal(lateId);
+          this.submissionOutcomes.set(key, { submission: "submitted", cancelConfirmed: cancelled });
+        }
+      }).catch(() => undefined);
+      throw error;
+    }
     const plainTaskId = textFromToolResult(result).trim();
     const externalTaskId =
       fieldFromToolResult(result, "task_id") ||
       fieldFromToolResult(result, "id") ||
       (/^[A-Za-z0-9_-]{1,200}$/.test(plainTaskId) ? plainTaskId : "");
     if (!externalTaskId || externalTaskId.length > 200) {
+      this.submissionOutcomes.set(key, { submission: "unknown" });
       this.safeState(
         workerId,
         "interrupted",
@@ -517,6 +631,14 @@ export class LocalDelegationAdapter {
       throw new Error("Delegated submission returned no external task id.");
     }
     this.registerExternal(workerId, externalTaskId);
+    this.submissionOutcomes.set(key, { submission: "submitted" });
+    if (this.options.fence && !this.options.fence()) {
+      const cancelled = await this.cancelExternal(externalTaskId);
+      this.submissionOutcomes.set(key, { submission: "submitted", cancelConfirmed: cancelled });
+      if (cancelled) this.cancelledSet().add(key);
+      this.safeState(workerId, "interrupted", "Worker lease expired in spawn_task window; external task cancellation attempted, outcome unknown, never completed.");
+      throw new Error("Worker lease expired in spawn_task window; outcome unknown, never completed.");
+    }
     try {
       this.hooks.onExternalId?.(workerId, externalTaskId);
     } catch (error) {
@@ -525,6 +647,7 @@ export class LocalDelegationAdapter {
         error instanceof Error ? error.message : String(error),
       );
       const cancelled = await this.cancelExternal(externalTaskId);
+      this.submissionOutcomes.set(key, { submission: "submitted", cancelConfirmed: cancelled });
       if (cancelled) this.cancelledSet().add(key);
       this.safeState(
         workerId,
@@ -537,6 +660,7 @@ export class LocalDelegationAdapter {
     }
     if (this.cancelRequestedSet().has(key) || this.cancelledSet().has(key)) {
       const cancelled = await this.cancelExternal(externalTaskId);
+      this.submissionOutcomes.set(key, { submission: "submitted", cancelConfirmed: cancelled });
       if (cancelled) {
         this.cancelledSet().add(key);
         this.safeState(workerId, "cancelled", "Akho cancelled the worker.");
@@ -548,6 +672,7 @@ export class LocalDelegationAdapter {
       );
     }
     this.safeState(workerId, "running", "Delegated task submitted.");
+    this.options.onHeartbeat?.();
     return externalTaskId;
   }
 
@@ -593,9 +718,16 @@ export class LocalDelegationAdapter {
         return "interrupted";
       }
       const state = mapExternalTaskState(rawState);
+      const resultBackend = fieldFromToolResult(result, "backend");
+      const fingerprint = (this.options.scopeId ? LocalDelegationAdapter.sharedFingerprints : this.fingerprints).get(key);
+      if (resultBackend && fingerprint && resultBackend !== fingerprint.split("\n")[0]) {
+        this.safeState(workerId, "interrupted", "External task backend mismatch, failing closed without redirect.");
+        return "interrupted";
+      }
+      if (state === "running" || state === "pending") this.options.onHeartbeat?.();
       if (state === "cancelled") this.cancelledSet().add(key);
       this.safeState(workerId, state, "External task status read.");
-      return state;
+      return state === "completed" && this.options.fence && !this.options.fence() ? "interrupted" : state;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       const state = /not found|unknown task|missing/i.test(message)
@@ -639,11 +771,27 @@ export class LocalDelegationAdapter {
       : 120_000;
     let result: unknown;
     try {
-      result = await this.waitWithDeadline(
-        externalTaskId,
-        boundedTimeout,
-        signal,
-      );
+      const sliceMs = Math.max(10, Math.min(30_000, this.options.heartbeatIntervalMs ?? 10_000));
+      const deadlineAt = Date.now() + boundedTimeout;
+      for (;;) {
+        const remaining = deadlineAt - Date.now();
+        if (remaining <= 0) throw new Error("local-deadline");
+        try {
+          result = await this.waitWithDeadline(externalTaskId, Math.min(sliceMs, remaining), signal);
+        } catch (error) {
+          if (!(error instanceof Error) || error.message !== "local-deadline" || Date.now() >= deadlineAt) throw error;
+          const state = await this.status(workerId);
+          if (state !== "running" && state !== "pending") throw error;
+          continue;
+        }
+        const raw = fieldFromToolResult(result, "state") || fieldFromToolResult(result, "status");
+        const mapped = raw ? mapExternalTaskState(raw) : undefined;
+        if ((mapped === "running" || mapped === "pending") && Date.now() < deadlineAt) {
+          const state = await this.status(workerId);
+          if (state === "running" || state === "pending") continue;
+        }
+        break;
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       const aborted = signal?.aborted === true || message === "aborted";
@@ -731,10 +879,19 @@ export class LocalDelegationAdapter {
         state: effectiveState,
       };
     }
+    const resultBackend = fieldFromToolResult(result, "backend");
+    if (resultBackend && resultBackend !== request.backend) {
+      this.safeState(workerId, "interrupted", "External task backend mismatch, failing closed without redirect.");
+      return { ok: false, text: "", reason: "External task backend mismatch, failing closed without redirect.", provenance: "local-swarm-mcp", externalTaskId, state: "interrupted" };
+    }
     const validated = validateDelegatedResult(
       fieldFromToolResult(result, "result") || textFromToolResult(result),
       request,
     );
+    if (validated.ok && this.options.fence && !this.options.fence()) {
+      this.safeState(workerId, "interrupted", "Worker lease expired during verification; outcome unknown, never completed.");
+      return { ok: false, text: "", reason: "Worker lease expired during verification; outcome unknown, never completed.", provenance: "local-swarm-mcp", externalTaskId, state: "interrupted" };
+    }
     const acceptedState = validated.ok ? "completed" : "failed";
     const persisted = this.safeState(workerId, acceptedState, validated.reason);
     if (!persisted || this.persistenceMap().has(key)) {
@@ -826,6 +983,8 @@ export class LocalDelegationAdapter {
         reason: message,
         provenance: "local-swarm-mcp",
         externalTaskId: this.externalTaskId(workerId),
+        submission: this.submissionOutcomes.get(key)?.submission ?? (this.externalTaskId(workerId) ? "submitted" : "unknown"),
+        cancelConfirmed: this.submissionOutcomes.get(key)?.cancelConfirmed,
         state: cancelled
           ? "cancelled"
           : /uncertain|manual review|journal|persist/i.test(message)
@@ -833,6 +992,7 @@ export class LocalDelegationAdapter {
             : "failed",
       };
     } finally {
+      LocalDelegationAdapter.sharedSettled.add(key);
       options.signal?.removeEventListener("abort", onAbort);
     }
   }
@@ -875,6 +1035,13 @@ export class LocalDelegationAdapter {
 
 export type DelegationPriority = "interactive" | "background";
 
+export type LeaseRelease = (() => boolean) & {
+  signal: AbortSignal;
+  isCurrent: () => boolean;
+  generation: number;
+  heartbeat: () => void;
+};
+
 export interface DelegationAdmission {
   admitted: boolean;
   reason: string;
@@ -889,7 +1056,7 @@ export class LocalDelegationGate {
     pools?: Array<{ poolKey: string; capacity: number }>;
     fairnessKey?: string;
     enqueuedAt: number;
-    resolve: (release: () => boolean) => void;
+    resolve: (release: LeaseRelease) => void;
     reject: (error: Error) => void;
     signal?: AbortSignal;
     onAbort?: () => void;
@@ -937,25 +1104,16 @@ export class LocalDelegationGate {
     priority: DelegationPriority,
     pools?: Array<{ poolKey: string; capacity: number }>,
     fairnessKey?: string,
-  ): (() => boolean) | undefined {
+  ): LeaseRelease | undefined {
     if (this.capacity !== undefined && this.active >= this.capacity) return undefined;
     const requirements = pools?.length
       ? pools
       : this.capacity
         ? [{ poolKey: "local-delegation:local-swarm-mcp", capacity: this.capacity }]
         : [];
-    const result = requirements.length
-      ? this.reservations.tryAcquire(`local-delegation-${++this.sequence}`, requirements)
-      : { ok: true as const, reservation: { release: () => true } };
-    if (!result.ok) return undefined;
-    this.active++;
-    if (fairnessKey) this.served.set(fairnessKey, (this.served.get(fairnessKey) ?? 0) + 1);
-    this.activePriorities.set(
-      priority,
-      (this.activePriorities.get(priority) ?? 0) + 1,
-    );
+    const leaseController = new AbortController();
     let released = false;
-    return () => {
+    const finish = (fromExpiry: boolean): boolean => {
       if (released) return false;
       released = true;
       this.active--;
@@ -963,10 +1121,34 @@ export class LocalDelegationGate {
         priority,
         Math.max(0, (this.activePriorities.get(priority) ?? 1) - 1),
       );
-      const releasedReservation = result.reservation.release();
+      const releasedReservation = result.ok ? result.reservation.release() : false;
       this.pump();
-      return releasedReservation;
+      return fromExpiry ? false : releasedReservation;
     };
+    const result = requirements.length
+      ? this.reservations.tryAcquire(`local-delegation-${++this.sequence}`, requirements, {
+          priority,
+          leaseMs: priority === "interactive" ? 0 : undefined,
+          onExpire: () => {
+            leaseController.abort();
+            finish(true);
+          },
+        })
+      : { ok: true as const, reservation: { id: "none", holderId: "local-delegation", pools: [], generation: 0, expired: false, isCurrent: () => true, checkGeneration: (generation: number) => generation === 0, release: () => true, renew: () => false } };
+    if (!result.ok) return undefined;
+    this.active++;
+    if (fairnessKey) this.served.set(fairnessKey, (this.served.get(fairnessKey) ?? 0) + 1);
+    this.activePriorities.set(
+      priority,
+      (this.activePriorities.get(priority) ?? 0) + 1,
+    );
+    const release = (() => finish(false)) as LeaseRelease;
+    release.signal = leaseController.signal;
+    release.generation = result.reservation.generation;
+    release.isCurrent = () =>
+      !released && !leaseController.signal.aborted && result.reservation.checkGeneration(release.generation);
+    release.heartbeat = () => { if (release.isCurrent()) result.reservation.renew?.(); };
+    return release;
   }
 
   private pump(): void {
@@ -1000,7 +1182,7 @@ export class LocalDelegationGate {
     signal?: AbortSignal,
     pools?: Array<{ poolKey: string; capacity: number }>,
     fairnessKey?: string,
-  ): Promise<() => boolean> {
+  ): Promise<LeaseRelease> {
     if (signal?.aborted) {
       return Promise.reject(new Error("Local inference admission cancelled."));
     }

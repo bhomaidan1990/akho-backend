@@ -3,7 +3,7 @@ import type {
   DecompositionSubtask,
 } from "./decompositionPlan";
 import type { RepairHistoryEntry } from "./repairReplan";
-import { capTotalResults, RESULT_CAPS, WorkerResult } from "./workerResult";
+import { capTotalResults, executionWorkerResultSchema, parseAttemptId, RESULT_CAPS, WorkerResult } from "./workerResult";
 
 /**
  * Sequential read-only execution contracts (issue #17, M2.S3).
@@ -23,7 +23,9 @@ export type SubtaskExecutionStatus =
   | "cancelled"
   | "blocked"
   | "timed_out"
-  | "budget_exhausted";
+  | "budget_exhausted"
+  | "verifying"
+  | "unknown";
 
 export interface SubtaskUsage {
   contextTokens: number;
@@ -46,6 +48,7 @@ export interface SubtaskExecutionRecord {
   objective: string;
   status: SubtaskExecutionStatus;
   attempt: number;
+  attemptId?: string;
   waitingReason?: string;
   result?: WorkerResult;
   usage: SubtaskUsage;
@@ -64,7 +67,8 @@ export function isTerminalSubtaskStatus(
     status === "cancelled" ||
     status === "blocked" ||
     status === "timed_out" ||
-    status === "budget_exhausted"
+    status === "budget_exhausted" ||
+    status === "unknown"
   );
 }
 
@@ -102,6 +106,72 @@ function isWorkspaceRelativePath(value: string): boolean {
   );
 }
 
+export interface TaskEnvelope {
+  runId: string;
+  planVersion: number;
+  taskId: string;
+  attemptId: string;
+  objective: string;
+  acceptanceCriteria: string[];
+  inputArtifacts: string[];
+  contextBudget: number;
+  requiredCapabilities: string[];
+  allowedTools: string[];
+  outputSchema: Record<string, unknown>;
+  timeout: number;
+}
+
+function deepFreeze<T>(value: T): T {
+  if (value && typeof value === "object") {
+    for (const child of Object.values(value as Record<string, unknown>)) deepFreeze(child);
+    Object.freeze(value);
+  }
+  return value;
+}
+
+export function buildTaskEnvelope(input: TaskEnvelope): TaskEnvelope {
+  const parsedAttempt = parseAttemptId(input.attemptId);
+  if (!input.runId || !input.taskId || !parsedAttempt || parsedAttempt.runId !== input.runId || parsedAttempt.workerId !== input.taskId || !input.objective.trim() || input.objective.length > 4000) {
+    throw new Error("Task envelope identity and objective are required.");
+  }
+  if (!Number.isInteger(input.planVersion) || input.planVersion < 1) {
+    throw new Error("Task envelope planVersion must be a positive integer.");
+  }
+  if (!Number.isFinite(input.contextBudget) || input.contextBudget < 1) {
+    throw new Error("Task envelope contextBudget must be positive.");
+  }
+  if (!Number.isFinite(input.timeout) || input.timeout < 1) {
+    throw new Error("Task envelope timeout must be positive.");
+  }
+  for (const [name, list] of [["acceptanceCriteria", input.acceptanceCriteria], ["inputArtifacts", input.inputArtifacts], ["requiredCapabilities", input.requiredCapabilities], ["allowedTools", input.allowedTools]] as const) {
+    if (!Array.isArray(list) || list.length > 64 || list.some((entry) => typeof entry !== "string" || !entry.trim() || entry.length > 500) || new Set(list).size !== list.length) {
+      throw new Error(`Task envelope ${name} must be at most 64 unique non-empty entries.`);
+    }
+  }
+  if (input.inputArtifacts.some((artifact) => !isWorkspaceRelativePath(artifact))) {
+    throw new Error("Task envelope inputArtifacts must be workspace-relative paths.");
+  }
+  if (!input.outputSchema || typeof input.outputSchema !== "object" || Array.isArray(input.outputSchema)) {
+    throw new Error("Task envelope outputSchema must be an object.");
+  }
+  let outputSchema: Record<string, unknown>;
+  try {
+    const serialized = JSON.stringify(input.outputSchema);
+    if (!serialized || serialized.length > 10000) throw new Error("oversized");
+    outputSchema = JSON.parse(serialized) as Record<string, unknown>;
+  } catch {
+    throw new Error("Task envelope outputSchema must be bounded JSON.");
+  }
+  return deepFreeze({
+    ...input,
+    acceptanceCriteria: [...input.acceptanceCriteria],
+    inputArtifacts: [...input.inputArtifacts],
+    requiredCapabilities: [...input.requiredCapabilities],
+    allowedTools: [...input.allowedTools],
+    outputSchema,
+  });
+}
+
 export interface ResultCheck {
   ok: boolean;
   errors: string[];
@@ -117,8 +187,29 @@ export interface ResultCheck {
 export function checkTypedWorkerResult(
   result: WorkerResult,
   subtask: DecompositionSubtask,
+  envelope?: TaskEnvelope,
 ): ResultCheck {
   const errors: string[] = [];
+  if (!executionWorkerResultSchema.safeParse(result).success) {
+    errors.push(`subtask ${subtask.id}: execution result identity schema rejected missing or malformed task/attempt/provenance identity`);
+  }
+  if (envelope && envelope.taskId !== subtask.id) {
+    errors.push(`subtask ${subtask.id}: envelope taskId ${envelope.taskId} does not match`);
+  }
+  if (result.taskId !== (envelope?.taskId ?? subtask.id)) {
+    errors.push(`subtask ${subtask.id}: result taskId ${result.taskId ?? "missing"} does not match envelope`);
+  }
+  if (!result.attemptId || (envelope && result.attemptId !== envelope.attemptId)) {
+    errors.push(`subtask ${subtask.id}: result attemptId ${result.attemptId ?? "missing"} does not match envelope attempt`);
+  }
+  if (result.provenance) {
+    if (result.provenance.attemptId !== (envelope?.attemptId ?? result.attemptId)) {
+      errors.push(`subtask ${subtask.id}: result provenance attemptId does not match envelope attempt`);
+    }
+    if (!result.provenance.externalTaskId) {
+      errors.push(`subtask ${subtask.id}: result provenance externalTaskId is missing`);
+    }
+  }
   if (result.status !== "completed") {
     if (!result.summary.trim() && result.blockers.length === 0) {
       errors.push(
@@ -172,8 +263,15 @@ export function checkTypedWorkerResult(
   // workspace claim, so there is nothing to verify against files.
   // Evidence is still required when the subtask names files or the
   // result cites any evidence or files.
+  const evidenceRequired =
+    (subtask.files?.length ?? 0) > 0 ||
+    subtask.requiredReadCapabilities.length > 0 ||
+    subtask.dependencies.length > 0 ||
+    /(exact file evidence|file and line evidence|with file evidence|cite exact|exact evidence|verified findings|\bevidence\b|synthesi[sz]e|synthesis|consolidat\w*|cross[- ]check)/i.test(
+      `${subtask.objective} ${subtask.acceptanceCriteria.join(" ")}`,
+    );
   const selfContained =
-    !(subtask.files?.length ?? 0) &&
+    !evidenceRequired &&
     result.filesRead.length === 0 &&
     result.findings.every((finding) => finding.evidence.length === 0);
   if (result.blockers.length > 0) {
@@ -218,7 +316,7 @@ export function checkTypedWorkerResult(
           `subtask ${subtask.id}: evidence observation is empty for ${evidence.path}`,
         );
       }
-      if (evidence.verified === false) {
+      if (evidence.verified !== true) {
         errors.push(
           `subtask ${subtask.id}: evidence at ${evidence.path} is unverified, claim is unsupported`,
         );
@@ -300,13 +398,22 @@ export function synthesizeSequentialEvidence(
         },
     ),
   );
-  const completed = ordered.filter((r) => r.status === "completed").length;
+  const truthful = ordered.map((record) => ({
+    ...record,
+    status:
+      record.status === "completed" &&
+      record.result &&
+      record.result.status !== "completed"
+        ? record.result.status
+        : record.status,
+  }));
+  const completed = truthful.filter((r) => r.status === "completed").length;
   const status: SequentialSynthesis["status"] =
-    completed === ordered.length
+    completed === truthful.length
       ? "completed"
       : completed > 0
         ? "partial"
-        : ordered.some((r) => r.status === "blocked")
+        : truthful.some((r) => r.status === "blocked")
           ? "blocked"
           : "failed";
   const totals = ordered.reduce(
@@ -327,7 +434,7 @@ export function synthesizeSequentialEvidence(
     totals.costUsd = undefined;
   }
 
-  const subtasks = ordered.map((record, index) => ({
+  const subtasks = truthful.map((record, index) => ({
     id: record.id,
     status: record.status,
     attempt: record.attempt,

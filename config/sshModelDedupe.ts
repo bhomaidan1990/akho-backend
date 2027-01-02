@@ -1,4 +1,8 @@
 import type { BaseLLM } from "../llm";
+import {
+  configuredLlamarackApiBase,
+  isLocalInferenceLoopback,
+} from "../internal/llm/localInference";
 
 /**
  * A manual app-settings entry pointing at the same loopback
@@ -34,7 +38,7 @@ export function dedupeSshDuplicates(models: BaseLLM[]): BaseLLM[] {
   }
   if (!sshByKey.size) return models;
   return models.filter((m) => {
-    if (m.origin === "ssh") return true;
+    if (m.origin === "ssh" || m.origin === "local") return true;
     const hostSuffix = m.title?.match(/\(([^()]+)\)$/)?.[1]?.trim();
     const ssh =
       sshByKey.get(endpointKey(m)) ??
@@ -78,7 +82,7 @@ export function dedupeSshDuplicates(models: BaseLLM[]): BaseLLM[] {
  */
 export function markTunnelModels(models: BaseLLM[]): BaseLLM[] {
   for (const m of models) {
-    if (m.origin === "ssh" || m.providerName !== "ollama") continue;
+    if (m.origin || m.providerName !== "ollama") continue;
     try {
       const url = new URL(m.apiBase ?? "");
       const loopback = ["localhost", "127.0.0.1", "::1"].includes(url.hostname);
@@ -90,4 +94,57 @@ export function markTunnelModels(models: BaseLLM[]): BaseLLM[] {
     } catch {}
   }
   return models;
+}
+
+const LOCAL_PROVIDERS = new Set(["openai", "openai-compatible", "llamarack", "llama.cpp"]);
+
+function localRank(m: BaseLLM): number {
+  const identity = (m as { modelIdentity?: { displayName?: string } }).modelIdentity;
+  let rank = m.providerName === "llamarack" ? 0 : m.providerName === "llama.cpp" ? 1 : 2;
+  if (identity?.displayName) rank -= 2;
+  if (/^(local[-_ ]?)?(openai|llamarack|llama\.cpp)$/i.test(m.title ?? "")) rank += 4;
+  return rank;
+}
+
+function isLocalCandidate(m: BaseLLM): boolean {
+  if (!LOCAL_PROVIDERS.has(m.providerName)) return false;
+  if (m.origin === "local") return true;
+  if (m.origin) return false;
+  const configured = configuredLlamarackApiBase();
+  return (
+    isLocalInferenceLoopback(m.apiBase) ||
+    Boolean(configured && m.apiBase?.replace(/\/+$/, "") === configured)
+  );
+}
+
+export function dedupeLocalDuplicates(models: BaseLLM[]): BaseLLM[] {
+  const byModel = new Map<string, BaseLLM>();
+  for (const m of models) {
+    if (!isLocalCandidate(m)) continue;
+    const current = byModel.get(m.model);
+    if (!current || localRank(m) < localRank(current)) byModel.set(m.model, m);
+  }
+  if (!byModel.size) return models;
+  const kept = new Set(byModel.values());
+  return models.filter((m) => {
+    if (!isLocalCandidate(m)) return true;
+    const winner = byModel.get(m.model);
+    if (!winner || winner === m) {
+      if (winner) winner.origin = "local";
+      return kept.has(m);
+    }
+    winner.roles = [...new Set([...(winner.roles ?? []), ...(m.roles ?? [])])];
+    winner.capabilities = { ...m.capabilities, ...winner.capabilities };
+    const identity = (winner as { modelIdentity?: { legacyAliases: string[] } }).modelIdentity;
+    if (identity) {
+      for (const alias of [m.title, m.model]) {
+        if (alias && !identity.legacyAliases.includes(alias)) identity.legacyAliases.push(alias);
+      }
+    } else if (m.title) {
+      (winner as { legacyAliases?: string[] }).legacyAliases = [
+        ...new Set([...((winner as { legacyAliases?: string[] }).legacyAliases ?? []), m.title, m.model]),
+      ];
+    }
+    return false;
+  });
 }

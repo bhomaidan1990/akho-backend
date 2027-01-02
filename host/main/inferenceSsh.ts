@@ -61,16 +61,19 @@ export function validateSsh(input: SshConnection): SshConnection {
       input.provider === "llama.cpp" ||
       input.provider === "ollama"
         ? input.provider
-        : input.provider === undefined
-          ? undefined
-          : (() => {
-              throw new Error(
-                "SSH inference provider must be llamarack, llama.cpp, or ollama",
-              );
-            })(),
+        : ["openai", "openai-compatible", "local-openai", "local openai"].includes(
+              String(input.provider),
+            )
+          ? "llamarack"
+          : input.provider === undefined
+            ? undefined
+            : (() => {
+                throw new Error(
+                  "SSH inference provider must be llamarack, llama.cpp, or ollama",
+                );
+              })(),
     startOllama:
-      input.startOllama === true &&
-      (input.provider === undefined || input.provider === "ollama"),
+      input.startOllama === true && input.provider === "ollama",
     parallelSlots:
       Number.isInteger(input.parallelSlots) &&
       input.parallelSlots! >= 1 &&
@@ -121,12 +124,12 @@ function listening(localPort: number) {
   });
 }
 
-export interface WatchOllamaSshOptions {
+export interface WatchInferenceSshOptions {
   /** User-configured machine label for actionable status text. */
   label?: string;
   /** Bounded time to establish the SSH forwarding listener. */
   connectTimeoutMs?: number;
-  /** Bounded Ollama probe after SSH forwarding is up. */
+  /** Bounded inference probe after SSH forwarding is up. */
   probeTimeoutMs?: number;
 }
 
@@ -203,13 +206,13 @@ function isAuthWait(error: string): boolean {
   );
 }
 
-export function watchOllamaSsh(
+export function watchInferenceSsh(
   input: SshConnection,
   reserved: Set<number>,
   models: (url: string) => Promise<string[] | null>,
   changed: (status: SshStatus) => void,
   launch = spawn,
-  options: WatchOllamaSshOptions = {},
+  options: WatchInferenceSshOptions = {},
 ) {
   const label = options.label ?? "SSH machine";
   const connectTimeoutMs = options.connectTimeoutMs ?? 60000;

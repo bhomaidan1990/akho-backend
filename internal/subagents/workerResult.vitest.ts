@@ -14,6 +14,10 @@ import {
   parseWorkerRunSnapshot,
   RESULT_CAPS,
   transitionWorker,
+  deriveAttemptId,
+  deriveRepairAttemptId,
+  stampWorkerAttempt,
+  parseAttemptId,
   WorkerResult,
 } from "./workerResult";
 
@@ -23,6 +27,23 @@ describe("worker lifecycle transitions", () => {
     expect(canTransitionWorker("running", "completed")).toBe(true);
     expect(transitionWorker("running", "cancelling")).toBe("cancelling");
     expect(canTransitionWorker("cancelling", "cancelled")).toBe(true);
+  });
+
+  it("unknown and verifying states gap-B", () => {
+    expect(canTransitionWorker("running", "verifying")).toBe(true);
+    expect(canTransitionWorker("verifying", "completed")).toBe(true);
+    expect(canTransitionWorker("running", "unknown")).toBe(true);
+    expect(canTransitionWorker("unknown", "completed")).toBe(false);
+    const evidence = (attemptId: string, externalTaskId: string) => ({ taskId: "t1", attemptId, externalTaskId, result: { status: "completed", taskId: "t1", attemptId, provenance: { source: "local-swarm-mcp", attemptId, externalTaskId } } });
+    expect(canTransitionWorker("unknown", "completed", { expectedAttemptId: "a1", expectedExternalTaskId: "ext-1", accepted: true } as never)).toBe(false);
+    expect(canTransitionWorker("unknown", "completed", { expectedAttemptId: "", expectedExternalTaskId: "", evidence: evidence("a1", "ext-1") })).toBe(false);
+    expect(canTransitionWorker("unknown", "completed", { expectedAttemptId: "a1", expectedExternalTaskId: "ext-1", evidence: evidence("a1", "ext-1") })).toBe(true);
+    expect(canTransitionWorker("unknown", "completed", { expectedAttemptId: "a1", expectedExternalTaskId: "ext-1", evidence: evidence("stale", "ext-1") })).toBe(false);
+    expect(canTransitionWorker("unknown", "completed", { expectedAttemptId: "a1", expectedExternalTaskId: "ext-1", evidence: evidence("a1", "ext-stale") })).toBe(false);
+    const forged = evidence("a1", "ext-1"); forged.result.provenance.externalTaskId = "ext-forged";
+    expect(canTransitionWorker("unknown", "completed", { expectedAttemptId: "a1", expectedExternalTaskId: "ext-1", evidence: forged })).toBe(false);
+    expect(canTransitionWorker("unknown", "running")).toBe(false);
+    expect(canTransitionWorker("unknown", "queued")).toBe(false);
   });
 
   it("rejects exits from terminal states so late results cannot win", () => {
@@ -45,6 +66,53 @@ describe("worker lifecycle transitions", () => {
 
   it("rejects skipping the queue", () => {
     expect(canTransitionWorker("queued", "completed")).toBe(false);
+  });
+});
+
+describe("unknown completion verification", () => {
+  it("requires authoritative evidence, boolean or status alone never suffices", () => {
+    expect(canTransitionWorker("unknown", "completed")).toBe(false);
+    expect(() => transitionWorker("unknown", "completed")).toThrow();
+    const attemptId = deriveAttemptId("run", "w1", 1);
+    const verification = { expectedAttemptId: attemptId, expectedExternalTaskId: "ext-1", evidence: { taskId: "w1", attemptId, externalTaskId: "ext-1", result: { status: "completed", taskId: "w1", attemptId, provenance: { source: "local-swarm-mcp", attemptId, externalTaskId: "ext-1" } } } };
+    expect(canTransitionWorker("unknown", "completed", verification)).toBe(true);
+    expect(canTransitionWorker("unknown", "completed", { ...verification, expectedExternalTaskId: "ext-2" })).toBe(false);
+  });
+});
+
+describe("attempt identity stamping gap-A", () => {
+  it("never restamps stale identity into the current attempt", () => {
+    const worker: any = { workerId: "new-id", attempt: 1, attemptId: deriveRepairAttemptId("old-run", "old-id", 1, 2), result: { taskId: "old-id", attemptId: deriveRepairAttemptId("old-run", "old-id", 1, 2) } };
+    stampWorkerAttempt(worker, "new-run", 2);
+    expect(worker.attemptId).toBe(deriveRepairAttemptId("old-run", "old-id", 1, 2));
+    expect(worker.result.attemptId).toBe(worker.attemptId);
+    expect(worker.result.taskId).toBe("old-id");
+  });
+  it("keeps a matching repair attemptId", () => {
+    const id = deriveRepairAttemptId("run-1", "w1", 1, 1);
+    const worker: any = { workerId: "w1", attempt: 1, attemptId: id };
+    stampWorkerAttempt(worker, "run-1", 1);
+    expect(worker.attemptId).toBe(id);
+    expect(deriveAttemptId("run-1", "w1", 1)).not.toBe(id);
+  });
+});
+
+describe("attempt identity strict parsing", () => {
+  it("rejects malformed, unescaped colon, zero and non-canonical ids", () => {
+    for (const bad of ["attempt:run:extra:w1:1", "attempt:run:w1:0", "attempt:run:w1:01", "attempt:run:w1:1:repair:0", "attempt::w1:1", "bogus"]) {
+      expect(parseAttemptId(bad)).toBeUndefined();
+      const worker: any = { workerId: "w1", attemptId: bad, result: { taskId: "w1" } };
+      stampWorkerAttempt(worker, "run", 1);
+      expect(worker.runId).toBeUndefined();
+      expect(worker.result.attemptId).toBeUndefined();
+    }
+    expect(parseAttemptId(deriveRepairAttemptId("run:1", "w:1", 2, 3))).toEqual({ runId: "run:1", workerId: "w:1", attempt: 2, repairTurn: 3 });
+  });
+  it("never stamps over mismatched result identity", () => {
+    const worker: any = { workerId: "w1", result: { taskId: "other", attemptId: deriveAttemptId("run", "other", 1) } };
+    stampWorkerAttempt(worker, "run", 1);
+    expect(worker.attemptId).toBeUndefined();
+    expect(worker.result.taskId).toBe("other");
   });
 });
 
@@ -111,6 +179,22 @@ describe("parseWorkerResult", () => {
     if (!parsed.ok) {
       expect(parsed.error).toContain("Invalid worker result");
     }
+  });
+
+  it("never reports blocked prose or blockers as completed", () => {
+    const prose = normalizeProseWorkerResult(
+      "Blocked: exact file evidence was required, but no read tool ran in this worker, so no findings were accepted.",
+    );
+    expect(prose?.status).toBe("blocked");
+    expect(prose?.findings).toEqual([]);
+    const parsed = parseWorkerResult({
+      summary: "Blocked: evidence unavailable for this task",
+      findings: [{ claim: "guessed", evidence: [] }],
+      filesRead: [],
+      blockers: ["evidence unavailable"],
+    });
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) expect(parsed.result.status).toBe("blocked");
   });
 
   it("rejects non-objects", () => {
@@ -322,6 +406,8 @@ describe("fleet provenance and tailscale blockers in snapshots", () => {
       endpointId: "ssh:gpu-box:ollama:http%3A%2F%2F127.0.0.1%3A18100",
       deviceId: "gpu0",
       modelId: "model-a",
+      modelIdentityId:
+        "model:v1:llamarack:ssh:gpu-box:model-a",
       modelTitle: "model-a",
       task: "Trace a fully",
       status: "blocked",
@@ -373,6 +459,8 @@ describe("fleet provenance and tailscale blockers in snapshots", () => {
       origin: "ssh",
       deviceId: "gpu0",
       modelId: "model-a",
+      modelIdentityId:
+        "model:v1:llamarack:ssh:gpu-box:model-a",
       task: "Trace a fully",
       status: "blocked",
       blocker: "evidence unavailable",
@@ -491,5 +579,85 @@ describe("worker fleet context allocation", () => {
     expect(ctx.queued).toBe(true);
     expect(ctx.queueReason).toContain("1 measured slots");
     expect(ctx.evidence?.measuredSlots).toBe(1);
+  });
+});
+
+describe("unloaded model VRAM admission", () => {
+  it("queues an unloaded candidate whose weights plus KV exceed free VRAM beside resident models", () => {
+    const unloaded = allocateWorkerFleetContext({
+      endpointId: "ep",
+      deviceId: "gpu0",
+      modelId: "large",
+      workerId: "docs",
+      runId: "run",
+      provider: "llamarack",
+      trainedContextTokens: 262144,
+      vramTotalMiB: 20475,
+      vramFreeMiB: 17670,
+      modelWeightsMiB: 19000,
+      kvCacheBytesPerToken: 65536,
+      parallelSlots: 1,
+      activeSlots: 0,
+    });
+    expect(unloaded.allocatedTokens).toBe(32768);
+    expect(unloaded.evidence?.measuredSlots).toBe(0);
+    expect(unloaded.queued).toBe(true);
+    const resident = allocateWorkerFleetContext({
+      endpointId: "ep",
+      deviceId: "gpu0",
+      modelId: "small",
+      workerId: "frontend",
+      runId: "run",
+      provider: "llamarack",
+      trainedContextTokens: 32768,
+      loadedContextTokens: 32768,
+      vramTotalMiB: 20475,
+      vramFreeMiB: 17670,
+      modelWeightsMiB: 1200,
+      kvCacheBytesPerToken: 32768,
+      parallelSlots: 1,
+      activeSlots: 0,
+    });
+    expect(resident.evidence?.measuredSlots).toBe(1);
+  });
+  it("parses a partial snapshot with string synthesis and typed synthesisState", () => {
+    const snapshot = parseWorkerRunSnapshot(
+      JSON.stringify({
+        runId: "run-1",
+        sessionId: "s1",
+        toolCallId: "t1",
+        createdAt: 1,
+        status: "partial",
+        synthesis: "partial synthesis text",
+        synthesisState: {
+          status: "partial",
+          objective: "Review",
+          totals: {
+            contextTokens: 0,
+            toolCalls: 0,
+            tokens: 0,
+            wallMs: 0,
+            repairTurns: 0,
+          },
+          subtasks: [
+            { id: "a", status: "completed", attempt: 1, repairTurns: 0 },
+            {
+              id: "b",
+              status: "failed",
+              attempt: 1,
+              repairTurns: 0,
+              blockers: ["insufficient usable VRAM"],
+            },
+          ],
+        },
+        workersStarted: 2,
+        workers: [],
+      }),
+    );
+    expect(snapshot?.status).toBe("partial");
+    expect(snapshot?.synthesis).toBe("partial synthesis text");
+    expect(snapshot?.synthesisState?.subtasks[1].blockers).toEqual([
+      "insufficient usable VRAM",
+    ]);
   });
 });

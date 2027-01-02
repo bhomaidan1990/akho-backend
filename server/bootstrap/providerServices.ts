@@ -19,11 +19,13 @@ const SSH_PROVIDER_DEFAULT_PORTS: Record<SshInferenceProvider, number> = {
 export function sshInferenceProvider(
   input: unknown,
   env: Record<string, string | undefined> = process.env,
+  legacySaved = false,
 ): SshInferenceProvider {
   const raw = String(input ?? env.AKHO_SSH_INFERENCE_PROVIDER ?? "")
     .trim()
     .toLowerCase();
   if (!raw) return "llamarack";
+  if (raw === "openai" || raw === "openai-compatible") return "llamarack";
   if (raw === "llamacpp") return "llama.cpp";
   if (raw === "llamarack" || raw === "llama.cpp" || raw === "ollama") {
     return raw;
@@ -41,7 +43,7 @@ export function validateSshMachine(
   const host = String(input?.host ?? "").trim();
   const user = String(input?.user ?? "").trim() || undefined;
   const sshPort = Number(input?.sshPort ?? 22);
-  const provider = sshInferenceProvider(input?.provider, env);
+  const provider = sshInferenceProvider(input?.provider, env, legacySaved);
   const envPort = Number(env.AKHO_SSH_INFERENCE_PORT ?? NaN);
   // A legacy saved entry without a provider carries the old default
   // Ollama port, not an explicit Ollama choice. Migrate it to the

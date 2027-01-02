@@ -1,6 +1,6 @@
 import { ContextItem, ContinueConfig, ILLM } from "../..";
 
-import { clampMaxWriters } from "../../internal/subagents/workerResult";
+import { clampMaxWriters, deriveAttemptId, stampWorkerAttempt } from "../../internal/subagents/workerResult";
 import { deriveOrchestrationAvailability } from "../../internal/subagents/orchestrationAvailability";
 import { phaseBWriteWorkerRunId } from "../../internal/subagents/writeRunIdentity";
 import { validateDecompositionPlan } from "../../internal/subagents/decompositionPlan";
@@ -36,6 +36,7 @@ import { createPhaseASubtaskRunner } from "../../subagents/sequentialExecutor";
 import { createWorkerToolExecutor } from "../../subagents/toolExecutor";
 
 import { WorkerJournal } from "../../subagents/journal";
+import { asyncRunRegistry } from "../../subagents/registry";
 import {
   providerConcurrency,
   registerOrchestrator,
@@ -112,9 +113,6 @@ export const delegateWriteImpl: ToolImpl = async (args, extras) => {
     return delegateWritePlanImpl(planInput, args, extras);
   }
   const phaseC = extras.config.experimental?.enableSubagentsPhaseC === true;
-  if (!phaseC) {
-    return runOneWriteWorker(args, extras);
-  }
   const availability = deriveOrchestrationAvailability(
     extras.config.experimental ?? {},
   );
@@ -123,22 +121,26 @@ export const delegateWriteImpl: ToolImpl = async (args, extras) => {
       `${availability.writeWorkers.explanation} No worker started.`,
     );
   }
-  const cap = clampMaxWriters(extras.config.experimental?.subagentsMaxWriters);
+  const cap = phaseC
+    ? clampMaxWriters(extras.config.experimental?.subagentsMaxWriters)
+    : 1;
   const tasks = normalizeDelegateWriteTasks(args);
   if (tasks.length === 0 || tasks.length > cap) {
     throw new Error(
-      "Invalid arguments: delegate_write validation failed, expected 1 to " +
-        cap +
-        " tasks but got " +
-        tasks.length +
-        '. No worker started and no files changed. Retry with corrected arguments in this shape: {"tasks":[{"title":"...","prompt":"..."}]}.',
+      phaseC
+        ? "Invalid arguments: delegate_write validation failed, expected 1 to " +
+            cap +
+            " tasks but got " +
+            tasks.length +
+            '. No worker started and no files changed. Retry with corrected arguments in this shape: {"tasks":[{"title":"...","prompt":"..."}]}.'
+        : "Invalid arguments: delegate_write validation failed, expected exactly one task but got " +
+            tasks.length +
+            '. No worker started and no files changed. Retry with corrected arguments in this shape: {"tasks":[{"title":"...","prompt":"..."}]}. Split extra work into a later separate delegate_write call after this worker finishes.',
     );
   }
-  const effectiveConcurrency = phaseCWriteConcurrency(
-    extras.llm,
-    extras.config,
-    cap,
-  );
+  const effectiveConcurrency = phaseC
+    ? phaseCWriteConcurrency(extras.llm, extras.config, cap)
+    : 1;
   if (tasks.length > effectiveConcurrency) {
     throw new Error(
       `Parallel write scheduling received ${tasks.length} tasks, but the selected model host currently supports trusted capacity for only ${effectiveConcurrency} concurrent writer(s) (configured writer cap: ${cap}). No workers started and no files changed. Split the batch or review the selected model's trusted capacity in Settings > Subagents.`,
@@ -148,29 +150,51 @@ export const delegateWriteImpl: ToolImpl = async (args, extras) => {
   if (scopeError) {
     throw new Error(scopeError);
   }
-  setMaxWriteSlots(effectiveConcurrency, extras.sessionId ?? "__phase_c__");
-  const results = await Promise.all(
-    tasks.map((task) => runOneWriteWorker({ tasks: [task] }, extras)),
-  );
-  const snapshots: unknown[] = [];
-  for (const result of results) {
-    snapshots.push(...result);
+  if ((await extras.ide.getWorkspaceDirs()).length === 0) {
+    throw new Error("No workspace is open.");
   }
-  const parsed = snapshots.map((item) =>
-    JSON.parse((item as { content: string }).content),
-  );
-  const merged = {
-    runId: parsed[0]?.runId ?? "",
-    createdAt: parsed[0]?.createdAt ?? Date.now(),
-    workers: parsed.flatMap((snapshot, index) =>
-      snapshot.workers.map((worker: Record<string, unknown>) => ({
-        ...worker,
-        workerId: `w${index + 1}`,
-        runId: snapshot.runId,
-      })),
-    ),
+  const execute = async (): Promise<WorkerRunSnapshot> => {
+    if (!phaseC) {
+      const [item] = await runOneWriteWorker(args, extras);
+      return JSON.parse((item as { content: string }).content);
+    }
+    setMaxWriteSlots(effectiveConcurrency, extras.sessionId ?? "__phase_c__");
+    const results = await Promise.all(
+      tasks.map((task) => runOneWriteWorker({ tasks: [task] }, extras)),
+    );
+    const parsed = results.flat().map((item) =>
+      JSON.parse((item as { content: string }).content),
+    );
+    return {
+      runId: parsed[0]?.runId ?? "",
+      createdAt: parsed[0]?.createdAt ?? Date.now(),
+      workers: parsed.flatMap((snapshot, index) =>
+        snapshot.workers.map((worker: Record<string, unknown>) => ({
+          ...worker,
+          workerId: `w${index + 1}`,
+          attemptId: typeof worker.attemptId === "string" ? worker.attemptId : deriveAttemptId(snapshot.runId, `w${index + 1}`, typeof worker.attempt === "number" ? worker.attempt : 1),
+          runId: snapshot.runId,
+        })),
+      ),
+    } as WorkerRunSnapshot;
   };
-  return [snapshotItem(merged)];
+  const idempotencyKey =
+    extras.sessionId && extras.toolCallId
+      ? `delegate_write:${extras.sessionId}:${extras.toolCallId}`
+      : undefined;
+  const ref = asyncRunRegistry.launch({
+    idempotencyKey,
+    requireDurableClaim: true,
+    workerIds: tasks.map((_task, index) => `w${index + 1}`),
+    parentSessionId: extras.sessionId,
+    start: execute,
+    cancelWorker: () => false,
+  });
+  const promise = asyncRunRegistry.promiseFor(ref.runRef);
+  if (!promise) {
+    throw new Error("Async run registration failed.");
+  }
+  return [snapshotItem(await promise)];
 };
 
 interface RunOneWriteOptions {
@@ -570,6 +594,11 @@ async function delegateWritePlanImpl(
     },
   ];
 
+  if (!(typeof meta.runId === "string" && meta.runId) && !extras.toolCallId) {
+    return blocked(
+      "Write plan dispatch requires a stable runId or tool call identity for its durable claim; duplicate execution cannot be ruled out without one. No workers started and no files changed.",
+    );
+  }
   const availability = deriveOrchestrationAvailability(
     extras.config.experimental ?? {},
   );
@@ -602,7 +631,7 @@ async function delegateWritePlanImpl(
   const journal = new WorkerJournal();
   let journalError: string | undefined;
   let priorCompletedIds: string[] = [];
-  if (typeof meta.runId === "string") {
+  if (typeof meta.runId === "string" || extras.toolCallId) {
     try {
       const snapshot = journal.snapshot();
       const parentRun = snapshot.runs.find(
@@ -715,7 +744,7 @@ async function delegateWritePlanImpl(
     sessionId: extras.sessionId,
     toolCallId: extras.toolCallId,
     createdAt,
-    workers: records.map((record) => {
+    workers: records.map((record) => stampWorkerAttempt((() => {
       if (record.worker) {
         return {
           ...record.worker,
@@ -758,7 +787,7 @@ async function delegateWritePlanImpl(
         mode: record.kind === "write" ? "write" : "read",
         applyState: record.status === "pending-diff" ? "pending" : "none",
       } satisfies WorkerSnapshot;
-    }),
+    })() as WorkerSnapshot, record.worker?.runId ?? runId, record.attempt)),
     persistence: journalError
       ? { durable: false, degraded: true, error: journalError }
       : { durable: true, degraded: false },
@@ -804,6 +833,9 @@ async function delegateWritePlanImpl(
     });
   } catch (error) {
     journalError = error instanceof Error ? error.message : String(error);
+    return blocked(
+      `Write plan durable record could not be written (${journalError}). No workers started because duplicate execution could not be ruled out.`,
+    );
   }
   emit();
 
@@ -881,6 +913,7 @@ async function delegateWritePlanImpl(
     executeTool: createWorkerToolExecutor(extras),
     sessionId: extras.sessionId,
     runId,
+    journal,
   });
   const result = await executeWritePlanSequentially({
     plan: validation.plan,
@@ -900,6 +933,8 @@ async function delegateWritePlanImpl(
             payload: {
               workers: next.map((record) => ({
                 workerId: record.id,
+                attemptId: deriveAttemptId(record.worker?.runId ?? runId, record.id, record.attempt),
+                attempt: record.attempt,
                 runId: record.worker?.runId,
                 applyState: record.worker?.applyState,
                 title: record.objective.slice(0, 80),
@@ -994,6 +1029,7 @@ async function delegateWritePlanImpl(
           kind: record.kind,
           status: record.status,
           attempt: record.attempt,
+          attemptId: deriveAttemptId(record.worker?.runId ?? runId, record.id, record.attempt),
           waitingReason: record.waitingReason,
           blocker: record.blocker,
           diff: record.worker?.diff,

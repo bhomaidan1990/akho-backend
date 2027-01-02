@@ -4,10 +4,13 @@ import {
   DecompositionPlan,
   DecompositionSubtask,
   DEFAULT_DECOMPOSITION_LIMITS,
+  DecompositionValidationOptions,
   validateDecompositionPlan,
 } from "../internal/subagents/decompositionPlan";
 import {
+  buildTaskEnvelope,
   checkTypedWorkerResult,
+  TaskEnvelope,
   isTerminalSubtaskStatus,
   SequentialSynthesis,
   SubtaskExecutionRecord,
@@ -23,7 +26,11 @@ import {
   RepairOutcome,
 } from "../internal/subagents/repairReplan";
 import {
+  deriveAttemptId,
+  deriveRepairAttemptId,
+  parseAttemptId,
   emptyWorkerResult,
+  stampWorkerAttempt,
   WorkerResult,
   WorkerSnapshot,
   WorkerRoutingTrace,
@@ -35,8 +42,10 @@ import {
   PoolRequirement,
   ReservationManager,
   requirementFromSnapshot,
+  DEFAULT_WORKER_LEASE_MS,
 } from "../internal/subagents/admission";
 import type { CapacitySnapshot } from "../internal/subagents/capacityTelemetry";
+import { WorkerJournal } from "./journal";
 
 import {
   registerOrchestrator,
@@ -69,9 +78,13 @@ export type SubtaskRunner = (args: {
   subtask: DecompositionSubtask;
   prompt: string;
   attempt: number;
+  attemptId?: string;
+  fence?: () => boolean;
   repair?: { errors: string[] };
   signal: AbortSignal;
+  envelope?: TaskEnvelope;
   onWorkerSnapshot?: (worker: WorkerSnapshot) => void;
+  onHeartbeat?: () => void;
 }) => Promise<SubtaskRunOutcome>;
 
 /**
@@ -90,6 +103,7 @@ export interface AdmissionOptions {
   perRunLimit?: number;
   globalLimit?: number;
   globalManager?: ReservationManager;
+  leaseMs?: number;
   requirementsFor?: (subtask: DecompositionSubtask) => PoolRequirement[];
   prepareRequirementsFor?: (
     subtask: DecompositionSubtask,
@@ -169,7 +183,10 @@ export class SequentialPlanExecutor {
   private readonly records = new Map<string, SubtaskExecutionRecord>();
   private readonly controllers = new Map<string, AbortController>();
   private readonly admission?: AdmissionOptions;
-  private readonly runReservations = new ReservationManager();
+  private readonly runId: string;
+  private readonly planVersion: number;
+  private readonly runReservations: ReservationManager;
+  private readonly leaseRenewals = new Map<string, () => void>();
   private readonly capacityWaiting = new Map<string, string>();
   private readonly preparedAdmission = new Map<string, PoolRequirement[]>();
   private readonly inFlightBudget = {
@@ -180,6 +197,7 @@ export class SequentialPlanExecutor {
   private schedulerWake?: () => void;
   private aggregate: SubtaskUsage = { ...ZERO_USAGE, costUsd: 0 };
   workersStarted = 0;
+  private currentFence?: () => boolean;
 
   constructor(args: {
     plan: DecompositionPlan;
@@ -192,6 +210,8 @@ export class SequentialPlanExecutor {
     initialRepairHistory?: RepairHistoryEntry[];
     onRepairHistory?: (entry: RepairHistoryEntry) => void;
     admission?: AdmissionOptions;
+    runId?: string;
+    planVersion?: number;
   }) {
     this.plan = args.plan;
     this.order = args.order;
@@ -201,6 +221,11 @@ export class SequentialPlanExecutor {
     this.modelId = args.modelId;
     this.onRepairHistory = args.onRepairHistory;
     this.admission = args.admission;
+    this.runId = args.runId ?? "plan-run";
+    this.planVersion = args.planVersion ?? 1;
+    this.runReservations = new ReservationManager({
+      leaseMs: args.admission?.leaseMs ?? DEFAULT_WORKER_LEASE_MS,
+    });
     for (const task of args.plan.subtasks) {
       const history = (args.initialRepairHistory ?? []).filter(
         (entry) => entry.subtaskId === task.id,
@@ -240,7 +265,7 @@ export class SequentialPlanExecutor {
       if (!record || isTerminalSubtaskStatus(record.status)) {
         continue;
       }
-      if (record.status === "running") {
+      if (record.status === "running" || record.status === "verifying" || record.status === "unknown") {
         record.waitingReason = undefined;
         continue;
       }
@@ -313,7 +338,8 @@ export class SequentialPlanExecutor {
     if (
       !record ||
       !isTerminalSubtaskStatus(record.status) ||
-      record.status === "completed"
+      record.status === "completed" ||
+      record.status === "unknown"
     ) {
       return this.synthesis();
     }
@@ -509,6 +535,17 @@ export class SequentialPlanExecutor {
     this.emit();
   }
 
+  private leaseExpired(holderId: string): void {
+    const id = holderId.split(":attempt-")[0];
+    const record = this.records.get(id);
+    if (record && !isTerminalSubtaskStatus(record.status)) {
+      this.controllers.get(id)?.abort();
+      record.status = "unknown";
+      record.decisionReason = "Worker lease expired without heartbeat; outcome unknown, never completed.";
+      record.result = emptyWorkerResult("blocked", record.decisionReason, [record.decisionReason]);
+    }
+  }
+
   private requirementsFor(id: string): PoolRequirement[] {
     const subtask = this.plan.subtasks.find((task) => task.id === id);
     const pools = (this.admission?.pools ?? [])
@@ -531,7 +568,7 @@ export class SequentialPlanExecutor {
   private tryAdmit(
     id: string,
     requirements: PoolRequirement[] = this.requirementsFor(id),
-  ): { ok: true; release: () => void } | { ok: false; waitReason: string } {
+  ): { ok: true; release: () => void; renew: () => void; isCurrent: () => boolean } | { ok: false; waitReason: string } {
     const holder = `${id}:attempt-${(this.records.get(id)?.attempt ?? 0) + 1}`;
     const perRunRequirements = [
       ...requirements,
@@ -544,13 +581,22 @@ export class SequentialPlanExecutor {
           ]
         : []),
     ];
-    const perRun = this.runReservations.tryAcquire(holder, perRunRequirements);
+    const leaseMs = this.admission?.leaseMs ?? DEFAULT_WORKER_LEASE_MS;
+    const onExpire = () => this.leaseExpired(holder);
+    const perRun = this.runReservations.tryAcquire(holder, perRunRequirements, { leaseMs, priority: "background", onExpire });
     if (!perRun.ok) {
       return { ok: false, waitReason: perRun.waitReason };
     }
     const globalManager = this.admission?.globalManager;
     if (!globalManager) {
-      return { ok: true, release: () => perRun.reservation.release() };
+      return {
+        ok: true,
+        release: () => perRun.reservation.release(),
+        renew: () => {
+          if (!perRun.reservation.renew()) perRun.reservation.release();
+        },
+        isCurrent: () => perRun.reservation.checkGeneration(perRun.reservation.generation),
+      };
     }
     const globalRequirements = [
       ...requirements,
@@ -563,7 +609,7 @@ export class SequentialPlanExecutor {
           ]
         : []),
     ];
-    const global = globalManager.tryAcquire(holder, globalRequirements);
+    const global = globalManager.tryAcquire(holder, globalRequirements, { leaseMs, priority: "background", onExpire });
     if (!global.ok) {
       perRun.reservation.release();
       return { ok: false, waitReason: global.waitReason };
@@ -574,6 +620,24 @@ export class SequentialPlanExecutor {
         global.reservation.release();
         perRun.reservation.release();
       },
+      renew: () => {
+        const globalCurrent = global.reservation.renew();
+        const perRunCurrent = perRun.reservation.renew();
+        if (!globalCurrent || !perRunCurrent) {
+          global.reservation.release();
+          perRun.reservation.release();
+        }
+      },
+      isCurrent: () =>
+        global.reservation.checkGeneration(global.reservation.generation) &&
+        perRun.reservation.checkGeneration(perRun.reservation.generation),
+    };
+  }
+
+  private startLeaseHeartbeat(id: string, renew: () => void): () => void {
+    this.leaseRenewals.set(id, renew);
+    return () => {
+      this.leaseRenewals.delete(id);
     };
   }
 
@@ -602,9 +666,11 @@ export class SequentialPlanExecutor {
       const admitted = this.tryAdmit(id, requirements);
       if (admitted.ok) {
         this.capacityWaiting.delete(id);
+        const stopHeartbeat = this.startLeaseHeartbeat(id, admitted.renew);
         try {
-          await this.executeOne(id, isRetry);
+          await this.executeOne(id, isRetry, admitted.isCurrent);
         } finally {
+          stopHeartbeat();
           admitted.release();
         }
         return;
@@ -685,10 +751,12 @@ export class SequentialPlanExecutor {
         }
         this.capacityWaiting.delete(id);
         started = true;
+        const stopHeartbeat = this.startLeaseHeartbeat(id, admitted.renew);
         const promise = (async () => {
           try {
-            await this.executeOne(id);
+            await this.executeOne(id, false, admitted.isCurrent);
           } finally {
+            stopHeartbeat();
             admitted.release();
             running.delete(id);
             this.schedulerWake?.();
@@ -731,7 +799,7 @@ export class SequentialPlanExecutor {
     await Promise.all([...running.values()]);
   }
 
-  private async executeOne(id: string, isRetry = false): Promise<void> {
+  private async executeOne(id: string, isRetry = false, leaseFence?: () => boolean): Promise<void> {
     const subtask = this.plan.subtasks.find((task) => task.id === id);
     const record = this.records.get(id);
     if (!subtask || !record || isTerminalSubtaskStatus(record.status)) {
@@ -846,34 +914,70 @@ export class SequentialPlanExecutor {
         pendingRepair = undefined;
       };
       for (;;) {
+        if (leaseFence && !leaseFence()) {
+          record.status = "unknown";
+          record.decisionReason = "Worker lease expired without heartbeat; outcome unknown, never completed.";
+          record.result = emptyWorkerResult("blocked", record.decisionReason, [record.decisionReason]);
+          break;
+        }
         this.workersStarted++;
+        record.attemptId = deriveRepairAttemptId(this.runId, id, record.attempt, record.repairTurns);
         const attemptSubtask = repairErrors
           ? this.repairSubtask(effective)
           : effective;
+        const envelope = buildTaskEnvelope({
+          runId: this.runId,
+          planVersion: this.planVersion,
+          taskId: id,
+          attemptId: deriveRepairAttemptId(this.runId, id, record.attempt, record.repairTurns),
+          objective: attemptSubtask.objective,
+          acceptanceCriteria: attemptSubtask.acceptanceCriteria,
+          inputArtifacts: attemptSubtask.files ?? [],
+          contextBudget: attemptSubtask.budget.contextTokens,
+          requiredCapabilities: attemptSubtask.requiredReadCapabilities,
+          allowedTools: [...new Set([...attemptSubtask.requiredReadCapabilities, ...attemptSubtask.writeCapabilities])],
+          outputSchema: { type: "worker-result", schemaVersion: 1 },
+          timeout: attemptSubtask.budget.timeSeconds,
+        });
         let outcome: SubtaskRunOutcome;
+        const fenceToken = { live: true };
+        const attemptFence = () => fenceToken.live && !controller.signal.aborted && (leaseFence?.() ?? true);
+        this.currentFence = attemptFence;
         try {
           outcome = await this.runSubtask({
+            envelope,
             subtask: attemptSubtask,
             prompt: repairErrors
               ? `${prompt}\n\nYour previous typed result was rejected: ${repairErrors.join("; ")}. Repair budget is small: do not redo the full research. Verify only the cited evidence you need, then submit one corrected typed result with verified file and line evidence and an empty blockers array, or a blocked result naming the blocker.`
               : prompt,
             attempt: record.attempt,
+            attemptId: deriveRepairAttemptId(this.runId, id, record.attempt, record.repairTurns),
+            fence: attemptFence,
             repair: repairErrors ? { errors: repairErrors } : undefined,
             signal: controller.signal,
+            onHeartbeat: () => this.leaseRenewals.get(id)?.(),
           });
         } catch (error) {
           const message =
             error instanceof Error ? error.message : String(error);
-          outcome = {
-            result: emptyWorkerResult(
+          const failedResult = emptyWorkerResult(
               controller.signal.aborted ? "cancelled" : "failed",
               controller.signal.aborted
                 ? "Cancelled by the user."
                 : "Worker failed.",
               [message.slice(0, 400)],
-            ),
-            usage: { ...ZERO_USAGE },
-          };
+            );
+          Object.assign(failedResult, { taskId: id, attemptId: envelope.attemptId });
+          outcome = { result: failedResult, usage: { ...ZERO_USAGE } };
+        } finally {
+          fenceToken.live = false;
+          if (this.currentFence === attemptFence) this.currentFence = undefined;
+        }
+        const outcomeAttempt = parseAttemptId(outcome.worker?.attemptId ?? (outcome.result as { attemptId?: string }).attemptId);
+        if (outcomeAttempt && (outcomeAttempt.runId !== this.runId || outcomeAttempt.workerId !== id || outcomeAttempt.attempt !== record.attempt || outcomeAttempt.repairTurn !== record.repairTurns)) {
+          const staleResult = emptyWorkerResult("blocked", "Stale worker result rejected: attempt identity does not match the current fenced attempt; outcome unknown, never completed.", ["Stale worker result rejected; outcome unknown."]);
+          Object.assign(staleResult, { taskId: id, attemptId: envelope.attemptId });
+          outcome = { ...outcome, worker: undefined, result: staleResult };
         }
         record.usage = {
           contextTokens:
@@ -888,10 +992,25 @@ export class SequentialPlanExecutor {
               : (record.usage.costUsd ?? 0) + (outcome.usage.costUsd ?? 0),
         };
         this.addUsage(outcome.usage);
+        if (leaseFence && !leaseFence()) {
+          record.status = "unknown";
+          record.decisionReason = "Worker lease expired without heartbeat; outcome unknown, never completed.";
+          record.result = emptyWorkerResult("blocked", record.decisionReason, [record.decisionReason]);
+          Object.assign(record.result, { taskId: id, attemptId: deriveRepairAttemptId(this.runId, id, record.attempt, record.repairTurns) });
+          break;
+        }
         record.result = outcome.result;
 
         if (controller.signal.aborted) {
           finishRepair("blocked", outcome);
+          if ((record.status as string) === "unknown") {
+            record.result = emptyWorkerResult(
+              "blocked",
+              record.decisionReason ?? "Worker lease expired; outcome unknown, never completed.",
+              [record.decisionReason ?? "Worker lease expired; outcome unknown."],
+            );
+            break;
+          }
           record.status = "cancelled";
           record.result = emptyWorkerResult(
             "cancelled",
@@ -912,8 +1031,19 @@ export class SequentialPlanExecutor {
           ]);
           break;
         }
-        const check = checkTypedWorkerResult(outcome.result, subtask);
+        record.status = "verifying";
+        this.emit();
+        const check = checkTypedWorkerResult(outcome.result, subtask, envelope);
+        if (check.ok && leaseFence && !leaseFence()) {
+          record.status = "unknown";
+          record.decisionReason = "Worker lease expired without heartbeat; outcome unknown, never completed.";
+          record.result = emptyWorkerResult("blocked", record.decisionReason, [record.decisionReason]);
+          break;
+        }
         if (check.ok) {
+          if (outcome.worker) stampWorkerAttempt(outcome.worker, this.runId, record.attempt, envelope.attemptId);
+          outcome.result = { ...outcome.result, artifacts: outcome.result.artifacts ?? [], tests: outcome.result.tests ?? [] };
+          record.result = outcome.result;
           finishRepair(
             outcome.result.status === "completed" ? "repaired" : "blocked",
             outcome,
@@ -971,6 +1101,7 @@ export async function executeSequentialPlan(args: {
   planInput: unknown;
   runSubtask: SubtaskRunner;
   limits?: DecompositionBudgetLimits;
+  validationOptions?: DecompositionValidationOptions;
   onState?: (records: SubtaskExecutionRecord[]) => void;
   parentSignal?: AbortSignal;
   onExecutor?: (executor: SequentialPlanExecutor) => void;
@@ -978,6 +1109,8 @@ export async function executeSequentialPlan(args: {
   initialRepairHistory?: RepairHistoryEntry[];
   onRepairHistory?: (entry: RepairHistoryEntry) => void;
   admission?: AdmissionOptions;
+  runId?: string;
+  planVersion?: number;
 }): Promise<SequentialExecutionResult> {
   if (!args.enabled) {
     return {
@@ -989,7 +1122,11 @@ export async function executeSequentialPlan(args: {
       repairHistory: [],
     };
   }
-  const validation = validateDecompositionPlan(args.planInput, args.limits);
+  const validation = validateDecompositionPlan(
+    args.planInput,
+    args.limits,
+    args.validationOptions,
+  );
   if (!validation.ok) {
     return {
       mode: "single-agent",
@@ -1009,6 +1146,8 @@ export async function executeSequentialPlan(args: {
     initialRepairHistory: args.initialRepairHistory,
     onRepairHistory: args.onRepairHistory,
     admission: args.admission,
+    runId: args.runId,
+    planVersion: args.planVersion,
   });
   args.onExecutor?.(executor);
   const synthesis = await executor.run(args.parentSignal);
@@ -1049,12 +1188,14 @@ export function createPhaseASubtaskRunner(deps: {
   executeTool: WorkerToolExecutor;
   verifyEvidenceFile?: (path: string) => Promise<number | undefined>;
   recordDir?: string;
+  journal?: WorkerJournal;
   sessionId?: string;
   runId?: string;
   minContextTokens?: number;
   onWorkerSnapshot?: (worker: WorkerSnapshot) => void;
 }): SubtaskRunner {
-  return async ({ subtask, prompt, attempt, signal, onWorkerSnapshot }) => {
+  return async ({ subtask, prompt, attempt, attemptId, fence, signal, onWorkerSnapshot, onHeartbeat }) => {
+    let lastProgress = "";
     const assignment = deps.modelForSubtask?.(subtask);
     const workerLlm = assignment?.llm ?? deps.llm;
     const tools: Tool[] = workerToolDefinitions(
@@ -1078,12 +1219,20 @@ export function createPhaseASubtaskRunner(deps: {
       minContextTokens: deps.minContextTokens,
       runTimeoutMs: Math.max(1000, subtask.budget.timeSeconds * 1000),
       recordDir: deps.recordDir,
+      journal: deps.journal,
       attempt,
+      attemptId,
+      fence,
       runId: deps.runId,
       verifyEvidenceFile: deps.verifyEvidenceFile,
       onSnapshot: (snapshot) => {
         const worker = snapshot.workers[0];
         if (worker) {
+          const progress = `${worker.status}:${worker.toolsCalled.length}:${worker.tokensUsed}:${worker.contextTokens}`;
+          if (progress !== lastProgress && (worker.status === "running" || worker.status === "verifying")) {
+            lastProgress = progress;
+            onHeartbeat?.();
+          }
           if (assignment?.routing) {
             worker.routing = assignment.routing;
           }
@@ -1109,10 +1258,11 @@ export function createPhaseASubtaskRunner(deps: {
         { sessionId: deps.sessionId, parentSignal: signal },
       );
       const worker = snapshot.workers[0];
+      const rawResult = worker.result ?? emptyWorkerResult("failed", "Worker returned no result.");
       return {
-        result:
-          worker.result ??
-          emptyWorkerResult("failed", "Worker returned no result."),
+        result: !rawResult.taskId && !rawResult.attemptId
+          ? { ...rawResult, taskId: subtask.id, attemptId }
+          : rawResult,
         usage: {
           contextTokens: worker.contextTokens,
           toolCalls: worker.toolsCalled.filter(
@@ -1128,3 +1278,253 @@ export function createPhaseASubtaskRunner(deps: {
     }
   };
 }
+
+// Tool callers depend on this boundary, not a stack-specific plan state machine.
+export interface PlanActCallerInput {
+  planInput: unknown;
+  runSubtask: SubtaskRunner;
+  idempotencyKey: string;
+  runId: string;
+  planVersion?: number;
+  admission?: AdmissionOptions;
+  limits?: DecompositionBudgetLimits;
+  validationOptions?: DecompositionValidationOptions;
+  parentSignal?: AbortSignal;
+  onRepairHistory?: (entry: RepairHistoryEntry) => void;
+  onState?: (records: SubtaskExecutionRecord[]) => void;
+}
+
+export interface PlanActCallerSubmission {
+  runId: string;
+  duplicate: boolean;
+  promise: Promise<SequentialExecutionResult>;
+}
+
+export interface PlanActCaller {
+  submit(input: PlanActCallerInput): PlanActCallerSubmission;
+}
+
+export interface PlanExecutionSnapshot {
+  runId: string;
+  planVersion: number;
+  duplicate: boolean;
+  settled: boolean;
+  records: SubtaskExecutionRecord[];
+  repairTurns: number;
+  timeline: Array<{ seq: number; type: string; workerId?: string; attemptId?: string; ts: number }>;
+}
+
+export class PlanExecutionService implements PlanActCaller {
+  private readonly runs = new Map<string, { snapshot: PlanExecutionSnapshot; promise: Promise<SequentialExecutionResult>; planHash?: string }>();
+  private readonly byKey = new Map<string, string>();
+
+  constructor(private readonly deps: { journal?: WorkerJournal } = {}) {}
+
+  submit(args: PlanActCallerInput): PlanActCallerSubmission {
+    const planVersion = args.planVersion ?? 1;
+    const validation = validateDecompositionPlan(args.planInput, args.limits, args.validationOptions);
+    const existingRunId = this.byKey.get(args.idempotencyKey);
+    if (existingRunId && this.runs.has(existingRunId)) {
+      const existing = this.runs.get(existingRunId)!;
+      if (validation.ok && existing.planHash && existing.planHash !== validation.planHash) {
+        throw new Error("Idempotency key already bound to a different plan version; refusing silent duplicate.");
+      }
+      return { runId: existingRunId, duplicate: true, promise: existing.promise };
+    }
+    if (!validation.ok) {
+      const promise = executeSequentialPlan({ enabled: true, planInput: args.planInput, runSubtask: args.runSubtask, admission: args.admission, limits: args.limits, validationOptions: args.validationOptions, parentSignal: args.parentSignal, runId: args.runId, planVersion, onRepairHistory: args.onRepairHistory, onState: args.onState });
+      return { runId: args.runId, duplicate: false, promise };
+    }
+    if (!this.deps.journal) throw new Error("Plan execution requires a durable journal; refusing dispatch without crash-safe claim.");
+    const blockingClaim = (events: ReturnType<WorkerJournal["readAll"]>) => events.find((event) => {
+      if (event.type !== "dispatch_claim" || event.payload.idempotencyKey !== args.idempotencyKey || event.payload.planExecution !== true) return false;
+      const runEvents = events.filter((e) => e.runId === event.runId);
+      if (runEvents.some((e) => e.type === "dispatch_claim_resolved" && e.payload.idempotencyKey === args.idempotencyKey && e.payload.resolution === "journal-failed-before-dispatch")) return false;
+      const claimedAt = typeof event.payload.claimedAt === "number" ? event.payload.claimedAt : event.ts;
+      const dispatched = runEvents.some((e) => e.type === "plan_version" || e.type === "worker_state" || e.type === "worker_result");
+      return dispatched || Date.now() - claimedAt < 60_000;
+    });
+    const claimResult = this.deps.journal?.appendIfAbsent(
+      { runId: args.runId, attempt: 1, type: "dispatch_claim", payload: { idempotencyKey: args.idempotencyKey, planExecution: true, planVersion, planHash: validation.planHash, runRef: args.runId, claimedAt: Date.now() } },
+      (events) => !!blockingClaim(events));
+    const claim = claimResult && !claimResult.appended ? blockingClaim(claimResult.events) : undefined;
+    if (claim) {
+      if ((typeof claim.payload.planHash === "string" && claim.payload.planHash !== validation.planHash) || (typeof claim.payload.planVersion === "number" && claim.payload.planVersion !== planVersion)) {
+        throw new Error("Idempotency key already bound to a different plan version; refusing silent duplicate.");
+      }
+      const snapshot = this.restoredSnapshot(claim.runId, planVersion);
+      const promise = Promise.resolve<SequentialExecutionResult>({
+        mode: "decomposed",
+        notice: "Duplicate plan submission returned existing backend run, no redispatch.",
+        workersStarted: 0,
+        records: snapshot.records,
+        repairHistory: snapshot.records.flatMap((r) => r.repairHistory ?? []),
+      });
+      this.runs.set(claim.runId, { snapshot, promise, planHash: validation.planHash });
+      this.byKey.set(args.idempotencyKey, claim.runId);
+      return { runId: claim.runId, duplicate: true, promise };
+    }
+    const resolveClaim = (resolution: string) => {
+      try { this.deps.journal?.append({ runId: args.runId, attempt: 1, type: "dispatch_claim_resolved", payload: { idempotencyKey: args.idempotencyKey, planExecution: true, resolution } }); } catch { /* stale claim-only recovery covers journal outage */ }
+    };
+    try {
+      this.deps.journal?.recordPlanVersion({
+        runId: args.runId, attempt: 1, planVersion, planHash: validation.planHash,
+        subtaskIds: validation.plan.subtasks.map((t) => t.id), plan: validation.plan,
+      });
+    } catch (error) {
+      resolveClaim("journal-failed-before-dispatch");
+      throw error;
+    }
+    const initialRepairHistory = (this.deps.journal?.readAll() ?? [])
+      .filter((event) => event.runId === args.runId && event.type === "repair_history")
+      .map((event) => event.payload.entry)
+      .filter((entry): entry is RepairHistoryEntry => !!entry && typeof entry === "object");
+    const snapshot: PlanExecutionSnapshot = {
+      runId: args.runId, planVersion, duplicate: false, settled: false,
+      records: [], repairTurns: initialRepairHistory.length, timeline: [],
+    };
+    const workerPayload = (records: SubtaskExecutionRecord[]) => records.map((r) => ({
+      workerId: r.id, attemptId: r.attemptId ?? deriveRepairAttemptId(args.runId, r.id, r.attempt, r.repairTurns),
+      attempt: r.attempt, title: r.objective, objective: r.objective, status: r.status, result: r.result,
+      usage: r.usage, repairTurns: r.repairTurns, waitingReason: r.waitingReason, decisionReason: r.decisionReason,
+    }));
+    let journalError: string | undefined;
+    const promise = executeSequentialPlan({
+      enabled: true, planInput: validation.plan, runSubtask: args.runSubtask,
+      admission: args.admission, limits: args.limits, validationOptions: args.validationOptions,
+      parentSignal: args.parentSignal, runId: args.runId, planVersion, initialRepairHistory,
+      onRepairHistory: (entry) => {
+        try { this.deps.journal?.recordRepairHistory({ runId: args.runId, entry }); } catch (error) { journalError = error instanceof Error ? error.message : String(error); }
+        args.onRepairHistory?.(entry);
+      },
+      onState: (records) => {
+        snapshot.records = structuredClone(records);
+        try { this.deps.journal?.append({ runId: args.runId, attempt: 1, type: "worker_state", payload: { planExecutionRecords: true, workers: workerPayload(records) } }); } catch (error) { journalError = error instanceof Error ? error.message : String(error); }
+        snapshot.repairTurns = records.reduce((sum, r) => sum + r.repairTurns, 0);
+        args.onState?.(records);
+      },
+    }).then((result) => {
+      snapshot.records = structuredClone(result.records);
+      snapshot.settled = true;
+      try { this.deps.journal?.append({ runId: args.runId, attempt: 1, type: "worker_state", payload: { planExecutionSettled: true, status: "settled", attemptIds: Object.fromEntries(result.records.map((r) => [r.id, r.attemptId ?? deriveRepairAttemptId(args.runId, r.id, r.attempt, r.repairTurns)])), workers: workerPayload(result.records) } }); } catch (error) { journalError = error instanceof Error ? error.message : String(error); }
+      if (!journalError) resolveClaim("settled");
+      snapshot.repairTurns = result.records.reduce((sum, r) => sum + r.repairTurns, 0);
+      return journalError ? { ...result, notice: `${result.notice} Plan execution journal degraded: ${journalError}` } : result;
+    }).catch((error) => {
+      const message = error instanceof Error ? error.message : String(error);
+      const records = snapshot.records.length ? snapshot.records : validation.plan.subtasks.map((t) => ({
+        id: t.id, objective: t.objective, status: "blocked" as const, attempt: 0,
+        waitingReason: `Plan execution failed before worker completion: ${message}`,
+        usage: { ...ZERO_USAGE }, repairTurns: 0,
+      }));
+      snapshot.records = structuredClone(records);
+      snapshot.settled = true;
+      try { this.deps.journal?.append({ runId: args.runId, attempt: 1, type: "worker_state", payload: { planExecutionSettled: true, status: "settled", executionError: message, workers: workerPayload(records) } }); } catch { /* resolved below best effort */ }
+      resolveClaim("execution-failed");
+      return { mode: "decomposed" as const, notice: `Plan execution failed, claim resolved without redispatch: ${message}`, workersStarted: 0, records, repairHistory: initialRepairHistory, planHash: validation.planHash };
+    });
+    this.runs.set(args.runId, { snapshot, promise, planHash: validation.planHash });
+    this.byKey.set(args.idempotencyKey, args.runId);
+    return { runId: args.runId, duplicate: false, promise };
+  }
+
+  snapshot(runId: string): PlanExecutionSnapshot | undefined {
+    const entry = this.runs.get(runId);
+    const base = entry?.snapshot ?? this.restoredSnapshot(runId, 1);
+    if (!entry && base.timeline.length === 0) return undefined;
+    return {
+      ...structuredClone(base),
+      timeline: (this.deps.journal?.readAll() ?? [])
+        .filter((event) => event.runId === runId)
+        .map((event) => ({ seq: event.seq, type: event.type, workerId: event.workerId, attemptId: event.attemptId, ts: event.ts })),
+    };
+  }
+
+  private restoredSnapshot(runId: string, planVersion: number): PlanExecutionSnapshot {
+    const events = (this.deps.journal?.readAll() ?? []).filter((event) => event.runId === runId);
+    const planEvent = [...events].reverse().find((event) => event.type === "plan_version");
+    const subtaskIds = Array.isArray(planEvent?.payload.subtaskIds)
+      ? planEvent.payload.subtaskIds.filter((id): id is string => typeof id === "string")
+      : [];
+    const repairHistory = events
+      .filter((event) => event.type === "repair_history")
+      .map((event) => event.payload.entry)
+      .filter((entry): entry is RepairHistoryEntry => !!entry && typeof entry === "object");
+    const planSubtasks = Array.isArray((planEvent?.payload.plan as { subtasks?: unknown[] } | undefined)?.subtasks)
+      ? ((planEvent!.payload.plan as { subtasks: Array<Record<string, unknown>> }).subtasks)
+      : [];
+    const objectiveById = new Map(planSubtasks.filter((t) => typeof t.id === "string").map((t) => [t.id as string, typeof t.objective === "string" ? t.objective : t.id as string]));
+    const latestStatus = new Map<string, string>();
+    const latestWorker = new Map<string, Record<string, unknown>>();
+    const latestResult = new Map<string, unknown>();
+    const latestAttempt = new Map<string, number>();
+    const expectedExternal = new Map<string, string>();
+    for (const event of events) {
+      if (event.type === "worker_state" && event.workerId && typeof event.payload.status === "string" && event.payload.status !== "settled") {
+        if (typeof event.payload.externalTaskId === "string") expectedExternal.set(event.workerId, event.payload.externalTaskId);
+        if (event.payload.status !== "completed" || latestStatus.get(event.workerId) !== "unknown")
+          latestStatus.set(event.workerId, event.payload.status);
+      }
+      if (event.type === "worker_result" && event.workerId) {
+        const result = event.payload.result as { status?: string; taskId?: string; attemptId?: string; provenance?: { source?: string; attemptId?: string; externalTaskId?: string } } | undefined;
+        const external = expectedExternal.get(event.workerId);
+        const base = deriveAttemptId(runId, event.workerId, event.attempt);
+        const attemptOk = !!event.attemptId && (event.attemptId === base || event.attemptId.startsWith(`${base}:repair:`));
+        if (attemptOk && result?.status === "completed" && result.taskId === event.workerId && result.attemptId === event.attemptId &&
+          result.provenance?.source === "local-swarm-mcp" && result.provenance.attemptId === event.attemptId &&
+          !!result.provenance.externalTaskId && event.payload.externalTaskId === result.provenance.externalTaskId &&
+          (!external || result.provenance.externalTaskId === external)) {
+          latestStatus.set(event.workerId, "completed");
+          latestResult.set(event.workerId, result);
+        }
+      }
+      const workers = Array.isArray(event.payload.workers) ? event.payload.workers as Array<Record<string, unknown>> : [];
+      for (const w of workers) {
+        if (typeof w.workerId !== "string" || typeof w.status !== "string") continue;
+        const result = w.result as { status?: string; taskId?: string; attemptId?: string; provenance?: { attemptId?: string; externalTaskId?: string } } | undefined;
+        const expectedAttemptId = typeof w.attemptId === "string" ? w.attemptId : deriveAttemptId(runId, w.workerId, typeof w.attempt === "number" ? w.attempt : 1);
+        const verified = result?.status === "completed" && result.taskId === w.workerId && result.attemptId === expectedAttemptId &&
+          (!result.provenance || (result.provenance.attemptId === expectedAttemptId && !!result.provenance.externalTaskId && (!expectedExternal.get(w.workerId) || result.provenance.externalTaskId === expectedExternal.get(w.workerId))));
+        latestWorker.set(w.workerId, w);
+        latestStatus.set(w.workerId, w.status === "completed" && !verified ? "unknown" : w.status);
+        if (w.result) latestResult.set(w.workerId, w.result);
+        if (typeof w.attempt === "number") latestAttempt.set(w.workerId, w.attempt);
+      }
+    }
+    const terminal = new Set(["completed", "blocked", "failed", "cancelled", "interrupted", "unknown"]);
+    const settled = events.some((e) => e.payload.planExecutionSettled === true) ||
+      (subtaskIds.length > 0 && subtaskIds.every((id) => terminal.has(latestStatus.get(id) ?? "")));
+    return {
+      runId,
+      planVersion: typeof planEvent?.payload.planVersion === "number" ? planEvent.payload.planVersion : planVersion,
+      duplicate: true,
+      settled,
+      records: subtaskIds.map((id) => ({
+        id,
+        objective: (typeof latestWorker.get(id)?.objective === "string" ? latestWorker.get(id)!.objective as string : typeof latestWorker.get(id)?.title === "string" ? latestWorker.get(id)!.title as string : objectiveById.get(id) ?? id),
+        status: (latestStatus.get(id) ?? "unknown") as never,
+        attempt: latestAttempt.get(id) ?? 1,
+        attemptId: (latestResult.get(id) as { attemptId?: string } | undefined)?.attemptId ?? (typeof latestWorker.get(id)?.attemptId === "string" ? latestWorker.get(id)!.attemptId as string : deriveRepairAttemptId(runId, id, latestAttempt.get(id) ?? 1, repairHistory.filter((e) => e.subtaskId === id).length)),
+        result: latestResult.get(id) as never,
+        usage: (latestWorker.get(id)?.usage as SubtaskExecutionRecord["usage"] | undefined) ?? { ...ZERO_USAGE },
+        waitingReason: typeof latestWorker.get(id)?.waitingReason === "string" ? latestWorker.get(id)!.waitingReason as string : undefined,
+        decisionReason: typeof latestWorker.get(id)?.decisionReason === "string" ? latestWorker.get(id)!.decisionReason as string : undefined,
+        repairTurns: typeof latestWorker.get(id)?.repairTurns === "number" ? latestWorker.get(id)!.repairTurns as number : repairHistory.filter((e) => e.subtaskId === id).length,
+        repairHistory: repairHistory.filter((e) => e.subtaskId === id),
+      })),
+      repairTurns: repairHistory.length,
+      timeline: events.map((event) => ({ seq: event.seq, type: event.type, workerId: event.workerId, attemptId: event.attemptId, ts: event.ts })),
+    };
+  }
+}
+
+export const planExecutionService = new PlanExecutionService({ journal: new WorkerJournal() });
+
+export function createPlanActCaller(
+  service: PlanExecutionService = planExecutionService,
+): PlanActCaller {
+  return service;
+}
+
+export const planActCaller = createPlanActCaller();

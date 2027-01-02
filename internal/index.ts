@@ -20,6 +20,7 @@ import type {
   McpSessionRecoverySetting,
 } from "./context/mcp/mcpSessionRecovery";
 import type { ResolvedMcpToolModalities } from "./context/mcp/mcpToolModalities";
+import type { DiscoveredModelIdentity } from "./llm/modelSelection";
 
 export type { McpSessionRecoveryMetadata, McpSessionRecoverySetting };
 export type { ResolvedMcpToolModalities };
@@ -530,6 +531,7 @@ export interface McpUiState {
 export interface InternalToolCallOptions {
   waitForCompletion?: boolean;
   autoFleet?: boolean;
+  retryFailedWorkers?: boolean;
 }
 
 // Will exist only on "assistant" messages with tool calls
@@ -703,6 +705,7 @@ export interface LLMOptions {
   model: string;
 
   title?: string;
+  modelIdentity?: DiscoveredModelIdentity;
   uniqueId?: string;
   baseAgentSystemMessage?: string;
   basePlanSystemMessage?: string;
@@ -725,7 +728,7 @@ export interface LLMOptions {
   envSecretLocations?: Record<string, string>;
   apiBase?: string;
   /** Display-only origin, e.g. an SSH tunnel to another machine. */
-  origin?: "ssh";
+  origin?: "local" | "ssh" | "remote" | "cloud";
   originName?: string;
   unavailable?: boolean;
 
@@ -892,6 +895,10 @@ export interface IDE {
   fileExists(fileUri: string): Promise<boolean>;
 
   writeFile(path: string, contents: string): Promise<void>;
+
+  writeManagedPlanFile?(path: string, contents: string): Promise<void>;
+
+  deleteManagedPlanFile?(path: string): Promise<void>;
 
   removeFile(path: string): Promise<void>;
 
@@ -1245,6 +1252,7 @@ export interface McpInferenceMetadata {
   deviceId?: string;
   instanceId?: string;
   modelId?: string;
+  backend?: string;
   capacity?: number;
   parallelSlots?: number;
   devices?: InferenceDeviceMetadata[];
@@ -1292,7 +1300,7 @@ export interface ModelDescription {
   hasKey?: boolean;
 
   apiBase?: string;
-  origin?: "ssh";
+  origin?: "local" | "ssh" | "remote" | "cloud";
   originName?: string;
   unavailable?: boolean;
   apiKeyLocation?: string;
@@ -1925,6 +1933,9 @@ export interface ExperimentalConfig {
     maxTelemetryAgeMs?: number;
     /** Minimum worker context window, default 32768. */
     minContextTokens?: number;
+    leaseMs?: number;
+    qualificationArtifactPath?: string;
+    allowUnknownQualification?: boolean;
   };
   onlyUseSystemMessageTools?: boolean;
 

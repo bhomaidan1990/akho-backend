@@ -354,6 +354,15 @@ describe("compressContextItems", () => {
     expect(toolResultCharCap(BuiltInToolNames.ExpandToolOutput, false)).toBe(
       Number.POSITIVE_INFINITY,
     );
+    for (const toolName of [
+      BuiltInToolNames.DelegateResearch,
+      BuiltInToolNames.DelegateWrite,
+      BuiltInToolNames.DelegateStatus,
+    ]) {
+      expect(toolResultCharCap(toolName, false)).toBe(
+        Number.POSITIVE_INFINITY,
+      );
+    }
   });
 });
 

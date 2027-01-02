@@ -2123,6 +2123,28 @@ describe("command policy properties", () => {
   });
 
   it.each([
+    "rm .continue/plans/plan-1/PLAN.md",
+    "rm -rf .continue/plans/plan-1",
+    "echo x > .continue/plans/plan-1/PLAN.md",
+    "sed -i s/a/b/ .continue/plans/plan-1/PLAN.md",
+    "mv PLAN.md .continue/plans/plan-1/PLAN.md",
+    "cp PLAN.md .continue/plans/plan-1/PLAN.md",
+  ])("disables agent shell mutation of managed plan %j", (command) => {
+    expect(
+      evaluateTerminalCommandSecurity("allowedWithoutPermission", command),
+    ).toBe("disabled");
+  });
+
+  it("does not disable reading a managed plan", () => {
+    expect(
+      evaluateTerminalCommandSecurity(
+        "allowedWithoutPermission",
+        "cat .continue/plans/plan-1/PLAN.md",
+      ),
+    ).not.toBe("disabled");
+  });
+
+  it.each([
     "ls # list files",
     "# show state\ngit status\nls",
     "git log --oneline # it's short\nls",

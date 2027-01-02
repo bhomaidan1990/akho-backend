@@ -153,6 +153,13 @@ export class EngineManager {
   private startAfterStop = false;
   private stopPromise: Promise<void> | undefined;
   private restartPromise: Promise<void> | undefined;
+  private idleRestart:
+    | {
+        promise: Promise<void>;
+        resolve: () => void;
+        reject: (err: unknown) => void;
+      }
+    | undefined;
   private readyWaiters: {
     resolve: () => void;
     reject: (err: EngineStoppedError) => void;
@@ -271,6 +278,8 @@ export class EngineManager {
     if (this.restartPromise) {
       return this.restartPromise;
     }
+    const idle = this.idleRestart;
+    this.idleRestart = undefined;
     const promise = (async () => {
       const wasRunning =
         this.baseState !== "stopped" && this.baseState !== "crashed";
@@ -289,11 +298,70 @@ export class EngineManager {
       }
     });
     this.restartPromise = promise;
+    if (idle) {
+      promise.then(idle.resolve, idle.reject);
+    }
     return promise;
+  }
+
+  /**
+   * Restart for config/secrets changes that must never kill in-flight
+   * work: while requests are pending (or queued/starting) the restart
+   * is deferred and coalesced, then runs exactly once after the last
+   * request settles. Idle engines restart immediately. A stopping
+   * engine needs no restart, its next spawn reads the new config.
+   */
+  restartWhenIdle(): Promise<void> {
+    if (this.restartPromise) {
+      return this.restartPromise;
+    }
+    if (this.idleRestart) {
+      return this.idleRestart.promise;
+    }
+    if (this.baseState === "stopping") {
+      return Promise.resolve();
+    }
+    const busy =
+      this.pending.size > 0 ||
+      this.queue.length > 0 ||
+      this.baseState === "starting" ||
+      this.baseState === "restarting";
+    if (!busy) {
+      return this.restart();
+    }
+    let resolve!: () => void;
+    let reject!: (err: unknown) => void;
+    const promise = new Promise<void>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    this.idleRestart = { promise, resolve, reject };
+    return promise;
+  }
+
+  private checkIdleRestart() {
+    if (
+      !this.idleRestart ||
+      this.pending.size > 0 ||
+      this.queue.length > 0 ||
+      (this.baseState !== "ready" && this.baseState !== "crashed")
+    ) {
+      return;
+    }
+    const idle = this.idleRestart;
+    this.idleRestart = undefined;
+    this.restart().then(idle.resolve, idle.reject);
+  }
+
+  private cancelIdleRestart() {
+    const idle = this.idleRestart;
+    this.idleRestart = undefined;
+    idle?.resolve();
   }
 
   /** Idempotent, coalesced stop. Resolves after the tree has exited. */
   stop(): Promise<void> {
+    this.cancelIdleRestart();
     if (this.restartPromise) {
       // Stop wins over an in-flight restart's start phase only if the
       // restart has not spawned yet; simplest correct semantics: wait
@@ -480,6 +548,7 @@ export class EngineManager {
   }
 
   private spawnEngine(): Promise<void> {
+    this.cancelIdleRestart();
     this.generation += 1;
     const generation = this.generation;
     this.setState("starting");
@@ -538,6 +607,7 @@ export class EngineManager {
           );
           this.rejectPending("engine-crashed", "Engine failed to start");
           this.setState("crashed");
+          this.checkIdleRestart();
           void this.terminateTree(child).then(() => {
             if (this.child === child) {
               this.child = undefined;
@@ -607,6 +677,7 @@ export class EngineManager {
         for (const queuedMsg of queued) {
           this.write(queuedMsg);
         }
+        this.checkIdleRestart();
       }
       return;
     }
@@ -632,6 +703,7 @@ export class EngineManager {
       }
     }
     this.opts.onMessage(msg, generation);
+    this.checkIdleRestart();
   }
 
   private refuseHandshake(child: ChildProcess, generation: number) {
@@ -650,6 +722,7 @@ export class EngineManager {
     this.rejectPending("engine-crashed", "Engine handshake refused");
     this.queue = [];
     this.setState("crashed");
+    this.checkIdleRestart();
     void this.terminateTree(child).then(() => {
       if (this.child === child) {
         this.child = undefined;
@@ -709,6 +782,9 @@ export class EngineManager {
       willAutoRestart,
     });
     this.maybeAutoRestart();
+    if (!willAutoRestart) {
+      this.checkIdleRestart();
+    }
   }
 
   private maybeAutoRestart() {

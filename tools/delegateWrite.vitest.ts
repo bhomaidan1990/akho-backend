@@ -183,6 +183,19 @@ describe("delegate_write approved write plan path (issue 25)", () => {
     expect(pendingDiffCount()).toBe(0);
   });
 
+  test("write plan snapshot workers carry attempt identity gap-A", async () => {
+    const partials: any[] = [];
+    const extras = planExtras("Deny") as any;
+    extras.onPartialOutput = (output: any) => partials.push(output);
+    await delegateWriteImpl({ runId: "plan-write-attempt-id", attempt: 2, plan: writePlan }, extras);
+    const snapshot = JSON.parse(partials[partials.length - 1].contextItems[0].content);
+    expect(snapshot.workers).toHaveLength(2);
+    for (const worker of snapshot.workers) {
+      expect(worker.attempt).toBe(2);
+      expect(worker.attemptId).toBe(`attempt:plan-write-attempt-id:${worker.workerId}:2`);
+    }
+  });
+
   test("denial starts zero workers", async () => {
     const items = await delegateWriteImpl(
       { plan: writePlan },
@@ -493,5 +506,35 @@ describe("Phase C writer capacity policy", () => {
       /trusted capacity for only 1 concurrent writer.*configured writer cap: 3.*Settings > Subagents/,
     );
     expect(pendingDiffCount()).toBe(0);
+  });
+});
+
+describe("delegate_write durable duplicate gap-C", () => {
+  test("write plan same toolCallId without runId blocks second dispatch, no second approval", async () => {
+    let toasts = 0;
+    const plan = {
+      schemaVersion: 1,
+      objective: "Patch",
+      subtasks: [{
+        id: "patch", objective: "Patch", acceptanceCriteria: ["patched"], dependencies: [],
+        requiredReadCapabilities: ["read_file"], kind: "write", mode: "write",
+        writeCapabilities: ["edit_file"], risk: "normal",
+        budget: { contextTokens: 10000, toolCalls: 10, timeSeconds: 120 },
+      }],
+    };
+    const extras = {
+      config: { experimental: { enableSubagentsPhaseB: true, enableDecompositionPlanning: true } },
+      sessionId: "gap-c-session", toolCallId: `gap-c-fixed-${Date.now()}-${Math.random()}`,
+      abortSignal: new AbortController().signal,
+      onPartialOutput: () => undefined,
+      ide: { getWorkspaceDirs: async () => ["/tmp"], showToast: async () => { toasts++; return "Deny"; } },
+      llm: { title: "Fake", model: "fake", providerName: "ollama", apiBase: "http://localhost:11434" },
+    } as never;
+    const first = JSON.parse((await delegateWriteImpl({ plan }, extras))[0].content);
+    expect(first.status).toBe("blocked");
+    const second = JSON.parse((await delegateWriteImpl({ plan }, extras))[0].content);
+    expect(second.status).toBe("blocked");
+    expect(second.workersStarted).toBe(0);
+    expect(toasts).toBe(1);
   });
 });

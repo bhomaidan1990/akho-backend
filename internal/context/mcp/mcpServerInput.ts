@@ -332,7 +332,7 @@ function normalizeInferenceSetting(
   const bad = () => new Error("Invalid inference: expected local-swarm metadata");
   if (!value || typeof value !== "object" || Array.isArray(value)) throw bad();
   const record = value as Record<string, unknown>;
-  const allowed = new Set(["kind", "endpointId", "deviceId", "instanceId", "modelId", "capacity", "parallelSlots", "devices"]);
+  const allowed = new Set(["kind", "endpointId", "deviceId", "instanceId", "modelId", "backend", "capacity", "parallelSlots", "devices"]);
   if (record.kind !== "local-swarm" || Object.keys(record).some((key) => !allowed.has(key))) throw bad();
   const text = (key: string, max: number) => {
     const item = record[key];
@@ -371,7 +371,9 @@ function normalizeInferenceSetting(
     if (new Set(ids).size !== ids.length) throw bad();
     if (deviceId && !ids.includes(deviceId)) throw bad();
   }
-  return { kind: "local-swarm", endpointId: text("endpointId", 300), deviceId, instanceId: text("instanceId", 200), modelId: text("modelId", 300), capacity: count(record, "capacity"), parallelSlots: count(record, "parallelSlots"), devices };
+  const backend = text("backend", 80);
+  if (backend !== undefined && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(backend)) throw bad();
+  return { kind: "local-swarm", endpointId: text("endpointId", 300), deviceId, instanceId: text("instanceId", 200), modelId: text("modelId", 300), backend, capacity: count(record, "capacity"), parallelSlots: count(record, "parallelSlots"), devices };
 }
 
 function normalizeSessionRecoverySetting(

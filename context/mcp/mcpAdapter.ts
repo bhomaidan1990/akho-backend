@@ -149,6 +149,8 @@ export interface McpProgress {
   message?: string;
 }
 
+export const MCP_INTERNAL_CALL: unique symbol = Symbol("akho.mcp.internalCall");
+
 /** Per-call options for `tools/call`. */
 export interface McpCallToolOptions {
   /**
@@ -160,6 +162,7 @@ export interface McpCallToolOptions {
   signal?: AbortSignal;
   /** Receives progress notifications the server sends for this call. */
   onProgress?: (progress: McpProgress) => void;
+  internal?: typeof MCP_INTERNAL_CALL;
 }
 
 /** Which cached primitive list a `list_changed` refresh replaced. */

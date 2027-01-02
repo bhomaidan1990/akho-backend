@@ -48,6 +48,19 @@ describe("apiBase normalization / models URL", () => {
     );
   });
 
+  it("normalizes scheme-less, repeated v1, and pasted models endpoints", () => {
+    expect(normalizeApiBase("127.0.0.1:8888")).toBe("http://127.0.0.1:8888");
+    expect(normalizeApiBase("HTTP://LOCALHOST:8888/v1/v1/")).toBe(
+      "http://localhost:8888/v1",
+    );
+    expect(normalizeApiBase("http://localhost:8888/v1/models")).toBe(
+      "http://localhost:8888/v1",
+    );
+    expect(modelsUrl("localhost:8888/v1/v1/models/")).toBe(
+      "http://localhost:8888/v1/models",
+    );
+  });
+
   it("rejects non-http(s) and unparseable URLs", () => {
     expect(() => normalizeApiBase("ftp://host/v1")).toThrowError(
       expect.objectContaining({ kind: "invalid_url" }),
@@ -124,7 +137,12 @@ describe("testCustomProviderConnection", () => {
     );
     expect(seenUrl).toBe("http://localhost:11434/v1/models");
     expect(seenAuth).toBe("Bearer dummy-token");
-    expect(result).toEqual({ ok: true, models: ["llama"] });
+    expect(result).toMatchObject({
+      ok: true,
+      models: ["llama"],
+      provider: "openai",
+      hasKey: true,
+    });
   });
 
   it("surfaces 401 as auth and never echoes the token", async () => {
@@ -154,6 +172,60 @@ describe("testCustomProviderConnection", () => {
       }) as typeof fetch,
     );
     expect(network.error?.kind).toBe("network");
+  });
+
+  it("local LlamaRack loopback form tests backend endpoint with env secret by name", async () => {
+    vi.stubEnv("AKHO_LLAMARACK_URL", "http://llamarack:8000/v1");
+    vi.stubEnv("LLAMARACK_INFERENCE_API_KEY", "env-secret");
+    let seenUrl = "";
+    let seenAuth = "";
+    const result = await testCustomProviderConnection(
+      {
+        provider: "llamarack",
+        origin: "local",
+        apiBase: "http://127.0.0.1:8888/v1",
+      } as any,
+      (async (url: any, init: any) => {
+        seenUrl = String(url);
+        seenAuth = init.headers.Authorization;
+        return jsonResponse(200, { data: [{ id: "slug-a" }] });
+      }) as typeof fetch,
+    );
+    expect(seenUrl).toBe("http://llamarack:8000/v1/models");
+    expect(seenAuth).toBe("Bearer env-secret");
+    expect(result).toMatchObject({
+      ok: true,
+      models: ["slug-a"],
+      provider: "llamarack",
+      apiBase: "http://llamarack:8000/v1",
+      hasKey: true,
+      secretName: "LLAMARACK_INFERENCE_API_KEY",
+    });
+    expect(JSON.stringify(result)).not.toContain("env-secret");
+    vi.unstubAllEnvs();
+  });
+
+  it("SSH loopback form is not rewritten and gets no local env secret", async () => {
+    vi.stubEnv("AKHO_LLAMARACK_URL", "http://llamarack:8000/v1");
+    vi.stubEnv("LLAMARACK_INFERENCE_API_KEY", "env-secret");
+    let seenUrl = "";
+    let seenAuth: string | undefined;
+    const result = await testCustomProviderConnection(
+      {
+        provider: "llamarack",
+        origin: "ssh",
+        apiBase: "http://127.0.0.1:18250/v1",
+      } as any,
+      (async (url: any, init: any) => {
+        seenUrl = String(url);
+        seenAuth = init.headers.Authorization;
+        return jsonResponse(200, { data: [] });
+      }) as typeof fetch,
+    );
+    expect(seenUrl).toBe("http://127.0.0.1:18250/v1/models");
+    expect(seenAuth).toBeUndefined();
+    expect(result.hasKey).toBe(false);
+    vi.unstubAllEnvs();
   });
 });
 
@@ -242,29 +314,55 @@ describe("addCustomProviderModel (app-config.yaml write)", () => {
     }
   });
 
-  it("registers SSH LlamaRack models with tool capability and routing", async () => {
+  it("registers SSH LlamaRack identity and migrates placeholder config", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "continue-custom-"));
     const prev = process.env.CONTINUE_GLOBAL_DIR;
     process.env.CONTINUE_GLOBAL_DIR = dir;
     try {
-      fs.writeFileSync(path.join(dir, "app-config.yaml"), "name: test\nmodels: []\n");
+      fs.writeFileSync(
+        path.join(dir, "app-config.yaml"),
+        ["name: test", "models:", "  - name: fleet-a (gpu-box)", "    provider: llamarack", "    model: fleet-a", "    apiBase: http://127.0.0.1:18250/v1", "    origin: ssh", "    originName: gpu-box", "    contextLength: 16384", "    roles: [chat]", ""].join(String.fromCharCode(10)),
+      );
       vi.resetModules();
       const mod = await import("./customProvider");
+      const refused = mod.addCustomProviderModel({
+        name: "fleet-b (gpu-box)",
+        apiBase: "http://127.0.0.1:18250/v1",
+        model: "fleet-b",
+        provider: "llamarack",
+        origin: "ssh",
+        originName: "gpu-box",
+      });
+      expect(refused.added).toBe(false);
+      expect(mod.listCustomProviderModels()[0].name).not.toContain("fleet-a");
       const result = mod.addCustomProviderModel({
         name: "fleet-a (gpu-box)",
         apiBase: "http://127.0.0.1:18250/v1",
-        model: "fleet-a",
+        model: "example-1-2b-cuda0-32k",
         provider: "llamarack",
         origin: "ssh",
         originName: "gpu-box",
         contextLength: 32768,
-      });
+        modelIdentity: {
+          id: "model:v1:llamarack:ssh:gpu-box:example-1-2b-cuda0-32k",
+          upstreamId: "example-1-2b-cuda0-32k",
+          displayName: "Example 1.2B Instruct Q4_K_M CUDA0 32K",
+          publishable: true,
+          legacyAliases: ["fleet-a", "fleet-a (gpu-box)", "ssh:gpu-box:fleet-a"],
+          metadata: { contextLength: 32768, device: "CUDA0" },
+        },
+      } as any);
       expect(result.added).toBe(true);
       const yaml = fs.readFileSync(path.join(dir, "app-config.yaml"), "utf8");
       expect(yaml).toContain("provider: llamarack");
       expect(yaml).toContain("tool_use");
       expect(yaml).toContain("parallelSlots: 1");
       expect(yaml).toContain("contextPerSlot: 32768");
+      expect(yaml).toContain("Example 1.2B Instruct Q4_K_M CUDA0 32K");
+      expect(yaml).not.toContain("name: fleet-a");
+      expect(yaml).toContain("legacyModelIds");
+      expect(mod.listCustomProviderModels()).toHaveLength(1);
+      expect(mod.listCustomProviderModels()[0].legacyAliases).toContain("fleet-a");
     } finally {
       if (prev === undefined) delete process.env.CONTINUE_GLOBAL_DIR;
       else process.env.CONTINUE_GLOBAL_DIR = prev;
@@ -292,6 +390,73 @@ describe("addCustomProviderModel (app-config.yaml write)", () => {
     } finally {
       if (prev === undefined) delete process.env.CONTINUE_GLOBAL_DIR;
       else process.env.CONTINUE_GLOBAL_DIR = prev;
+      vi.resetModules();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("empty model local LlamaRack becomes AUTODETECT on backend endpoint with secret ref, list/update/remove keep kind", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "continue-custom-"));
+    const prev = process.env.CONTINUE_GLOBAL_DIR;
+    const prevUrl = process.env.AKHO_LLAMARACK_URL;
+    const prevKey = process.env.LLAMARACK_INFERENCE_API_KEY;
+    process.env.CONTINUE_GLOBAL_DIR = dir;
+    process.env.AKHO_LLAMARACK_URL = "http://llamarack:8000/v1";
+    process.env.LLAMARACK_INFERENCE_API_KEY = "env-secret";
+    try {
+      fs.writeFileSync(
+        path.join(dir, "app-config.yaml"),
+        "name: test\nmodels: []\n",
+      );
+      vi.resetModules();
+      const mod = await import("./customProvider");
+      const result = mod.addCustomProviderModel({
+        name: "This PC",
+        apiBase: "http://127.0.0.1:8888/v1",
+        model: "",
+        provider: "llama.cpp",
+        origin: "local",
+      } as any);
+      expect(result.added).toBe(true);
+      expect(result.hasKey).toBe(true);
+      const yaml = fs.readFileSync(path.join(dir, "app-config.yaml"), "utf8");
+      expect(yaml).toContain("provider: llamarack");
+      expect(yaml).toContain("model: AUTODETECT");
+      expect(yaml).toContain("apiBase: http://llamarack:8000/v1");
+      expect(yaml).toContain("secrets.LLAMARACK_INFERENCE_API_KEY");
+      expect(yaml).toContain("origin: local");
+      expect(yaml).not.toContain("env-secret");
+      const listed = mod.listCustomProviderModels();
+      expect(listed).toHaveLength(1);
+      expect(listed[0]).toMatchObject({
+        provider: "llamarack",
+        model: "AUTODETECT",
+        apiBase: "http://llamarack:8000/v1",
+        origin: "local",
+        hasKey: true,
+      });
+      const updated = mod.updateCustomProviderModel({
+        original: listed[0],
+        name: "This PC",
+        apiBase: "http://127.0.0.1:8888/v1",
+        model: "",
+        provider: "llamarack",
+        origin: "local",
+      } as any);
+      expect(updated.updated).toBe(true);
+      expect(mod.listCustomProviderModels()[0].provider).toBe("llamarack");
+      const removed = mod.removeCustomProviderModel(
+        mod.listCustomProviderModels()[0],
+      );
+      expect(removed.removed).toBe(true);
+      expect(mod.listCustomProviderModels()).toEqual([]);
+    } finally {
+      if (prev === undefined) delete process.env.CONTINUE_GLOBAL_DIR;
+      else process.env.CONTINUE_GLOBAL_DIR = prev;
+      if (prevUrl === undefined) delete process.env.AKHO_LLAMARACK_URL;
+      else process.env.AKHO_LLAMARACK_URL = prevUrl;
+      if (prevKey === undefined) delete process.env.LLAMARACK_INFERENCE_API_KEY;
+      else process.env.LLAMARACK_INFERENCE_API_KEY = prevKey;
       vi.resetModules();
       fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -383,14 +548,14 @@ describe("list/update/remove custom providers (Phase 3 slice 3A)", () => {
     await withConfig(yaml, (mod) => {
       const list = mod.listCustomProviderModels();
       expect(list).toEqual([
-        {
+        expect.objectContaining({
           name: "Local Box",
           model: "llama-test",
           apiBase: "http://localhost:11434/v1",
           provider: "openai",
           contextLength: 32768,
           hasKey: true,
-        },
+        }),
       ]);
       expect(JSON.stringify(list)).not.toContain(secretName);
       expect(JSON.stringify(list)).not.toContain("secrets.");
@@ -590,5 +755,103 @@ describe("list/update/remove custom providers (Phase 3 slice 3A)", () => {
       expect(result.removed).toBe(true);
       expect(result.removedSecretNames).toBeUndefined();
     });
+  });
+});
+
+describe("local openai loopback migration", () => {
+  it("tests old openai loopback form on backend LlamaRack endpoint", async () => {
+    vi.stubEnv("AKHO_LLAMARACK_URL", "http://llamarack:8000/v1");
+    let seenUrl = "";
+    const result = await testCustomProviderConnection(
+      { provider: "openai", origin: "local", apiBase: "http://127.0.0.1:8888/v1" } as any,
+      (async (url: any) => {
+        seenUrl = String(url);
+        return new Response(JSON.stringify({ data: [{ id: "example-1-2b-ctx32768-p1-cuda0-r1" }] }), { status: 200, headers: { "content-type": "application/json" } });
+      }) as typeof fetch,
+    );
+    expect(seenUrl).toBe("http://llamarack:8000/v1/models");
+    expect(result).toMatchObject({ ok: true, provider: "llamarack", apiBase: "http://llamarack:8000/v1" });
+    vi.unstubAllEnvs();
+  });
+
+  it("migrates duplicate local entries to one meaningful identity", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "continue-custom-"));
+    const prev = process.env.CONTINUE_GLOBAL_DIR;
+    const prevUrl = process.env.AKHO_LLAMARACK_URL;
+    process.env.CONTINUE_GLOBAL_DIR = dir;
+    process.env.AKHO_LLAMARACK_URL = "http://llamarack:8000/v1";
+    try {
+      fs.writeFileSync(path.join(dir, "app-config.yaml"), [
+        "name: test",
+        "models:",
+        "  - name: Local-OpenAI",
+        "    provider: openai",
+        "    model: example-1-2b-ctx32768-p1-cuda0-r1",
+        "    apiBase: http://127.0.0.1:8888/v1",
+        "    contextLength: 32768",
+        "    roles: [chat, edit]",
+        "  - name: LlamaRack/llama.cpp",
+        "    provider: llama.cpp",
+        "    model: AUTODETECT",
+        "    apiBase: http://127.0.0.1:8888/v1",
+        "    origin: local",
+        "  - name: Remote OpenAI",
+        "    provider: openai",
+        "    model: example-remote",
+        "    apiBase: https://example.com/v1",
+        "",
+      ].join(String.fromCharCode(10)));
+      vi.resetModules();
+      const mod = await import("./customProvider");
+      expect(mod.migrateLocalProviderModels()).toBe(1);
+      const yaml = fs.readFileSync(path.join(dir, "app-config.yaml"), "utf8");
+      expect(yaml).not.toContain("127.0.0.1:8888");
+      expect(yaml).not.toContain("name: Local-OpenAI");
+      expect(yaml).toContain("provider: llamarack");
+      expect(yaml).toContain("model: AUTODETECT");
+      expect(yaml).toContain("apiBase: http://llamarack:8000/v1");
+      expect(yaml).toContain("Local-OpenAI");
+      expect(yaml).toContain("example-remote");
+      const listed = mod.listCustomProviderModels();
+      expect(listed.filter((m: any) => m.origin === "local")).toHaveLength(1);
+      expect(listed[0].legacyAliases).toContain("Local-OpenAI");
+      expect(mod.migrateLocalProviderModels()).toBe(0);
+    } finally {
+      if (prev === undefined) delete process.env.CONTINUE_GLOBAL_DIR;
+      else process.env.CONTINUE_GLOBAL_DIR = prev;
+      if (prevUrl === undefined) delete process.env.AKHO_LLAMARACK_URL;
+      else process.env.AKHO_LLAMARACK_URL = prevUrl;
+      vi.resetModules();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("adding local AUTODETECT removes old openai explicit entry", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "continue-custom-"));
+    const prev = process.env.CONTINUE_GLOBAL_DIR;
+    const prevUrl = process.env.AKHO_LLAMARACK_URL;
+    process.env.CONTINUE_GLOBAL_DIR = dir;
+    process.env.AKHO_LLAMARACK_URL = "http://llamarack:8000/v1";
+    try {
+      fs.writeFileSync(path.join(dir, "app-config.yaml"), "name: test\nmodels:\n  - name: Local-OpenAI\n    provider: openai\n    model: example-1-2b-ctx32768-p1-cuda0-r1\n    apiBase: http://127.0.0.1:8888/v1\n    contextLength: 32768\n");
+      vi.resetModules();
+      const mod = await import("./customProvider");
+      const result = mod.addCustomProviderModel({ name: "LlamaRack", apiBase: "http://127.0.0.1:8888/v1", model: "", provider: "llama.cpp", origin: "local" } as any);
+      expect(result.added).toBe(true);
+      const listed = mod.listCustomProviderModels();
+      expect(listed).toHaveLength(1);
+      expect(listed[0]).toMatchObject({ provider: "llamarack", model: "AUTODETECT", origin: "local" });
+      expect(listed[0].legacyAliases).toContain("Local-OpenAI");
+      const explicit = mod.addCustomProviderModel({ name: "Local OpenAI", apiBase: "http://127.0.0.1:8888/v1", model: "example-1-2b-ctx32768-p1-cuda0-r1", provider: "openai", origin: "local" } as any);
+      expect(explicit.added).toBe(false);
+      expect(mod.listCustomProviderModels()).toHaveLength(1);
+    } finally {
+      if (prev === undefined) delete process.env.CONTINUE_GLOBAL_DIR;
+      else process.env.CONTINUE_GLOBAL_DIR = prev;
+      if (prevUrl === undefined) delete process.env.AKHO_LLAMARACK_URL;
+      else process.env.AKHO_LLAMARACK_URL = prevUrl;
+      vi.resetModules();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

@@ -85,6 +85,18 @@ describe("central tool settings mirror", () => {
     expect(DEFAULT_PLAN_SYSTEM_MESSAGE).not.toMatch(/per-call/i);
   });
 
+  it("Plan message auto-executes research subtasks without Resume clicks", () => {
+    expect(DEFAULT_PLAN_SYSTEM_MESSAGE).toMatch(/execute automatically/i);
+    expect(DEFAULT_PLAN_SYSTEM_MESSAGE).toMatch(
+      /read-only.*fleet|fleet.*read-only/i,
+    );
+    expect(DEFAULT_PLAN_SYSTEM_MESSAGE).not.toMatch(/before plan approval/i);
+    expect(DEFAULT_PLAN_SYSTEM_MESSAGE).not.toMatch(
+      /When the user approves PLAN\.md/i,
+    );
+    expect(DEFAULT_PLAN_SYSTEM_MESSAGE).toMatch(/do not re-delegate/i);
+  });
+
   it("Agent message uses create_plan split and update_plan tracking", () => {
     expect(DEFAULT_AGENT_SYSTEM_MESSAGE).toMatch(
       /call create_plan first and split/i,

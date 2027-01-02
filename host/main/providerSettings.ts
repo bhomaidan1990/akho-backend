@@ -1,6 +1,18 @@
 import type { SshConnection } from "../../internal/editor.ts";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
-import { loopbackPort, validateSsh } from "./ollamaSsh.ts";
+import {
+  isGenericLocalProviderName,
+  isLocalInferenceLoopback,
+  LLAMARACK_SECRET_NAME,
+  localInferenceHasKey,
+  normalizeEndpointApiBase,
+  resolveLocalInferenceRoute,
+} from "../../internal/llm/localInference.ts";
+import {
+  deriveModelIdentities,
+  isPlaceholderModelAlias,
+} from "../../internal/llm/modelSelection.ts";
+import { loopbackPort, validateSsh } from "./inferenceSsh.ts";
 import { SecretStore, secretRef } from "./secretStore.ts";
 
 /**
@@ -175,9 +187,9 @@ function normalizeApiBase(apiBase: string): string {
       "Remote provider endpoints must use https (keys would travel in plaintext)",
     );
   }
-  url.search = "";
-  url.hash = "";
-  return url.toString().replace(/\/+$/, "");
+  return (
+    normalizeEndpointApiBase(withScheme) ?? url.toString().replace(/\/+$/, "")
+  );
 }
 
 function endpointOrigin(entry: { provider: string; apiBase?: string }): string {
@@ -238,7 +250,20 @@ export async function saveProviderSettings(
   if (!Array.isArray(input.models)) {
     throw new Error("Add at least one model");
   }
-  const ssh = input.ssh && validateSsh(input.ssh);
+  const ssh =
+    input.ssh &&
+    validateSsh(
+      input.ssh.mode === "managed"
+        ? {
+            ...input.ssh,
+            provider:
+              input.ssh.provider ??
+              (["ollama", "llamarack", "llama.cpp"].includes(input.provider)
+                ? (input.provider as "ollama" | "llamarack" | "llama.cpp")
+                : undefined),
+          }
+        : input.ssh,
+    );
   // SSH model names come only from live discovery after connect.
   // Never persist a caller-supplied SSH model list.
   const models = ssh
@@ -279,8 +304,24 @@ export async function saveProviderSettings(
   ) {
     throw new Error("Choose a unique SSH connection name.");
   }
-  const apiBase =
+  const rawApiBase =
     !ssh && input.apiBase?.trim() ? normalizeApiBase(input.apiBase) : undefined;
+  const route = ssh
+    ? undefined
+    : resolveLocalInferenceRoute(
+        { provider: input.provider, apiBase: rawApiBase, origin: "local" },
+        process.env,
+      );
+  const apiBase = route?.apiBase ?? rawApiBase;
+  const providerKind = route?.provider ?? input.provider;
+  const localEnvKey =
+    Boolean(route?.localDefault) &&
+    (localInferenceHasKey() || store.hasKey(LLAMARACK_SECRET_NAME));
+  if (input.clearKey && localEnvKey && !input.apiKey?.trim()) {
+    throw new Error(
+      "The local LlamaRack key is provisioned by secret name in the backend environment or secret store; remove it there to clear it.",
+    );
+  }
   const localPort = ssh?.localPort ?? loopbackPort(apiBase);
   if (
     localPort &&
@@ -295,10 +336,10 @@ export async function saveProviderSettings(
   }
   const provider: ProviderSettingsEntry = {
     id: existing?.id ?? makeId(),
-    provider: input.provider,
+    provider: providerKind,
     title:
       (typeof input.title === "string" ? input.title.trim() : "") ||
-      input.provider,
+      providerKind,
     models,
     // Omitted on edit keeps stored overrides; supplied (even empty,
     // from the GUI clearing every row) replaces them.
@@ -350,6 +391,8 @@ export async function saveProviderSettings(
     }
   } else if (store.hasKey(name)) {
     provider.secretRef = secretRef(name);
+  } else if (localEnvKey) {
+    provider.secretRef = secretRef(LLAMARACK_SECRET_NAME);
   } else {
     provider.secretRef = undefined;
   }
@@ -365,8 +408,8 @@ export async function saveProviderSettings(
   return {
     providers: next,
     provider,
-    hasKey: store.hasKey(name),
-    persisted: store.hasPersisted(name),
+    hasKey: store.hasKey(name) || localEnvKey,
+    persisted: store.hasPersisted(name) || localEnvKey,
     ...(warning ? { warning } : {}),
   };
 }
@@ -404,10 +447,27 @@ export function toUiProviders(
       discoveredModels: _discovered,
       ...rest
     } = provider as ProviderSettingsEntry & Record<string, unknown>;
+    const route = provider.ssh
+      ? undefined
+      : resolveLocalInferenceRoute(
+          {
+            provider: provider.provider,
+            apiBase: provider.apiBase,
+            origin: "local",
+          },
+          process.env,
+        );
     return {
       ...rest,
+      provider: route?.provider ?? provider.provider,
+      ...(route?.apiBase ? { apiBase: route.apiBase } : {}),
       title: provider.ssh ? deriveSshLabel(provider) : provider.title,
-      hasKey: store.hasKey(providerSecretName(provider)),
+      hasKey:
+        store.hasKey(providerSecretName(provider)) ||
+        Boolean(
+          route?.localDefault &&
+          (localInferenceHasKey() || store.hasKey(LLAMARACK_SECRET_NAME)),
+        ),
     };
   });
 }
@@ -473,6 +533,8 @@ function detailLines(
 ): Record<string, unknown> {
   if (!detail && !override) return {};
   const extra = { ...(detail?.extra ?? {}) };
+  delete extra.origin;
+  delete extra.originName;
   const defaultCompletionOptions = {
     ...((extra.defaultCompletionOptions as
       Record<string, unknown> | undefined) ?? {}),
@@ -498,9 +560,16 @@ function detailLines(
 function providerApiKeyRef(
   provider: ProviderSettingsEntry,
   store: SecretStore,
+  localDefault = false,
 ): string | undefined {
   const name = providerSecretName(provider);
   if (store.hasKey(name)) return secretRef(name);
+  if (
+    localDefault &&
+    (localInferenceHasKey() || store.hasKey(LLAMARACK_SECRET_NAME))
+  ) {
+    return secretRef(LLAMARACK_SECRET_NAME);
+  }
   // A migrated secret reference is preserved by name even when the
   // value is supplied by the environment at engine start.
   if (provider.secretRef && SECRET_REF_PATTERN.test(provider.secretRef)) {
@@ -517,6 +586,7 @@ function modelIdentity(entry: Record<string, unknown>): string {
     entry.model,
     entry.name,
     entry.apiBase ?? "",
+    entry.origin ?? "",
     entry.originName ?? "",
   ].join("|");
 }
@@ -537,10 +607,23 @@ export function appConfigYaml(
   _legacyOllamaUrl?: string,
   appConfig?: AppConfigSettings,
 ): string {
-  const hasPreferred = providers.some(
-    (provider) =>
-      ["llamarack", "llama.cpp"].includes(provider.provider) && !provider.ssh,
-  );
+  const hasPreferred =
+    providers.some(
+      (provider) =>
+        ["llamarack", "llama.cpp"].includes(provider.provider) && !provider.ssh,
+    ) ||
+    (appConfig?.importedModels ?? []).some((entry) => {
+      if (entry.origin === "ssh") return false;
+      const route = resolveLocalInferenceRoute(
+        {
+          provider: String(entry.provider ?? ""),
+          apiBase: typeof entry.apiBase === "string" ? entry.apiBase : undefined,
+          origin: typeof entry.origin === "string" ? entry.origin : undefined,
+        },
+        process.env,
+      );
+      return route.localDefault || isLocalInferenceLoopback(String(entry.apiBase ?? ""));
+    });
   const models: Record<string, unknown>[] = [];
   if (!hasPreferred) {
     const llamarackUrl = (process.env.AKHO_LLAMARACK_URL ?? "").trim();
@@ -555,6 +638,7 @@ export function appConfigYaml(
       ...(llamarackUrl ? { apiBase: llamarackUrl } : {}),
       ...(hasLlamarackKey ? { apiKey: secretRef(llamarackKeyName) } : {}),
       ...detailLines(appConfig?.localModelDetail, undefined),
+      origin: "local",
     });
   }
   for (const provider of providers) {
@@ -565,27 +649,46 @@ export function appConfigYaml(
     }
     const label = provider.ssh ? deriveSshLabel(provider) : provider.title;
     const overrides = sanitizeModelOverrides(provider.modelOverrides);
-    const apiKeyRef = providerApiKeyRef(provider, store);
-    const apiBase = provider.apiBase;
+    const route = provider.ssh
+      ? undefined
+      : resolveLocalInferenceRoute(
+          {
+            provider: provider.provider,
+            apiBase: provider.apiBase,
+            origin: "local",
+          },
+          process.env,
+        );
+    const providerKind = route?.provider ?? provider.provider;
+    const apiKeyRef = providerApiKeyRef(
+      provider,
+      store,
+      Boolean(route?.localDefault),
+    );
+    const apiBase = route?.apiBase ?? provider.apiBase;
     const common = {
-      provider: provider.provider,
+      provider: providerKind,
       ...(apiBase ? { apiBase } : {}),
       ...(provider.ssh
         ? { origin: "ssh", originName: deriveSshLabel(provider) }
-        : {}),
+        : route?.localDefault ||
+            (["llamarack", "llama.cpp"].includes(providerKind) && !apiBase)
+          ? { origin: "local" }
+          : {}),
       ...(apiKeyRef ? { apiKey: apiKeyRef } : {}),
     };
     const discovered = discoveredOverrides(overrides);
     if (
-      ["ollama", "llamarack", "llama.cpp"].includes(provider.provider) &&
+      ["ollama", "llamarack", "llama.cpp"].includes(providerKind) &&
       (provider.ssh || !provider.models.length)
     ) {
       models.push({
-        name: provider.ssh
-          ? label
-          : provider.apiBase
-            ? `${label} (${new URL(provider.apiBase).host})`
-            : label,
+        name:
+          provider.ssh || route?.localDefault
+            ? label
+            : apiBase
+              ? `${label} (${new URL(apiBase).host})`
+              : label,
         model: "AUTODETECT",
         ...common,
         ...detailLines(
@@ -597,7 +700,11 @@ export function appConfigYaml(
       continue;
     }
     const names = [...provider.models, ...Object.keys(discovered ?? {})].filter(
-      (model, i, all) => model !== "AUTODETECT" && all.indexOf(model) === i,
+      (model, i, all) =>
+        model !== "AUTODETECT" &&
+        all.indexOf(model) === i &&
+        (!isPlaceholderModelAlias(model) ||
+          Boolean(provider.modelDetails?.[model]?.name)),
     );
     if (!names.length) {
       models.push({ name: label, model: "AUTODETECT", ...common });
@@ -623,10 +730,121 @@ export function appConfigYaml(
     ) {
       delete clean.apiKey;
     }
+    const route = resolveLocalInferenceRoute(
+      {
+        provider: String(clean.provider ?? ""),
+        apiBase: typeof clean.apiBase === "string" ? clean.apiBase : undefined,
+        origin: typeof clean.origin === "string" ? clean.origin : undefined,
+      },
+      process.env,
+    );
+    if (route.localDefault) {
+      clean.provider = route.provider;
+      clean.apiBase = route.apiBase;
+      clean.origin = "local";
+      delete clean.originName;
+      if (
+        !clean.apiKey &&
+        (localInferenceHasKey() || store.hasKey(LLAMARACK_SECRET_NAME))
+      ) {
+        clean.apiKey = secretRef(LLAMARACK_SECRET_NAME);
+      }
+    }
     const identity = modelIdentity(clean);
     if (seen.has(identity)) continue;
     seen.add(identity);
     models.push(clean);
+  }
+  const localEntries = models.filter((entry) => {
+    if (entry.origin === "ssh") return false;
+    const route = resolveLocalInferenceRoute(
+      {
+        provider: String(entry.provider ?? ""),
+        apiBase: typeof entry.apiBase === "string" ? entry.apiBase : undefined,
+        origin: typeof entry.origin === "string" ? entry.origin : undefined,
+      },
+      process.env,
+    );
+    return (
+      route.localDefault ||
+      (entry.origin === "local" &&
+        ["openai", "openai-compatible", "llamarack", "llama.cpp"].includes(
+          String(entry.provider),
+        ))
+    );
+  });
+  if (localEntries.length) {
+    const autodetect = localEntries.find((entry) => entry.model === "AUTODETECT");
+    const keepers = new Map<string, Record<string, unknown>>();
+    if (autodetect) keepers.set("AUTODETECT", autodetect);
+    else {
+      for (const entry of localEntries) {
+        const model = String(entry.model ?? "");
+        const current = keepers.get(model);
+        if (!current || entry.provider === "llamarack") keepers.set(model, entry);
+      }
+    }
+    const keeperSet = new Set(keepers.values());
+    for (const keeper of keeperSet) {
+      const route = resolveLocalInferenceRoute(
+        {
+          provider: String(keeper.provider ?? ""),
+          apiBase: typeof keeper.apiBase === "string" ? keeper.apiBase : undefined,
+          origin: "local",
+        },
+        process.env,
+      );
+      const aliases = new Set<string>([
+        ...(Array.isArray(keeper.legacyModelIds)
+          ? (keeper.legacyModelIds as string[])
+          : []),
+      ]);
+      for (const entry of localEntries) {
+        if (keeperSet.has(entry)) continue;
+        if (!autodetect && entry.model !== keeper.model) continue;
+        const name = String(entry.name ?? "");
+        aliases.add(name);
+        aliases.add(String(entry.model ?? ""));
+        const suffix = name.match(/\(([^()]+)\)$/)?.[1]?.trim();
+        if (suffix) aliases.add(suffix);
+        if (Array.isArray(entry.legacyModelIds)) {
+          for (const alias of entry.legacyModelIds as string[]) aliases.add(alias);
+        }
+        if (!keeper.contextLength && entry.contextLength) {
+          keeper.contextLength = entry.contextLength;
+        }
+        if (!keeper.roles && entry.roles) keeper.roles = entry.roles;
+      }
+      if (isGenericLocalProviderName(String(keeper.name ?? ""))) {
+        aliases.add(String(keeper.name));
+        keeper.name =
+          keeper.model === "AUTODETECT"
+            ? "LlamaRack"
+            : (deriveModelIdentities([{ id: String(keeper.model) }], {
+                provider: "llamarack",
+                origin: "local",
+              })[0]?.displayName ?? String(keeper.model));
+      }
+      aliases.delete("");
+      aliases.delete("AUTODETECT");
+      aliases.delete(String(keeper.name));
+      aliases.delete(String(keeper.model));
+      if (aliases.size) keeper.legacyModelIds = [...aliases].slice(0, 16);
+      keeper.provider = "llamarack";
+      if (
+        route.apiBase &&
+        String(keeper.apiBase ?? "").replace(/\/+$/, "") !== route.apiBase
+      ) {
+        keeper.apiBase = route.apiBase;
+      }
+      keeper.origin = "local";
+      delete keeper.originName;
+    }
+    for (let i = models.length - 1; i >= 0; i--) {
+      if (localEntries.includes(models[i]) && !keeperSet.has(models[i])) {
+        models.splice(i, 1);
+      }
+    }
   }
   const body: Record<string, unknown> = {
     name: appConfig?.name ?? "Continue Desktop",
@@ -690,7 +908,9 @@ export function harvestCustomModels(
     ).models.map(modelIdentity),
   );
   const isCustom = (entry: Record<string, unknown>) =>
-    entry.provider === "openai" &&
+    ["openai", "ollama", "llamarack", "llama.cpp"].includes(
+      String(entry.provider),
+    ) &&
     typeof entry.apiBase === "string" &&
     entry.apiBase.trim() !== "" &&
     typeof entry.model === "string" &&

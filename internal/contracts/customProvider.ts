@@ -1,3 +1,7 @@
+import type { DiscoveredModelIdentity } from "../llm/modelSelection";
+
+export type { DiscoveredModelIdentity };
+
 export type CustomProviderErrorKind =
   | "auth"
   | "not_found"
@@ -13,10 +17,24 @@ export interface CustomProviderError {
   status?: number;
 }
 
+export interface CustomProviderTestInput {
+  apiBase?: string;
+  apiKey?: string;
+  provider?: "openai" | "ollama" | "llamarack" | "llama.cpp";
+  origin?: "local" | "ssh" | "remote" | "cloud";
+  secretName?: string;
+  secretRef?: string;
+}
+
 export interface CustomProviderTestResult {
   ok: boolean;
-  /** Model ids returned by GET <apiBase>/v1/models (may be empty). */
   models: string[];
+  modelIdentities?: DiscoveredModelIdentity[];
+  provider?: string;
+  apiBase?: string;
+  hasKey?: boolean;
+  secretName?: string;
+  secretRef?: string;
   error?: CustomProviderError;
 }
 
@@ -41,8 +59,9 @@ export interface AddCustomProviderModelInput {
    * "llama.cpp" preserve the preferred local inference provider for
    * SSH-tunneled llama.cpp. Default "openai". */
   provider?: "openai" | "ollama" | "llamarack" | "llama.cpp";
-  origin?: "ssh";
+  origin?: "local" | "ssh" | "remote" | "cloud";
   originName?: string;
+  modelIdentity?: DiscoveredModelIdentity;
 }
 
 export interface AddCustomProviderModelResult {
@@ -53,8 +72,9 @@ export interface AddCustomProviderModelResult {
   hasKey: boolean;
   /** Name of the secret in the SecretStore, if a token was stored. */
   secretName?: string;
-  /** `${{ secrets.NAME }}` reference written to config, if any. */
   secretRef?: string;
+  provider?: string;
+  apiBase?: string;
   error?: string;
 }
 
@@ -74,10 +94,13 @@ export interface CustomProviderIdentity {
 export interface CustomProviderModelInfo extends CustomProviderIdentity {
   provider?: string;
   contextLength?: number;
-  origin?: "ssh";
+  origin?: "local" | "ssh" | "remote" | "cloud";
   originName?: string;
   hasKey: boolean;
   plaintextKey?: boolean;
+  identityId?: string;
+  displayName?: string;
+  legacyAliases?: string[];
 }
 
 export interface UpdateCustomProviderModelInput {
@@ -97,7 +120,9 @@ export interface UpdateCustomProviderModelInput {
   apiKey?: string;
   secretName?: string;
   secretRef?: string;
-  /** Remove the stored key (config field dropped, secret deleted by main). */
+  provider?: "openai" | "ollama" | "llamarack" | "llama.cpp";
+  origin?: "local" | "ssh" | "remote" | "cloud";
+  originName?: string;
   clearKey?: boolean;
 }
 

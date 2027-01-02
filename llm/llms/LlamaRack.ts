@@ -1,38 +1,48 @@
 import { LLMOptions } from "../../index.js";
+import {
+  configuredLlamarackApiBase,
+  DEFAULT_LLAMARACK_API_BASE,
+  LLAMARACK_SECRET_NAME,
+  resolveLocalInferenceRoute,
+} from "../../internal/llm/localInference";
 
+import {
+  deriveModelIdentities,
+  type DiscoveredModelIdentity,
+} from "../../internal/llm/modelSelection";
 import OpenAI from "./OpenAI.js";
 
-export const LLAMARACK_SECRET_NAME = "LLAMARACK_INFERENCE_API_KEY";
-const DEFAULT_LLAMARACK_API_BASE = "http://llamarack:8000/v1/";
+export { LLAMARACK_SECRET_NAME };
 
 export function llamarackApiBaseFromEnv(
   env: Record<string, string | undefined> = process.env,
 ): string {
-  const raw = (env.AKHO_LLAMARACK_URL ?? "").trim().replace(/\/+$/, "");
-  if (!raw) return DEFAULT_LLAMARACK_API_BASE;
-  const withScheme = /^https?:\/\//.test(raw) ? raw : `http://${raw}`;
-  try {
-    const url = new URL(withScheme);
-    if (url.pathname === "/" || url.pathname === "") url.pathname = "/v1/";
-    else if (!url.pathname.endsWith("/")) url.pathname += "/";
-    return url.toString();
-  } catch {
-    return DEFAULT_LLAMARACK_API_BASE;
-  }
+  return `${configuredLlamarackApiBase(env) ?? DEFAULT_LLAMARACK_API_BASE}/`;
 }
 
 function withEnvDefaults(options: LLMOptions): LLMOptions {
+  const route = resolveLocalInferenceRoute(
+    {
+      provider: "llamarack",
+      apiBase: options.apiBase,
+      origin: (options as { origin?: string }).origin,
+    },
+    process.env,
+  );
   const envBase = llamarackApiBaseFromEnv();
-  const apiBase = options.apiBase?.trim() ? options.apiBase : envBase;
+  const apiBase = route.localDefault
+    ? `${route.apiBase}/`
+    : options.apiBase?.trim()
+      ? options.apiBase
+      : envBase;
   const onEnvEndpoint =
     apiBase.replace(/\/+$/, "") === envBase.replace(/\/+$/, "");
   const envKey = process.env[LLAMARACK_SECRET_NAME]?.trim();
   return {
     ...options,
     apiBase,
-    ...(options.apiKey || !onEnvEndpoint || !envKey
-      ? {}
-      : { apiKey: envKey }),
+    ...(route.localDefault ? { origin: "local" as const } : {}),
+    ...(options.apiKey || !onEnvEndpoint || !envKey ? {} : { apiKey: envKey }),
   };
 }
 
@@ -43,6 +53,8 @@ function withEnvDefaults(options: LLMOptions): LLMOptions {
 // arrives only through the secret environment, never from config text.
 class LlamaRack extends OpenAI {
   detectedContextLengths: Record<string, number> = {};
+  detectedCapabilities: Record<string, string[]> = {};
+  detectedIdentities: Record<string, DiscoveredModelIdentity> = {};
   private detectedContextLength?: number;
   static providerName = "llamarack";
   static get defaultOptions(): Partial<LLMOptions> {
@@ -74,8 +86,39 @@ class LlamaRack extends OpenAI {
     });
     const data = await response.json();
     const models = Array.isArray(data) ? data : (data.data ?? []);
+    const identities = deriveModelIdentities(models, {
+      provider: "llamarack",
+      origin: this.origin ?? "local",
+      originName: this.originName,
+    });
+    this.detectedIdentities = Object.fromEntries(
+      identities.map((identity) => [identity.upstreamId, identity]),
+    );
     this.detectedContextLengths = {};
+    this.detectedCapabilities = {};
     for (const model of models) {
+      const reported = [
+        ...(Array.isArray(model?.capabilities) ? model.capabilities : []),
+        ...(Array.isArray(model?.supported_parameters)
+          ? model.supported_parameters
+          : []),
+        ...(Array.isArray(model?.supportedParameters)
+          ? model.supportedParameters
+          : []),
+      ].filter(
+        (value) =>
+          typeof value === "string" &&
+          ["tools", "tool_use", "vision", "thinking", "insert"].includes(value),
+      );
+      if (model?.id && reported.length > 0) {
+        this.detectedCapabilities[model.id] = [
+          ...new Set(
+            reported.map((value: string) =>
+              value === "tool_use" ? "tools" : value,
+            ),
+          ),
+        ];
+      }
       const value =
         model?.context_length ??
         model?.contextLength ??
@@ -85,7 +128,7 @@ class LlamaRack extends OpenAI {
         this.detectedContextLengths[model.id] = value;
       }
     }
-    return models.map((model: any) => model.id);
+    return identities.filter((i) => i.publishable).map((i) => i.upstreamId);
   }
 
   supportsFim(): boolean {

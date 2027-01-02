@@ -20,9 +20,9 @@ API). The default local inference route is LlamaRack/llama.cpp
 discovery. Set `AKHO_LLAMARACK_URL` to point the default LlamaRack
 route at a specific endpoint; its key comes from the
 `LLAMARACK_INFERENCE_API_KEY` secret reference, never config text.
-Ollama is legacy explicit only: set `OLLAMA_URL` or configure
-an Ollama provider in Settings to use it; no Ollama route is injected
-by default and no default Ollama endpoint is assumed. Compose mounts the host filesystem at `/host`
+Ollama is legacy explicit only: set `OLLAMA_URL` in the compose `.env`
+file or configure an Ollama provider in Settings to use it; no Ollama
+route is injected by default and no default Ollama endpoint is assumed. Compose mounts the host filesystem at `/host`
 (`AKHO_HOST_MOUNT`, default `/`) and the SSH config read-only. Warning:
 opening a folder makes it writable by the agent wherever your OS user
 permissions allow, including system folders and SSH keys under your home.
@@ -45,8 +45,9 @@ Without `AKHO_TOKEN`, a token is generated at `$AKHO_DATA_DIR/token`.
 - `GET /api/workspaces` list registered workspaces, auth required
 - `GET /api/folders?path=/absolute/host/path` browse all host files and folders under the mounted host root, auth and allowed origin required
 - `POST /api/workspaces` register `{"path": "/absolute/host/path"}`; the registry maps the host path to its container mount path and stores `hostPath`
-- `GET /api/ollama/health` live local Ollama URL and model names, no hardcoded models
-- `GET /api/ssh/status` named hosts from the mounted SSH config, disconnected hosts publish no models; `POST /api/ssh/connect` with `{"host": "name"}` tunnels the remote inference loopback only on explicit request. Provider defaults to `llamarack` (remote port 8888, discovery `/v1/models`); pass `provider` (`llamarack`, `llama.cpp`, or legacy `ollama`) and `remotePort` explicitly for other endpoints, or set `AKHO_SSH_INFERENCE_PROVIDER` / `AKHO_SSH_INFERENCE_PORT`. Saved legacy Ollama devices keep their explicit provider and port.
+- `GET /api/capabilities` includes `localInference` `{provider, apiBase, inferenceUrl, configured, hasKey, secretName, secretRef}` for the backend-reachable LlamaRack default from `AKHO_LLAMARACK_URL`; the secret value is never returned. Local LlamaRack/llama.cpp settings forms may send a host loopback endpoint or empty models: the backend resolves them to that endpoint, `AUTODETECT` discovery, and the `LLAMARACK_INFERENCE_API_KEY` secret reference when provisioned. An old generic `openai` entry on the local LlamaRack/llama.cpp loopback ports (8888/8080) migrates to the same single local identity, with its old name kept only as a legacy selection alias. SSH tunnel loopback endpoints are not rewritten.
+- `GET /api/ollama/health` legacy explicit Ollama only: with no `OLLAMA_URL` it returns `configured: false` and probes nothing; with an explicit URL it reports live model names, no hardcoded models
+- `GET /api/ssh/status` one entry per device from the mounted SSH config and saved devices, each with `connected`, `state`, `models`, and `modelIdentities`; disconnected hosts publish no models. `POST /api/ssh/connect` with `{"host": "name"}` tunnels the remote inference loopback only on explicit request and returns the same state, models, and meaningful replica identities. Every connect attempt that reaches the backend is journaled once, persisted to `ssh-journal.log` in the data directory, and returned by `GET /api/logs`, including rejected auth, origin, method, unknown `/api/ssh/*` routes, rejected preflight, and invalid requests. Routine allowed preflight and unchanged status polling are not journaled. `GET /api/logs` returns `{logs}` as one chronological, redacted string bounded to 500 lines and 262144 characters, with adjacent identical records collapsed to one record carrying a repeat count and first and last timestamps. Session debug records summarize tool lists as count and hash and budgets as distinct context tokens, never the full lists. Trailing-slash variants of the status and connect paths are accepted, and allowed-origin preflight is answered so the gateway path `POST /api/ssh/connect` on `localhost:8090` is reachable from the frontend and editor bridge. Status hosts and connect responses carry `id`, `label`, `displayName`, `detail`, `models`, `modelIdentities`, and a `modelInfo` map keyed by model id with meaningful replica display names; connect responses also carry the current `hosts` snapshot. Provider defaults to `llamarack` (remote port 8888, discovery `/v1/models`); generic `openai` forms migrate to `llamarack`, pass `provider` (`llamarack`, `llama.cpp`, or legacy `ollama`) and `remotePort` explicitly for other endpoints, or set `AKHO_SSH_INFERENCE_PROVIDER` / `AKHO_SSH_INFERENCE_PORT`. Saved legacy Ollama devices keep their explicit provider and port.
 - `GET|POST|DELETE /api/secrets` provider secret names only on read; values are AES-256-GCM encrypted at rest in the data volume and injected into engine processes, never returned
 - `GET /api/workspaces/:id/files?path=.` list workspace files
 - `GET|PUT /api/workspaces/:id/file?path=rel/path` read or write a text file
@@ -68,14 +69,17 @@ Without `AKHO_TOKEN`, a token is generated at `$AKHO_DATA_DIR/token`.
   `POST /api/workspaces/:id/shell/cancel` cancels by `runId`.
   Destructive argv is denied and `POST .../shell/raw` returns `501`:
   raw shell needs per-run native confirmation.
-- `GET /api/ollama/health` authenticated connectivity diagnostic. It
-  requests `/api/tags` from the configured `OLLAMA_URL` and reports
-  reachability and model count (503 when unreachable).
+- `GET /api/ollama/health` authenticated legacy diagnostic. It
+  requests `/api/tags` only from an explicitly configured `OLLAMA_URL`
+  and reports reachability and model count (503 when that explicit
+  endpoint is unreachable, 200 with `configured: false` when unset).
+  `GET|POST /api/ollama/parallel` likewise probes only explicit Ollama
+  scopes; local unset and non-Ollama SSH scopes report
+  `configured: false` without probing.
 - `GET /api/capabilities` capability contract for panels, including
   deferred git, shell, and SSH items with reasons.
-  `GET /api/ssh/status` reports SSH as unavailable and
-  `POST /api/ssh/connect` returns `501`: SSH tunnels stay host-side,
-  the backend holds no user SSH keys or agent.
+  SSH status and connect paths are reported under `ssh` with
+  `statusPath`, `connectPath`, `connectMethod`, and `journalPath`.
 - `POST /api/pairing/exchange` exchange a one-time pairing code
   `{"code": "...", "client": "akho-chrome-extension"}` for
   `{"token": "...", "workspaceId": "..."}`. The code is generated at
@@ -102,6 +106,10 @@ Without `AKHO_TOKEN`, a token is generated at `$AKHO_DATA_DIR/token`.
 Each workspace runs one engine child process supervised by the server.
 Frontend, code editor, and Chrome extension live in their own repos and
 connect over this API.
+
+## Plan and fleet contract
+
+Plan and Agent modes both run automatic read-only fleet delegation for complex independent subtasks, with no Resume click. Chat and background modes do not start automatic delegation. Active tools derive from central tool settings: configured tools plus advertised tools, filtered by `toolAuthorization.effectiveTools` when present. An explicit empty `effectiveTools` list deactivates every tool and fails closed, so clients must send the real active list, not an empty placeholder. When Plan advertises no native `create_plan` tool but central settings keep it active, the backend injects the native tool at any context size and forces a tool call until a valid plan exists. Automatic delegation runs once per session turn, including concurrent or sequential retries without persisted evidence. Blocked or failed worker evidence stays blocked or failed, never completed.
 
 ## Plugins
 

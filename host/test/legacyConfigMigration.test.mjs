@@ -148,7 +148,7 @@ test("migration imports models routes roles limits capabilities docs rules refs"
       result.appConfig,
     ),
   );
-  assert.ok(yaml.models.some((m) => m.model === "AUTODETECT" && !m.origin));
+  assert.ok(yaml.models.some((m) => m.model === "AUTODETECT" && m.origin === "local"));
   assert.ok(!yaml.models.some((m) => m.origin === "ssh"));
   assert.ok(!JSON.stringify(yaml).includes("remote-model:latest"));
   assert.deepEqual(yaml.docs, result.appConfig.docs);

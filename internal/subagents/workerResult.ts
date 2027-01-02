@@ -16,6 +16,49 @@ import { CheckOutcome, CheckRecord, parseCheckRecords } from "./verification";
 
 export const WORKER_RESULT_SCHEMA_VERSION = 1;
 
+export function deriveAttemptId(runId: string, workerId: string, attempt: number): string {
+  return `attempt:${encodeURIComponent(runId)}:${encodeURIComponent(workerId)}:${Math.max(1, Math.floor(attempt) || 1)}`;
+}
+
+export function deriveRepairAttemptId(runId: string, workerId: string, attempt: number, repairTurn: number): string {
+  const turn = Math.max(0, Math.floor(repairTurn) || 0);
+  const base = deriveAttemptId(runId, workerId, attempt);
+  return turn > 0 ? `${base}:repair:${turn}` : base;
+}
+
+export function parseAttemptId(attemptId: string | undefined): { runId: string; workerId: string; attempt: number; repairTurn: number } | undefined {
+  const match = /^attempt:([^:]+):([^:]+):(\d+)(?::repair:(\d+))?$/.exec(attemptId ?? "");
+  if (!match) return undefined;
+  try {
+    const parsed = { runId: decodeURIComponent(match[1]), workerId: decodeURIComponent(match[2]), attempt: Number(match[3]), repairTurn: Number(match[4] ?? 0) };
+    if (!parsed.runId || !parsed.workerId || parsed.attempt < 1 || (match[4] !== undefined && parsed.repairTurn < 1)) return undefined;
+    if (deriveRepairAttemptId(parsed.runId, parsed.workerId, parsed.attempt, parsed.repairTurn) !== attemptId) return undefined;
+    return parsed;
+  } catch { return undefined; }
+}
+
+export function stampWorkerAttempt<T extends { workerId: string; attempt?: number; attemptId?: string; runId?: string; result?: unknown; fleet?: WorkerFleetProvenance }>(worker: T, runId: string, attempt: number, attemptId?: string): T {
+  const targetAttempt = Math.max(1, Math.floor(attempt) || 1);
+  const candidate = attemptId ?? worker.attemptId;
+  const parsed = parseAttemptId(candidate);
+  const stale = candidate !== undefined && (!parsed || parsed.runId !== runId || parsed.workerId !== worker.workerId || parsed.attempt !== targetAttempt);
+  if (stale) return worker;
+  const expectedId = candidate ?? deriveAttemptId(runId, worker.workerId, targetAttempt);
+  const existing = worker.result && typeof worker.result === "object" ? worker.result as { taskId?: string; attemptId?: string; provenance?: { attemptId?: string } } : undefined;
+  if ((existing?.taskId && existing.taskId !== worker.workerId) || (existing?.attemptId && existing.attemptId !== expectedId) || (existing?.provenance?.attemptId && existing.provenance.attemptId !== expectedId) || (worker.fleet?.attemptId && worker.fleet.attemptId !== expectedId)) return worker;
+  worker.attempt = targetAttempt;
+  worker.attemptId = candidate ?? deriveAttemptId(runId, worker.workerId, worker.attempt);
+  worker.runId = runId;
+  if (worker.result && typeof worker.result === "object") {
+    const result = worker.result as { taskId?: string; attemptId?: string; provenance?: { attemptId?: string } };
+    if (!result.taskId) result.taskId = worker.workerId;
+    if (!result.attemptId) result.attemptId = worker.attemptId;
+    if (result.provenance && !result.provenance.attemptId) result.provenance.attemptId = worker.attemptId;
+  }
+  if (worker.fleet && !worker.fleet.attemptId) worker.fleet = { ...worker.fleet, attemptId: worker.attemptId };
+  return worker;
+}
+
 export const workerStatusSchema = z.enum([
   "queued",
   "running",
@@ -27,6 +70,8 @@ export const workerStatusSchema = z.enum([
   "budget_exhausted",
   "blocked",
   "interrupted",
+  "verifying",
+  "unknown",
 ]);
 export type WorkerStatus = z.infer<typeof workerStatusSchema>;
 
@@ -46,7 +91,7 @@ export const TERMINAL_WORKER_STATUSES: ReadonlySet<WorkerStatus> = new Set([
  * a late result can never overwrite a cancelled or timed out worker.
  */
 const LEGAL_TRANSITIONS: Record<WorkerStatus, readonly WorkerStatus[]> = {
-  queued: ["running", "cancelling", "cancelled", "interrupted", "blocked"],
+  queued: ["running", "cancelling", "cancelled", "interrupted", "blocked", "unknown"],
   running: [
     "cancelling",
     "completed",
@@ -56,7 +101,11 @@ const LEGAL_TRANSITIONS: Record<WorkerStatus, readonly WorkerStatus[]> = {
     "budget_exhausted",
     "blocked",
     "interrupted",
+    "verifying",
+    "unknown",
   ],
+  verifying: ["completed", "failed", "blocked", "interrupted", "unknown", "cancelling"],
+  unknown: ["completed", "failed", "blocked", "interrupted", "cancelled"],
   cancelling: ["cancelled", "timed_out", "failed", "interrupted"],
   completed: [],
   failed: [],
@@ -67,18 +116,44 @@ const LEGAL_TRANSITIONS: Record<WorkerStatus, readonly WorkerStatus[]> = {
   interrupted: [],
 };
 
+export interface WorkerTransitionVerification {
+  expectedAttemptId: string;
+  expectedExternalTaskId: string;
+  evidence: {
+    taskId: string;
+    attemptId: string;
+    externalTaskId: string;
+    result: {
+      status: string;
+      taskId?: string;
+      attemptId?: string;
+      provenance?: { source?: string; attemptId?: string; externalTaskId?: string };
+    };
+  };
+}
+
 export function canTransitionWorker(
   from: WorkerStatus,
   to: WorkerStatus,
+  verification?: WorkerTransitionVerification,
 ): boolean {
+  if (from === "unknown" && to === "completed") {
+    const e = verification?.evidence;
+    return !!e && !!verification.expectedAttemptId && !!verification.expectedExternalTaskId &&
+      e.attemptId === verification.expectedAttemptId && e.externalTaskId === verification.expectedExternalTaskId &&
+      e.result.status === "completed" && e.result.taskId === e.taskId && e.result.attemptId === e.attemptId &&
+      e.result.provenance?.source === "local-swarm-mcp" && e.result.provenance.attemptId === e.attemptId &&
+      e.result.provenance.externalTaskId === e.externalTaskId;
+  }
   return LEGAL_TRANSITIONS[from].includes(to);
 }
 
 export function transitionWorker(
   from: WorkerStatus,
   to: WorkerStatus,
+  verification?: WorkerTransitionVerification,
 ): WorkerStatus {
-  if (!canTransitionWorker(from, to)) {
+  if (!canTransitionWorker(from, to, verification)) {
     throw new Error(`Illegal worker transition: ${from} -> ${to}`);
   }
   return to;
@@ -146,9 +221,14 @@ export const workerResultSchema = z.object({
     .array(cappedString(RESULT_CAPS.blockerChars))
     .max(RESULT_CAPS.maxBlockers),
   truncated: z.boolean().optional(),
+  taskId: z.string().min(1).max(200).optional(),
+  attemptId: z.string().min(1).max(512).optional(),
+  artifacts: z.array(cappedString(RESULT_CAPS.pathChars)).max(40).optional(),
+  tests: z.array(cappedString(RESULT_CAPS.blockerChars)).max(40).optional(),
   provenance: z
     .object({
       source: z.literal("local-swarm-mcp"),
+      attemptId: z.string().min(1).max(512).optional(),
       externalTaskId: z.string().min(1).max(200).optional(),
       kind: z.string().min(1).max(80),
       endpointId: z.string().min(1).max(300).optional(),
@@ -160,12 +240,28 @@ export const workerResultSchema = z.object({
     .optional(),
 });
 export type WorkerResult = z.infer<typeof workerResultSchema>;
+export const executionWorkerResultSchema = workerResultSchema.extend({
+  taskId: z.string().min(1).max(200),
+  attemptId: z.string().min(1).max(512),
+}).superRefine((result, ctx) => {
+  const parsed = parseAttemptId(result.attemptId);
+  if (!parsed || parsed.workerId !== result.taskId) {
+    ctx.addIssue({ code: "custom", path: ["attemptId"], message: "attemptId must be canonical for taskId" });
+  }
+  if (result.provenance && (result.provenance.attemptId !== result.attemptId || !result.provenance.externalTaskId)) {
+    ctx.addIssue({ code: "custom", path: ["provenance"], message: "provenance attempt and external task identity are required" });
+  }
+});
+export type ExecutionWorkerResult = z.infer<typeof executionWorkerResultSchema>;
 
 export function normalizeProseWorkerResult(
   text: string,
   filesRead: string[] = [],
 ): WorkerResult | undefined {
   const clean = text.replace(/\s+/g, " ").trim();
+  if (/^blocked\b[:\s-]/i.test(clean) || /"status"\s*:\s*"blocked"/i.test(text)) {
+    return emptyWorkerResult("blocked", clean.slice(0, RESULT_CAPS.summaryChars), [clean]);
+  }
   if (
     clean.length < 40 ||
     /^(error|failed|i (cannot|can't|am unable)|unable to)\b/i.test(clean)
@@ -253,8 +349,9 @@ export function emptyWorkerResult(
     findings: [],
     filesRead: [],
     blockers: blockers
-      .slice(0, RESULT_CAPS.maxBlockers)
-      .map((blocker) => blocker.slice(0, RESULT_CAPS.blockerChars)),
+      .map((blocker) => blocker.slice(0, RESULT_CAPS.blockerChars))
+      .filter((blocker) => blocker.trim().length > 0)
+      .slice(0, RESULT_CAPS.maxBlockers),
     ...(provenance ? { provenance } : {}),
   };
 }
@@ -286,10 +383,16 @@ export function capWorkerResult(input: WorkerResult): WorkerResult {
   };
 
   const findings = input.findings
+    .filter((finding) => finding.claim.trim().length > 0)
     .slice(0, RESULT_CAPS.maxFindings)
     .map((finding) => ({
       claim: cap(finding.claim, RESULT_CAPS.claimChars),
       evidence: finding.evidence
+        .filter(
+          (evidence) =>
+            evidence.path.trim().length > 0 &&
+            evidence.observation.trim().length > 0,
+        )
         .slice(0, RESULT_CAPS.maxEvidencePerFinding)
         .map((evidence) => ({
           path: cap(evidence.path, RESULT_CAPS.pathChars),
@@ -310,12 +413,18 @@ export function capWorkerResult(input: WorkerResult): WorkerResult {
     summary: cap(input.summary, RESULT_CAPS.summaryChars),
     findings,
     filesRead: [...new Set(input.filesRead)]
+      .filter((path) => path.trim().length > 0)
       .slice(0, RESULT_CAPS.maxFilesRead)
       .map((path) => cap(path, RESULT_CAPS.pathChars)),
     blockers: input.blockers
+      .filter((blocker) => blocker.trim().length > 0)
       .slice(0, RESULT_CAPS.maxBlockers)
       .map((blocker) => cap(blocker, RESULT_CAPS.blockerChars)),
     ...(input.provenance ? { provenance: input.provenance } : {}),
+    ...(input.taskId ? { taskId: input.taskId } : {}),
+    ...(input.attemptId ? { attemptId: input.attemptId } : {}),
+    ...(input.artifacts ? { artifacts: input.artifacts.slice(0, 40) } : {}),
+    ...(input.tests ? { tests: input.tests.slice(0, 40) } : {}),
   };
 
   while (
@@ -516,10 +625,18 @@ export function parseWorkerResult(
       : [];
   // A model may honestly declare blocked or failed, never a
   // terminal state owned by the orchestrator such as cancelled.
+  const blockers = capList(
+    record.blockers,
+    RESULT_CAPS.maxBlockers,
+    RESULT_CAPS.blockerChars,
+  ) as string[];
+  const summaryText = typeof record.summary === "string" ? record.summary.trim() : "";
   const declaredStatus =
     record.status === "blocked" || record.status === "failed"
       ? record.status
-      : status;
+      : blockers.length > 0 || /^blocked\b[:\s-]/i.test(summaryText)
+        ? "blocked"
+        : status;
   const normalized = {
     schemaVersion: WORKER_RESULT_SCHEMA_VERSION,
     status: declaredStatus,
@@ -533,11 +650,10 @@ export function parseWorkerResult(
       RESULT_CAPS.maxFilesRead,
       RESULT_CAPS.pathChars,
     ),
-    blockers: capList(
-      record.blockers,
-      RESULT_CAPS.maxBlockers,
-      RESULT_CAPS.blockerChars,
-    ),
+    blockers:
+      declaredStatus === "blocked" && blockers.length === 0 && summaryText
+        ? [summaryText.slice(0, RESULT_CAPS.blockerChars)]
+        : blockers,
     ...(truncated ? { truncated: true } : {}),
   };
   if (declaredStatus === "completed" && findings.length === 0) {
@@ -706,6 +822,7 @@ export function measuredContextSlots(args: {
   vramPerSlotMiB?: number;
   parallelSlots?: number;
   activeSlots?: number;
+  resident?: boolean;
 }): {
   kvCacheMiBPerSlot?: number;
   requiredVramMiBPerSlot?: number;
@@ -735,9 +852,21 @@ export function measuredContextSlots(args: {
     );
   }
   if (requiredVramMiBPerSlot && args.vramFreeMiB !== undefined) {
+    const free = Math.max(0, args.vramFreeMiB);
+    // An unloaded candidate must fit weights plus KV in free VRAM
+    // beside resident models; resident weights are already counted
+    // in used VRAM, so only KV bounds additional resident slots.
     candidates.push(
-      countTokens(args.activeSlots) +
-        Math.floor(Math.max(0, args.vramFreeMiB) / requiredVramMiBPerSlot),
+      args.resident === false && weights > 0
+        ? free < weights + requiredVramMiBPerSlot
+          ? 0
+          : 1 +
+            Math.floor(
+              (free - weights - requiredVramMiBPerSlot) /
+                requiredVramMiBPerSlot,
+            )
+        : countTokens(args.activeSlots) +
+            Math.floor(free / requiredVramMiBPerSlot),
     );
   }
   const measuredSlots = candidates.length
@@ -836,6 +965,7 @@ export function allocateWorkerFleetContext(args: {
     vramPerSlotMiB: args.vramPerSlotMiB,
     parallelSlots,
     activeSlots,
+    resident: loaded !== undefined,
   });
   // Hard caps: trained max, explicit user window, per-slot window.
   // Ollama can grow num_ctx per request, so its loaded window is
@@ -1101,12 +1231,14 @@ export function normalizeWorkerFleetContext(
 
 export interface WorkerFleetProvenance {
   agentId: string;
+  attemptId?: string;
   machine: string;
   origin: "local" | "ssh" | "remote" | "cloud" | "unknown";
   endpointId?: string;
   deviceId?: string;
   instanceId?: string;
   modelId: string;
+  modelIdentityId?: string;
   modelTitle: string;
   task: string;
   status: WorkerStatus;
@@ -1118,6 +1250,7 @@ export interface WorkerFleetProvenance {
 
 export function workerFleetProvenance(args: {
   agentId: string;
+  attemptId?: string;
   task: string;
   status: WorkerStatus;
   machine?: string;
@@ -1126,6 +1259,7 @@ export function workerFleetProvenance(args: {
   deviceId?: string;
   instanceId?: string;
   modelId?: string;
+  modelIdentityId?: string;
   modelTitle?: string;
   result?: WorkerResult;
   waitingReason?: string;
@@ -1148,6 +1282,7 @@ export function workerFleetProvenance(args: {
   );
   return {
     agentId,
+    ...(bounded(args.attemptId, 512) ? { attemptId: bounded(args.attemptId, 512) } : {}),
     machine,
     origin: args.origin,
     ...(bounded(args.endpointId, 512)
@@ -1160,6 +1295,7 @@ export function workerFleetProvenance(args: {
       ? { instanceId: bounded(args.instanceId, 200) }
       : {}),
     modelId,
+    ...(bounded(args.modelIdentityId, 512) ? { modelIdentityId: bounded(args.modelIdentityId, 512) } : {}),
     modelTitle,
     task,
     status: args.status,
@@ -1244,6 +1380,7 @@ export function normalizeFleetBlocker(value: unknown): FleetBlocker | undefined 
 
 export interface WorkerSnapshot {
   workerId: string;
+  attemptId?: string;
   /** Execution attempt, 1-based. Retry creates a new attempt (442). */
   attempt?: number;
   /** Owning run for this worker when a snapshot merges parallel runs. */
@@ -1283,12 +1420,63 @@ export interface WorkerSnapshot {
   applyBlockedReason?: string;
 }
 
+export interface WorkerRunSynthesis {
+  status: "completed" | "partial" | "blocked" | "failed";
+  objective: string;
+  totals: {
+    contextTokens: number;
+    toolCalls: number;
+    tokens: number;
+    wallMs: number;
+    costUsd?: number;
+    repairTurns: number;
+  };
+  subtasks: Array<{
+    id: string;
+    title?: string;
+    status: WorkerStatus | "pending" | "waiting";
+    attempt: number;
+    waitingReason?: string;
+    repairTurns: number;
+    decisionReason?: string;
+    blockers?: string[];
+  }>;
+  completedDependencies?: Array<{ id: string; title: string }>;
+  blockedDependencies?: Array<{
+    id: string;
+    title: string;
+    status: string;
+    blocker: string;
+  }>;
+}
+
 export interface WorkerRunSnapshot {
   runId: string;
   sessionId?: string;
   toolCallId?: string;
   createdAt: number;
   workers: WorkerSnapshot[];
+  status?: WorkerRunSynthesis["status"];
+  synthesis?: string | WorkerRunSynthesis;
+  synthesisState?: WorkerRunSynthesis;
+  verification?: {
+    outcome: CheckOutcome;
+    checks: Array<{
+      id: string;
+      outcome: CheckOutcome;
+      evidenceKind: string;
+      reason: string;
+    }>;
+  };
+  notice?: string;
+  workersStarted?: number;
+  autoDelegation?: {
+    outcome: "completed" | "partial" | "blocked" | "failed" | "not-started";
+    failures: string[];
+    notice?: string;
+    untrustedEvidence: true;
+    doNotRedelegate: true;
+  };
   /**
    * Durable journal health when Phase C journaling is configured.
    * durable is false whenever persistence is degraded: the run is
@@ -1311,6 +1499,7 @@ export interface WorkerRunSnapshot {
 
 export const workerSnapshotSchema = z.object({
   workerId: z.string(),
+  attemptId: z.string().min(1).max(512).optional(),
   attempt: z.number().int().min(1).optional(),
   runId: z.string().optional(),
   subtaskId: z.string().optional(),
@@ -1354,12 +1543,14 @@ export const workerSnapshotSchema = z.object({
   fleet: z
     .object({
       agentId: z.string().min(1).max(128),
+      attemptId: z.string().min(1).max(512).optional(),
       machine: z.string().min(1).max(128),
       origin: z.enum(["local", "ssh", "remote", "cloud", "unknown"]),
       endpointId: z.string().min(1).max(512).optional(),
       deviceId: z.string().min(1).max(200).optional(),
       instanceId: z.string().min(1).max(200).optional(),
       modelId: z.string().min(1).max(300),
+      modelIdentityId: z.string().min(1).max(512).optional(),
       modelTitle: z.string().min(1).max(300),
       task: z.string().min(1).max(600),
       status: workerStatusSchema,
@@ -1473,6 +1664,10 @@ export const workerSnapshotSchema = z.object({
       ),
       patchPreview: z.string(),
       truncated: z.boolean().optional(),
+  taskId: z.string().min(1).max(200).optional(),
+  attemptId: z.string().min(1).max(512).optional(),
+  artifacts: z.array(cappedString(RESULT_CAPS.pathChars)).max(40).optional(),
+  tests: z.array(cappedString(RESULT_CAPS.blockerChars)).max(40).optional(),
       contentHash: z.string().max(128).optional(),
     })
     .optional(),
@@ -1486,12 +1681,110 @@ export const workerSnapshotSchema = z.object({
   applyBlockedReason: z.string().max(1024).optional(),
 });
 
+const workerRunSynthesisSchema = z
+  .object({
+    status: z.enum(["completed", "partial", "blocked", "failed"]),
+    objective: z.string().max(600),
+    totals: z.object({
+      contextTokens: z.number().min(0).max(10_000_000),
+      toolCalls: z.number().int().min(0).max(100_000),
+      tokens: z.number().min(0).max(10_000_000),
+      wallMs: z.number().min(0).max(86_400_000),
+      costUsd: z.number().min(0).max(1_000_000).optional(),
+      repairTurns: z.number().int().min(0).max(32),
+    }),
+    subtasks: z
+      .array(
+        z.object({
+          id: z.string().min(1).max(128),
+          title: z.string().max(300).optional(),
+          status: z.enum([
+            "pending",
+            "waiting",
+            "queued",
+            "running",
+            "cancelling",
+            "completed",
+            "failed",
+            "cancelled",
+            "timed_out",
+            "budget_exhausted",
+            "blocked",
+            "interrupted",
+          ]),
+          attempt: z.number().int().min(0).max(32),
+          waitingReason: z.string().max(512).optional(),
+          repairTurns: z.number().int().min(0).max(32),
+          decisionReason: z.string().max(512).optional(),
+          blockers: z.array(z.string().max(400)).max(8).optional(),
+        }),
+      )
+      .max(8),
+    completedDependencies: z
+      .array(
+        z.object({
+          id: z.string().min(1).max(128),
+          title: z.string().min(1).max(300),
+        }),
+      )
+      .max(8)
+      .optional(),
+    blockedDependencies: z
+      .array(
+        z.object({
+          id: z.string().min(1).max(128),
+          title: z.string().min(1).max(300),
+          status: z.string().min(1).max(64),
+          blocker: z.string().min(1).max(512),
+        }),
+      )
+      .max(8)
+      .optional(),
+  });
+
 export const workerRunSnapshotSchema = z.object({
   runId: z.string(),
   sessionId: z.string().optional(),
   toolCallId: z.string().optional(),
   createdAt: z.number(),
   workers: z.array(workerSnapshotSchema),
+  status: z.enum(["completed", "partial", "blocked", "failed"]).optional(),
+  synthesis: z
+    .union([z.string().max(20000), workerRunSynthesisSchema])
+    .optional(),
+  synthesisState: workerRunSynthesisSchema.optional(),
+  verification: z
+    .object({
+      outcome: z.enum(["PASS", "FAIL", "SKIPPED", "NOT RUN"]),
+      checks: z
+        .array(
+          z.object({
+            id: z.string().min(1).max(128),
+            outcome: z.enum(["PASS", "FAIL", "SKIPPED", "NOT RUN"]),
+            evidenceKind: z.string().min(1).max(64),
+            reason: z.string().max(512),
+          }),
+        )
+        .max(64),
+    })
+    .optional(),
+  notice: z.string().max(2000).optional(),
+  workersStarted: z.number().int().min(0).max(1000).optional(),
+  autoDelegation: z
+    .object({
+      outcome: z.enum([
+        "completed",
+        "partial",
+        "blocked",
+        "failed",
+        "not-started",
+      ]),
+      failures: z.array(z.string().max(512)).max(32),
+      notice: z.string().max(2000).optional(),
+      untrustedEvidence: z.literal(true),
+      doNotRedelegate: z.literal(true),
+    })
+    .optional(),
   persistence: z
     .object({
       durable: z.boolean(),

@@ -1,6 +1,7 @@
 import { ModelRole } from "../config/yaml-schema";
 import { effectiveContextLength } from "../modules/context/window";
 import { fetchwithRequestOptions } from "./openai-adapters/fetch";
+import { extractInferenceRequestId, noteInferenceRequestId, resetInferenceRequestTurn } from "../internal/llm/localInference";
 import { findLlmInfo } from "./llm-info";
 import {
   BaseLlmApi,
@@ -41,7 +42,6 @@ import { Logger } from "../util/Logger.js";
 import mergeJson from "../util/merge.js";
 import { renderChatMessage } from "../internal/util/messageContent";
 import { buildResponseMetrics } from "../internal/contracts/activityMetrics";
-import { isOllamaInstalled } from "../util/ollamaHelper.js";
 import {
   type APIError,
   withExponentialBackoff,
@@ -78,8 +78,13 @@ import {
 } from "./openaiTypeConverters.js";
 import { applyToolOverrides } from "../internal/tools/applyToolOverrides";
 import { localInferenceScheduler } from "../internal/subagents/localDelegation";
-import { globalFleetScheduler, globalInferenceRegistry, providerEndpointId, routePools } from "../internal/subagents/multiMachineInference";
-import { modelSelectionKey } from "../internal/llm/modelSelection";
+import {
+  globalFleetScheduler,
+  globalInferenceRegistry,
+  providerEndpointId,
+  routePools,
+} from "../internal/subagents/multiMachineInference";
+import { modelSelectionKey, type DiscoveredModelIdentity } from "../internal/llm/modelSelection";
 
 export class LLMError extends Error {
   constructor(
@@ -159,6 +164,7 @@ export abstract class BaseLLM implements ILLM {
   model: string;
 
   title?: string;
+  modelIdentity?: DiscoveredModelIdentity;
   baseChatSystemMessage?: string;
   basePlanSystemMessage?: string;
   baseAgentSystemMessage?: string;
@@ -177,7 +183,7 @@ export abstract class BaseLLM implements ILLM {
   apiKeyLocation?: string;
   envSecretLocations?: Record<string, string>;
   apiBase?: string;
-  origin?: "ssh";
+  origin?: "local" | "ssh" | "remote" | "cloud";
   originName?: string;
   unavailable?: boolean;
   onPremProxyUrl?: string | null;
@@ -242,6 +248,7 @@ export abstract class BaseLLM implements ILLM {
     this.template = templateType;
 
     this.title = options.title;
+    this.modelIdentity = options.modelIdentity;
     this.uniqueId = options.uniqueId ?? "None";
     this.baseAgentSystemMessage = options.baseAgentSystemMessage;
     this.basePlanSystemMessage = options.basePlanSystemMessage;
@@ -263,7 +270,9 @@ export abstract class BaseLLM implements ILLM {
             )
           : Math.min(
               DEFAULT_MAX_TOKENS,
-              Math.floor((this.effectiveContextLength ?? DEFAULT_CONTEXT_LENGTH) / 4),
+              Math.floor(
+                (this.effectiveContextLength ?? DEFAULT_CONTEXT_LENGTH) / 4,
+              ),
             )),
     };
     this.requestOptions = options.requestOptions;
@@ -474,6 +483,7 @@ export abstract class BaseLLM implements ILLM {
 
   private async parseError(resp: any): Promise<Error> {
     let text = await resp.text();
+    try { this.noteRequestId(extractInferenceRequestId({ body: JSON.parse(text) })); } catch { /* not JSON */ }
 
     if (resp.status === 404 && !resp.url.includes("/v1")) {
       let parsedError: any;
@@ -488,10 +498,10 @@ export abstract class BaseLLM implements ILLM {
           ? errorMessageRaw.replace(/"/g, "'")
           : undefined;
       let model = error?.match(/model '(.*)' not found/)?.[1];
-      if (model && resp.url.match("127.0.0.1:11434")) {
+      if (model && this.providerName === "ollama") {
         text = `The model "${model}" was not found. To download it, run \`ollama run ${model}\`.`;
         return new LLMError(text, this); // No need to add HTTP status details
-      } else if (text.includes("/api/chat")) {
+      } else if (this.providerName === "ollama" && text.includes("/api/chat")) {
         text =
           "The /api/chat endpoint was not found. This may mean that you are using an older version of Ollama that does not support /api/chat. Upgrading to the latest version will solve the issue.";
       } else {
@@ -541,6 +551,12 @@ export abstract class BaseLLM implements ILLM {
     return error;
   }
 
+  noteRequestId(requestId: string | undefined, source: "header" | "body" = "body"): void {
+    if (!requestId) return;
+    this.lastRequestId = requestId;
+    noteInferenceRequestId(requestId, source);
+  }
+
   fetch(url: RequestInfo | URL, init?: RequestInit): Promise<Response> {
     // Custom Node.js fetch
     const customFetch = async (input: URL | RequestInfo, init: any) => {
@@ -550,6 +566,8 @@ export abstract class BaseLLM implements ILLM {
           { ...init },
           { ...this.requestOptions },
         );
+        const requestId = extractInferenceRequestId({ headers: resp.headers });
+        if (requestId) this.noteRequestId(requestId, "header");
 
         // Error mapping to be more helpful
         if (!resp.ok) {
@@ -595,14 +613,10 @@ export abstract class BaseLLM implements ILLM {
         if (e.message.includes("/api/tags")) {
           throw new Error(`Error fetching tags: ${e.message}`);
         } else {
-          if (
-            e.code === "ECONNREFUSED" &&
-            e.message.includes("http://127.0.0.1:11434")
-          ) {
-            const message = (await isOllamaInstalled())
-              ? "Unable to connect to local Ollama instance. Ollama may not be running."
-              : "Unable to connect to local Ollama instance. Ollama may not be installed or may not running.";
-            throw new Error(message);
+          if (e.code === "ECONNREFUSED" && this.providerName === "ollama") {
+            throw new Error(
+              "Unable to connect to the explicitly configured Ollama instance. Ollama may not be running.",
+            );
           }
           if (
             e.code === "ECONNREFUSED" &&
@@ -720,37 +734,71 @@ export abstract class BaseLLM implements ILLM {
   ): Promise<(() => boolean) | undefined> {
     const endpointId = providerEndpointId(this as never);
     if (!this.unavailable) globalInferenceRegistry.touch(endpointId);
-    const registered = globalInferenceRegistry.list().some((endpoint) => endpoint.id === endpointId);
+    const registered = globalInferenceRegistry
+      .list()
+      .some((endpoint) => endpoint.id === endpointId);
     if (registered) {
-      const touch = this.unavailable ? undefined : setInterval(() => globalInferenceRegistry.touch(endpointId), 20_000);
+      const touch = this.unavailable
+        ? undefined
+        : setInterval(() => globalInferenceRegistry.touch(endpointId), 20_000);
       touch?.unref?.();
-      const fleet = await globalFleetScheduler.acquire({
-        priority: "interactive", idempotent: true, endpointId,
-        selectionId: modelSelectionKey(this), sessionId: affinitySessionId,
-        fairnessKey: modelSelectionKey(this), wait: true, queueTimeoutMs: 120_000,
-      }, `interactive:${modelSelectionKey(this)}`, signal).finally(() => {
-        if (touch) clearInterval(touch);
-      });
+      const fleet = await globalFleetScheduler
+        .acquire(
+          {
+            priority: "interactive",
+            idempotent: true,
+            endpointId,
+            selectionId: modelSelectionKey(this),
+            sessionId: affinitySessionId,
+            fairnessKey: modelSelectionKey(this),
+            wait: true,
+            queueTimeoutMs: 120_000,
+          },
+          `interactive:${modelSelectionKey(this)}`,
+          signal,
+        )
+        .finally(() => {
+          if (touch) clearInterval(touch);
+        });
       let released = false;
       return () => {
         if (released) return false;
         released = true;
         return this.unavailable
-          ? fleet.fail(new Error("Inference endpoint unavailable."), false, false)
+          ? fleet.fail(
+              new Error("Inference endpoint unavailable."),
+              false,
+              false,
+            )
           : fleet.release();
       };
     }
     if (this.underlyingProviderName !== "llamarack") return undefined;
     const releaseScheduler = await localInferenceScheduler.acquire(
-      "interactive", signal, [], modelSelectionKey(this),
+      "interactive",
+      signal,
+      [],
+      modelSelectionKey(this),
     );
     const started = Date.now();
-    globalInferenceRegistry.recordStart(endpointId, undefined, this.model, undefined);
+    globalInferenceRegistry.recordStart(
+      endpointId,
+      undefined,
+      this.model,
+      undefined,
+    );
     let released = false;
     return () => {
       if (released) return false;
       released = true;
-      globalInferenceRegistry.recordEnd(endpointId, Date.now() - started, !this.unavailable, undefined, this.model, undefined);
+      globalInferenceRegistry.recordEnd(
+        endpointId,
+        Date.now() - started,
+        !this.unavailable,
+        undefined,
+        this.model,
+        undefined,
+      );
       return releaseScheduler();
     };
   }
@@ -786,16 +834,17 @@ export abstract class BaseLLM implements ILLM {
     let completion = "";
     let releaseLocalInference: (() => boolean) | undefined;
     try {
-      releaseLocalInference = await this.acquireLocalInference(signal, completionOptions.affinitySessionId);
+      releaseLocalInference = await this.acquireLocalInference(
+        signal,
+        completionOptions.affinitySessionId,
+      );
       if (this.shouldUseOpenAIAdapter("streamFim") && this.openaiAdapter) {
         const stream = this.openaiAdapter.fimStream(
           toFimBody(prefix, suffix, completionOptions),
           signal,
         );
         for await (const chunk of stream) {
-          if (!this.lastRequestId && typeof (chunk as any).id === "string") {
-            this.lastRequestId = (chunk as any).id;
-          }
+          this.noteRequestId(extractInferenceRequestId({ body: chunk }));
           const result = fromChatCompletionChunk(chunk);
           if (result) {
             const content = renderChatMessage(result);
@@ -934,7 +983,10 @@ export abstract class BaseLLM implements ILLM {
     let completion = "";
     let releaseLocalInference: (() => boolean) | undefined;
     try {
-      releaseLocalInference = await this.acquireLocalInference(signal, completionOptions.affinitySessionId);
+      releaseLocalInference = await this.acquireLocalInference(
+        signal,
+        completionOptions.affinitySessionId,
+      );
       if (this.shouldUseOpenAIAdapter("streamComplete") && this.openaiAdapter) {
         if (completionOptions.stream === false) {
           // Stream false
@@ -942,7 +994,7 @@ export abstract class BaseLLM implements ILLM {
             { ...toCompleteBody(prompt, completionOptions), stream: false },
             signal,
           );
-          this.lastRequestId = response.id ?? this.lastRequestId;
+          this.noteRequestId(response.id);
           completion = response.choices[0]?.text ?? "";
           yield completion;
         } else {
@@ -954,9 +1006,7 @@ export abstract class BaseLLM implements ILLM {
             },
             signal,
           )) {
-            if (!this.lastRequestId && typeof (chunk as any).id === "string") {
-              this.lastRequestId = (chunk as any).id;
-            }
+            this.noteRequestId(extractInferenceRequestId({ body: chunk }));
             const content = chunk.choices[0]?.text ?? "";
             completion += content;
             interaction?.logItem({
@@ -1094,7 +1144,10 @@ export abstract class BaseLLM implements ILLM {
     let releaseLocalInference: (() => boolean) | undefined;
 
     try {
-      releaseLocalInference = await this.acquireLocalInference(signal, completionOptions.affinitySessionId);
+      releaseLocalInference = await this.acquireLocalInference(
+        signal,
+        completionOptions.affinitySessionId,
+      );
       if (this.shouldUseOpenAIAdapter("complete") && this.openaiAdapter) {
         const result = await this.openaiAdapter.completionNonStream(
           {
@@ -1103,7 +1156,7 @@ export abstract class BaseLLM implements ILLM {
           },
           signal,
         );
-        this.lastRequestId = result.id ?? this.lastRequestId;
+        this.noteRequestId(result.id);
         completion = result.choices[0].text;
       } else {
         completion = await this._complete(prompt, signal, completionOptions);
@@ -1297,9 +1350,7 @@ export abstract class BaseLLM implements ILLM {
       signal,
     );
     for await (const chunk of stream) {
-      if (!this.lastRequestId && typeof (chunk as any).id === "string") {
-        this.lastRequestId = (chunk as any).id;
-      }
+      this.noteRequestId(extractInferenceRequestId({ body: chunk }));
       const chatChunk = fromChatCompletionChunk(chunk as any);
       if (chatChunk) {
         yield chatChunk;
@@ -1318,7 +1369,7 @@ export abstract class BaseLLM implements ILLM {
       { ...body, stream: false },
       signal,
     );
-    this.lastRequestId = response.id ?? this.lastRequestId;
+    this.noteRequestId(response.id);
     const messages = fromChatResponse(response as any);
     for (const msg of messages) {
       yield msg;
@@ -1426,6 +1477,7 @@ export abstract class BaseLLM implements ILLM {
   ): AsyncGenerator<ChatMessage, PromptLog> {
     const startedAt = performance.now();
     this.lastRequestId = undefined;
+    resetInferenceRequestTurn();
     const { messages, window, prompt, completionOptions, logEnabled } =
       await this.prepareChatRequest(
         _messages,
@@ -1462,7 +1514,10 @@ export abstract class BaseLLM implements ILLM {
     let releaseLocalInference: (() => boolean) | undefined;
 
     try {
-      releaseLocalInference = await this.acquireLocalInference(signal, completionOptions.affinitySessionId);
+      releaseLocalInference = await this.acquireLocalInference(
+        signal,
+        completionOptions.affinitySessionId,
+      );
       if (this.templateMessages) {
         for await (const chunk of this._streamComplete(
           prompt,
@@ -1547,6 +1602,7 @@ export abstract class BaseLLM implements ILLM {
             completionOptions,
             window,
           )) {
+            this.noteRequestId(extractInferenceRequestId({ body: chunk }));
             const result = this.processChatChunk(chunk, interaction, startedAt);
             completion.push(...result.completion);
             thinking.push(...result.thinking);

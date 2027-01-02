@@ -48,6 +48,16 @@ vi.mock("../../llm/llms", () => ({
         return ["claude-3-5-sonnet-20241022", "claude-3-haiku-20240307"];
       }
     },
+    class MockLlamaRack {
+      static providerName = "llamarack";
+      static defaultOptions = {};
+      constructor(options: any) {
+        Object.assign(this, options);
+      }
+      async listModels() {
+        return ["local-model"];
+      }
+    },
     class MockOllama {
       static providerName = "ollama";
       static defaultOptions = {};
@@ -529,6 +539,81 @@ describe("llmsFromModelConfig requestOptions merging", () => {
     });
   });
 
+  it("AUTODETECT expansion preserves explicit local origin from schema", async () => {
+    const parsed = modelSchema.parse({
+      name: "LlamaRack",
+      provider: "ollama",
+      model: "AUTODETECT",
+      apiBase: "http://llamarack:8000/v1",
+      origin: "local",
+      originName: "llamarack",
+    });
+    expect(parsed.origin).toBe("local");
+    const result = await llmsFromModelConfig({
+      model: parsed as ModelConfig,
+      uniqueId: "test-id",
+      llmLogger: mockLLMLogger,
+      config: mockConfig,
+    });
+    expect(result.length).toBeGreaterThan(0);
+    expect(result.every((llm: any) => llm.origin === "local")).toBe(true);
+    expect(result.every((llm: any) => llm.originName === "llamarack")).toBe(
+      true,
+    );
+  });
+
+  it("AUTODETECT on configured default LlamaRack URL is local without stored origin", async () => {
+    const prev = process.env.AKHO_LLAMARACK_URL;
+    process.env.AKHO_LLAMARACK_URL = "http://llamarack:8000/v1";
+    try {
+      const result = await llmsFromModelConfig({
+        model: {
+          name: "Autodetect",
+          provider: "llamarack",
+          model: "AUTODETECT",
+          } as ModelConfig,
+        uniqueId: "test-id",
+        llmLogger: mockLLMLogger,
+        config: mockConfig,
+      });
+      expect(result.length).toBeGreaterThan(0);
+      expect(result.every((llm: any) => llm.origin === "local")).toBe(true);
+    } finally {
+      if (prev === undefined) delete process.env.AKHO_LLAMARACK_URL;
+      else process.env.AKHO_LLAMARACK_URL = prev;
+    }
+  });
+
+  it("local llama.cpp loopback AUTODETECT resolves to backend LlamaRack endpoint", async () => {
+    const prev = process.env.AKHO_LLAMARACK_URL;
+    const prevKey = process.env.LLAMARACK_INFERENCE_API_KEY;
+    process.env.AKHO_LLAMARACK_URL = "http://llamarack:8000/v1";
+    process.env.LLAMARACK_INFERENCE_API_KEY = "env-secret";
+    try {
+      const result = await llmsFromModelConfig({
+        model: {
+          name: "This PC",
+          provider: "llama.cpp",
+          model: "AUTODETECT",
+          apiBase: "http://127.0.0.1:8888/v1",
+          origin: "local",
+        } as ModelConfig,
+        uniqueId: "test-id",
+        llmLogger: mockLLMLogger,
+        config: mockConfig,
+      });
+      expect(result).toHaveLength(1);
+      expect((result[0] as any).apiBase).toBe("http://llamarack:8000/v1");
+      expect((result[0] as any).apiKey).toBe("env-secret");
+      expect((result[0] as any).origin).toBe("local");
+    } finally {
+      if (prev === undefined) delete process.env.AKHO_LLAMARACK_URL;
+      else process.env.AKHO_LLAMARACK_URL = prev;
+      if (prevKey === undefined) delete process.env.LLAMARACK_INFERENCE_API_KEY;
+      else process.env.LLAMARACK_INFERENCE_API_KEY = prevKey;
+    }
+  });
+
   it("unavailable AUTODETECT machine publishes zero placeholder models", async () => {
     const result = await llmsFromModelConfig({
       model: {
@@ -689,5 +774,19 @@ describe("llmsFromModelConfig requestOptions merging", () => {
     });
     expect(llm.capabilities?.tools).toBe(false);
     expect(llm.capabilities?.uploadImage).toBe(false);
+  });
+  it("explicit placeholder alias publishes zero, autodetect carries stable identity", async () => {
+    const placeholder = await llmsFromModelConfig({
+      model: { name: "fleet-a (gpu-box)", provider: "llamarack", model: "fleet-a", origin: "ssh", originName: "gpu-box" } as ModelConfig,
+      uniqueId: "test-id", llmLogger: mockLLMLogger, config: mockConfig,
+    });
+    expect(placeholder).toEqual([]);
+    const [detected] = await llmsFromModelConfig({
+      model: { name: "gpu-box", provider: "llamarack", model: "AUTODETECT", origin: "ssh", originName: "gpu-box" } as ModelConfig,
+      uniqueId: "test-id", llmLogger: mockLLMLogger, config: mockConfig,
+    });
+    expect(detected.title).toBe("local-model");
+    expect((detected as any).modelIdentity.id).toContain("model:v1:llamarack:ssh:gpu-box:local-model");
+    expect((detected as any).modelIdentity.legacyAliases).toContain("ssh:gpu-box:local-model");
   });
 });
