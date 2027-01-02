@@ -116,8 +116,8 @@ describe("learnFromSessions", () => {
     expect(store.list()).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
-          id: old.id,
           text: "We use pnpm",
+          replacesId: old.id,
           sessionId: "a",
         }),
         expect.objectContaining({

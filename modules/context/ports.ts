@@ -5,12 +5,20 @@ import type {
   ILLM,
   LLMFullCompletionOptions,
 } from "../../index.js";
+import type { MemoryProvenance, MemoryEvidenceStatus } from "../../internal/contracts/memory";
 import type { ContextWindow, ContextWindowInput } from "./window";
 
 export interface MemoryFactLike {
   id: string;
   text: string;
   updatedAt: number;
+  createdAt?: number;
+  validFrom?: number;
+  validTo?: number;
+  source?: string;
+  evidenceStatus?: MemoryEvidenceStatus;
+  confidence?: number;
+  provenance?: MemoryProvenance;
 }
 
 export interface MemoryStoreLike {

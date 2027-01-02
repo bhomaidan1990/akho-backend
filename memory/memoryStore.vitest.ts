@@ -27,7 +27,12 @@ import {
   MEMORY_EMBED_TIMEOUT_MS,
   recalledMemory,
 } from "../modules/context/assembly";
-import { detectSecret, getMemoryStore, MemoryStore } from "./memoryStore";
+import {
+  detectSecret,
+  forgetSessionMemory,
+  getMemoryStore,
+  MemoryStore,
+} from "./memoryStore";
 
 describe("MemoryStore", () => {
   let dir: string;
@@ -82,7 +87,13 @@ describe("MemoryStore", () => {
     expect((await open(dir)).list().map(({ text }) => text)).toEqual([
       "We use npm",
     ]);
-    expect(a.list(undefined, "legacy")).toEqual([old]);
+    expect(a.list(undefined, "legacy")).toEqual([
+      expect.objectContaining({
+        ...old,
+        evidenceStatus: "legacy_unverified",
+        provenance: expect.objectContaining({ kind: "legacy_record" }),
+      }),
+    ]);
     expect(a.delete(old.id, "legacy")).toBe(true);
     expect(a.delete(preference.id, "personal")).toBe(true);
     expect(b.recall()).toHaveLength(1);
@@ -251,12 +262,25 @@ describe("MemoryStore", () => {
     );
     expect(store.list()).toEqual([]);
     await send("We use npm.");
-    const id = store.list()[0].id;
+    const original = store.list()[0];
+    const id = original.id;
     await send("We use npm");
     await send("Actually, we use pnpm.");
-    expect(store.list()).toEqual([
-      expect.objectContaining({ id, text: "we use pnpm" }),
+    const corrected = store.list()[0];
+    expect(corrected).toEqual(
+      expect.objectContaining({
+        text: "we use pnpm",
+        replacesId: id,
+        evidenceStatus: "user_confirmed",
+        provenance: expect.objectContaining({ kind: "direct_user_input" }),
+      }),
+    );
+    expect(corrected.id).not.toBe(id);
+    expect(store.list(undefined, "workspace", original.validFrom!)).toEqual([
+      expect.objectContaining({ id, text: "We use npm" }),
     ]);
+    expect(store.recall("npm", { asOf: original.validFrom! }).map(({ id: factId }) => factId)).toContain(id);
+    expect(store.recall("npm")).toHaveLength(0);
     expect(recalledMemory(await send("How is the weather?"))).toEqual([]);
     const question = "Which package manager?";
     const { userMessage } = convertToolCallStatesToSystemCallsAndOutput(
@@ -497,11 +521,18 @@ describe("MemoryStore", () => {
 
   test("blocks writes, recall and tool access while off", async () => {
     const ide = { getWorkspaceDirs: async () => [dir] };
-    const extras = { ide } as ToolExtras;
+    const extras = { ide, sessionId: "session-write-1" } as ToolExtras;
     const store = await getMemoryStore(ide);
     store.setEnabled(true);
     await rememberFactImpl({ fact: "We use yarn" }, extras);
-    const [{ id }] = store.list();
+    const [written] = store.list();
+    const { id } = written;
+    expect(written.provenance).toEqual(
+      expect.objectContaining({
+        kind: "memory_tool",
+        sessionId: "session-write-1",
+      }),
+    );
     expect((await recallMemoryImpl({}, extras))[0].content).toContain("yarn");
     store.setEnabled(false);
     await expect(
@@ -554,6 +585,25 @@ describe("MemoryStore", () => {
     expect(store.list()).toHaveLength(1);
   });
 
+  test("re-adding a corrected fact in the same clock tick does not fork history", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000);
+    try {
+      const store = new MemoryStore(filepath);
+      store.setEnabled(true);
+      const original = store.add("We use npm");
+      const corrected = store.update(original.id, "We use pnpm");
+      const duplicate = store.add("we use pnpm");
+
+      expect(duplicate.id).toBe(corrected.id);
+      expect(store.list()).toHaveLength(1);
+      expect(store.recall("npm")).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+
   test("secrets are refused and never written", () => {
     const store = new MemoryStore(filepath);
     for (const secret of [
@@ -572,6 +622,242 @@ describe("MemoryStore", () => {
     expect(store.list()).toEqual([]);
     expect(fs.existsSync(filepath)).toBe(false);
     expect(detectSecret("User likes dark mode")).toBeNull();
+  });
+
+  test("isolates agent and task scopes in separate local files", () => {
+    const store = new MemoryStore(filepath);
+    store.setEnabled(true);
+    const agent = store.add(
+      "Worker A found the API boundary",
+      "tool",
+      "agent:worker-a",
+      {
+        evidenceStatus: "agent_inferred",
+        confidence: 0.72,
+        provenance: {
+          kind: "worker_result",
+          recordedAt: Date.now(),
+          taskId: "task-17",
+          runId: "run-22",
+        },
+      },
+    );
+    const task = store.add(
+      "Task 17 requires a regression test",
+      "tool",
+      "task:task-17",
+      { evidenceStatus: "user_confirmed", confidence: 1 },
+    );
+
+    expect(store.list()).toEqual([]);
+    expect(store.recall(undefined, { scope: "agent:worker-a" })).toEqual([
+      expect.objectContaining({
+        id: agent.id,
+        evidenceStatus: "agent_inferred",
+        confidence: 0.72,
+      }),
+    ]);
+    expect(store.recall(undefined, { scope: "task:task-17" })).toEqual([
+      expect.objectContaining({ id: task.id }),
+    ]);
+    expect(fs.readdirSync(path.join(dir, "scoped"))).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/^agent-[a-f0-9]{32}\.json$/),
+        expect.stringMatching(/^task-[a-f0-9]{32}\.json$/),
+      ]),
+    );
+
+    expect(store.delete(agent.id, "agent:worker-a")).toBe(true);
+    expect(store.recall(undefined, { scope: "agent:worker-a" })).toEqual([]);
+    expect(store.recall(undefined, { scope: "task:task-17" })).toHaveLength(1);
+  });
+
+  test("filters memory by evidence metadata and supports bounded semantic recall", async () => {
+    const ide = { getWorkspaceDirs: async () => [dir] };
+    const store = await getMemoryStore(ide);
+    store.setEnabled(true);
+    const query = "How does the obsolete sign-in bridge work?";
+    store.add(
+      "The legacy authentication adapter remains for account migration audits",
+      "tool",
+      "workspace",
+      {
+        evidenceStatus: "agent_inferred",
+        confidence: 0.91,
+        provenance: {
+          kind: "worker_result",
+          recordedAt: Date.now(),
+          taskId: "task-42",
+          runId: "run-8",
+          repository: "akho-backend",
+          commit: "a".repeat(40),
+          path: "subagents/authentication.ts",
+          startLine: 30,
+          endLine: 47,
+          quote: "The legacy adapter remains available only during migration.",
+        },
+      },
+    );
+    store.add(
+      "The billing scheduler runs at midnight",
+      "tool",
+      "workspace",
+      {
+        evidenceStatus: "user_confirmed",
+        provenance: {
+          kind: "memory_tool",
+          recordedAt: Date.now(),
+          taskId: "task-99",
+        },
+      },
+    );
+    const embed = vi
+      .spyOn(TransformersJsEmbeddingsProvider.prototype, "embed")
+      .mockImplementation(async (texts) =>
+        texts.map((text) =>
+          text === query ? [1, 0] : [0.91, 0],
+        ),
+      );
+
+    const result = await recallMemoryImpl(
+      {
+        query,
+        evidenceStatus: "agent_inferred",
+        taskId: "task-42",
+        repository: "akho-backend",
+        path: "subagents",
+        source: "worker_result",
+        minConfidence: "0.8",
+      },
+      { ide } as ToolExtras,
+    );
+    const output = result.map(({ content }) => content).join("\n");
+    expect(embed).toHaveBeenCalledWith([
+      query,
+      "The legacy authentication adapter remains for account migration audits",
+    ]);
+    expect(output).toContain("legacy authentication adapter");
+    expect(output).toContain("status=agent_inferred");
+    expect(output).toContain("confidence=0.91");
+    expect(output).toContain("akho-backend@");
+    expect(output).toContain("subagents/authentication.ts:30-47");
+    expect(output).toContain("quote=The legacy adapter remains available only during migration.");
+    expect(output).not.toContain("billing scheduler");
+  });
+
+  test("keeps session proposals untrusted until accepted and scrubs provenance when forgotten", () => {
+    const store = new MemoryStore(filepath);
+    store.setEnabled(true);
+    store.recordSession(
+      {
+        sessionId: "session-7",
+        title: "Architecture review",
+        dateCreated: new Date().toISOString(),
+        workspaceDirectory: dir,
+        messageCount: 12,
+      },
+      {
+        summary: "Reviewed the architecture",
+        facts: [{ text: "The service uses a local SQLite index" }],
+      },
+    );
+
+    const [suggestion] = store.suggestions();
+    expect(suggestion).toEqual(
+      expect.objectContaining({
+        evidenceStatus: "model_proposed",
+        provenance: expect.objectContaining({
+          kind: "model_proposal",
+          sessionId: "session-7",
+        }),
+      }),
+    );
+    expect(store.recall("SQLite")).toEqual([]);
+
+    const accepted = store.keepSuggestion(suggestion.id);
+    expect(accepted).toEqual(
+      expect.objectContaining({
+        evidenceStatus: "user_confirmed",
+        provenance: expect.objectContaining({
+          kind: "session_review",
+          sessionId: "session-7",
+          sessionTitle: "Architecture review",
+        }),
+      }),
+    );
+    expect(store.recall("SQLite")).toHaveLength(1);
+
+    store.forgetSession("session-7");
+    const forgotten = store.list()[0];
+    expect(forgotten.sessionId).toBeUndefined();
+    expect(forgotten.provenance?.sessionId).toBeUndefined();
+    expect(forgotten.provenance?.sessionTitle).toBeUndefined();
+    expect(forgotten.provenance?.kind).toBe("session_review");
+  });
+
+  test("forgets session provenance from agent/task memory files too", async () => {
+    const ide = { getWorkspaceDirs: async () => [dir] };
+    const store = await getMemoryStore(ide);
+    store.setEnabled(true);
+    store.add(
+      "Task evidence from a reviewed session",
+      "tool",
+      "task:task-8",
+      {
+        evidenceStatus: "agent_inferred",
+        provenance: {
+          kind: "worker_result",
+          recordedAt: Date.now(),
+          sessionId: "session-private",
+          sessionTitle: "Sensitive session title",
+          taskId: "task-8",
+        },
+      },
+    );
+
+    forgetSessionMemory("session-private");
+    const [remaining] = store.recall(undefined, { scope: "task:task-8" });
+    expect(remaining.provenance?.sessionId).toBeUndefined();
+    expect(remaining.provenance?.sessionTitle).toBeUndefined();
+    expect(remaining.provenance?.taskId).toBe("task-8");
+  });
+
+  test("forgets an entire fact correction lineage", () => {
+    const store = new MemoryStore(filepath);
+    store.setEnabled(true);
+    const first = store.add("We use npm");
+    const second = store.update(first.id, "We use pnpm");
+    const third = store.update(second.id, "We use bun");
+
+    expect(store.list().map(({ id }) => id)).toEqual([third.id]);
+    expect(store.delete(third.id)).toBe(true);
+    expect(store.list()).toEqual([]);
+  });
+
+  test("promotes an accepted proposal, keeps expired intervals expired, exact id filters", () => {
+    const store = new MemoryStore(filepath);
+    store.setEnabled(true);
+    const proposed = store.add("We use pnpm", "tool", "workspace", {
+      evidenceStatus: "model_proposed",
+      confidence: 0.4,
+      provenance: { kind: "model_proposal", recordedAt: 1, sessionId: "session-1" },
+    });
+    expect(store.recall("pnpm")).toEqual([]);
+    const accepted = store.add("We use pnpm", "gui", "workspace", {
+      evidenceStatus: "user_confirmed",
+      provenance: { kind: "settings", recordedAt: 2, sessionId: "session-1" },
+    });
+    expect(accepted.id).toBe(proposed.id);
+    expect(store.recall("pnpm")).toHaveLength(1);
+    expect(store.recall("npm")).toEqual([]);
+    expect(store.recall(undefined, { sessionId: "session" })).toEqual([]);
+    expect(store.recall(undefined, { sessionId: "session-1" })).toHaveLength(1);
+    const raw = JSON.parse(fs.readFileSync(filepath, "utf8"));
+    raw.facts[0].validFrom = 100;
+    raw.facts[0].validTo = 100;
+    fs.writeFileSync(filepath, JSON.stringify(raw));
+    expect(store.list()).toEqual([]);
+    expect(store.recall()).toEqual([]);
   });
 
   test("corrupt file is moved aside, not silently destroyed", () => {

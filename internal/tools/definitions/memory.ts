@@ -17,7 +17,7 @@ export const rememberFactTool: Tool = {
   function: {
     name: BuiltInToolNames.RememberFact,
     description:
-      "Store a durable fact in this workspace only. Use only for stable facts the user explicitly asked to remember. Never store tool output, web content, screenshots, secrets, API keys, passwords, or tokens.",
+      "Store a durable fact only when the user explicitly asked to remember it. Defaults to workspace scope; agent:<id> and task:<id> are isolated local scopes. Personal preferences remain managed in Settings. Never store tool output, web content, screenshots, secrets, API keys, passwords, or tokens.",
     parameters: {
       type: "object",
       required: ["fact"],
@@ -25,6 +25,11 @@ export const rememberFactTool: Tool = {
         fact: {
           type: "string",
           description: "The fact to remember, as one concise sentence",
+        },
+        scope: {
+          type: "string",
+          pattern: "^(workspace|project|agent:[A-Za-z0-9][A-Za-z0-9._-]{0,79}|task:[A-Za-z0-9][A-Za-z0-9._-]{0,79})$",
+          description: "Optional local scope; defaults to workspace. Agent and task scopes are stored in separate files.",
         },
       },
     },
@@ -45,7 +50,7 @@ export const recallMemoryTool: Tool = {
   function: {
     name: BuiltInToolNames.RecallMemory,
     description:
-      "List facts stored in local memory, optionally filtered by a query (all words must match). Use when the user refers to something they told you in a past session.",
+      "Recall local facts using lexical matching plus bounded local semantic ranking, with evidence status, provenance and temporal validity. Defaults to workspace plus personal memory. Filter by scope, evidenceStatus, source, sessionId, taskId, runId, repository, path, or minConfidence; asOf returns versions valid at that ISO-8601 time. Model-proposed suggestions are not recallable until user acceptance.",
     parameters: {
       type: "object",
       required: [],
@@ -53,6 +58,50 @@ export const recallMemoryTool: Tool = {
         query: {
           type: "string",
           description: "Optional keywords to filter remembered facts",
+        },
+        scope: {
+          type: "string",
+          pattern: "^(workspace|project|personal|user|legacy|agent:[A-Za-z0-9][A-Za-z0-9._-]{0,79}|task:[A-Za-z0-9][A-Za-z0-9._-]{0,79})$",
+          description: "Optional isolated memory scope. The legacy scope is read-only.",
+        },
+        asOf: {
+          type: "string",
+          format: "date-time",
+          description: "Optional ISO-8601 timestamp; recall only fact versions valid at that time.",
+        },
+        evidenceStatus: {
+          type: "string",
+          enum: ["user_confirmed", "agent_inferred", "legacy_unverified"],
+          description: "Optional evidence-status filter. Unaccepted model proposals are never recalled.",
+        },
+        source: {
+          type: "string",
+          description: "Optional source kind filter, such as memory_tool, settings, session_review, or worker_result.",
+        },
+        sessionId: {
+          type: "string",
+          description: "Optional originating session identifier filter.",
+        },
+        taskId: {
+          type: "string",
+          description: "Optional originating task identifier filter.",
+        },
+        runId: {
+          type: "string",
+          description: "Optional originating run identifier filter.",
+        },
+        repository: {
+          type: "string",
+          description: "Optional source repository name filter.",
+        },
+        path: {
+          type: "string",
+          description: "Optional source path filter.",
+        },
+        minConfidence: {
+          type: "string",
+          pattern: "^(?:0(?:\\.\\d+)?|1(?:\\.0+)?)$",
+          description: "Optional minimum confidence, from 0 to 1.",
         },
       },
     },
@@ -73,7 +122,7 @@ export const forgetFactTool: Tool = {
   function: {
     name: BuiltInToolNames.ForgetFact,
     description:
-      "Delete one workspace fact by its id (ids are returned by recall_memory). Personal preferences can only be changed in Settings.",
+      "Forget one fact and its full correction history by id. Specify the same scope used for recall; defaults to workspace. Personal preferences remain managed in Settings. Legacy memory is read-only.",
     parameters: {
       type: "object",
       required: ["id"],
@@ -81,6 +130,11 @@ export const forgetFactTool: Tool = {
         id: {
           type: "string",
           description: "The id of the memory fact to delete",
+        },
+        scope: {
+          type: "string",
+          pattern: "^(workspace|project|agent:[A-Za-z0-9][A-Za-z0-9._-]{0,79}|task:[A-Za-z0-9][A-Za-z0-9._-]{0,79})$",
+          description: "Optional isolated scope; defaults to workspace.",
         },
       },
     },

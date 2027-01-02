@@ -2,10 +2,27 @@ import { describe, expect, it } from "vitest";
 
 import {
   guardWorkerArgs,
+  workerToolDefinitions,
   isOutsideWorkspaceGlob,
   isOutsideWorkspacePath,
   resolvesInsideWorkspace,
 } from "./toolExecutor";
+
+describe("worker capability boundary", () => {
+  it("does not expose general memory tools or arbitrary namespace recall", () => {
+    const names = workerToolDefinitions().map((tool) => tool.function.name);
+    expect(names).toEqual([
+      "ls",
+      "grep_search",
+      "file_glob_search",
+      "read_file",
+      "read_file_range",
+    ]);
+    expect(names).not.toContain("recall_memory");
+    expect(names).not.toContain("remember_fact");
+    expect(names).not.toContain("search_past_sessions");
+  });
+});
 
 describe("worker path guard (P1 Windows and UNC bypass)", () => {
   it.each([
