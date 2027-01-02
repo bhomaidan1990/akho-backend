@@ -1,6 +1,7 @@
 import { IPC_SCHEMA_VERSION } from "../../shared/contracts/envelope";
 import { CAPABILITY_KINDS } from "../../modules/capabilities/types";
 import { HOST_WARNING } from "../../modules/workspaces/registry";
+import { configuredLlamarackApiBase, LLAMARACK_SECRET_NAME, LLAMARACK_SECRET_REF, localInferenceHasKey } from "../../internal/llm/localInference";
 
 export const BINARY_TYPES: Record<
   string,
@@ -84,5 +85,17 @@ export function capabilities() {
     },
     hostFilesystem: { browse: true, warning: HOST_WARNING },
     secretStore: { encryptedAtRest: true },
+    localInference: (() => {
+      const apiBase = configuredLlamarackApiBase();
+      return {
+        provider: "llamarack",
+        apiBase,
+        inferenceUrl: apiBase,
+        configured: Boolean(apiBase),
+        hasKey: localInferenceHasKey(),
+        secretName: LLAMARACK_SECRET_NAME,
+        secretRef: LLAMARACK_SECRET_REF,
+      };
+    })(),
   };
 }

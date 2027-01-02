@@ -4,7 +4,7 @@ import { validateDecompositionPlan } from "../../internal/subagents/decompositio
 import type { SequentialExecutionResult } from "../../subagents/sequentialExecutor";
 import type { PlanActCaller, PlanActCallerInput } from "./planAct";
 
-export const LANGGRAPH_SPIKE_DEFAULT_ENABLED = false;
+export const PHASE_WORKFLOW_ENGINE = "native" as const;
 
 export type PhaseName =
   | "inventory"

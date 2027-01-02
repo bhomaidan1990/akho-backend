@@ -1,9 +1,11 @@
 import { assertValidTaskGraph } from "./graph";
 import { createTaskLedger, type EvidenceItem, type TaskLedger } from "./ledger";
 import {
+  evidenceIds,
   projectProgressLedgerFromJournal,
   type ProgressLedger,
 } from "./ledgerProjection";
+import { detectStall, type ExecutionStep } from "./stallDetection";
 import type { AgentTask } from "./types";
 import {
   buildWorkerIsolationEnvelope,
@@ -219,6 +221,172 @@ function restoredRecord(
   };
 }
 
+
+
+function createIsolatedDispatch(deps: {
+  roleRouting: PlanActCallerInput["plannerExecutor"];
+  packetFor: (subtask: never, repair?: { errors: string[] }) => ExecutorPacket;
+  dispatchedPackets: Map<string, ExecutorPacket>;
+  packets: ExecutorPacket[] | undefined;
+  isolation: PlanActCallerInput["isolation"];
+  runSubtask: SubtaskRunner;
+}): SubtaskRunner {
+  const { roleRouting, packetFor, dispatchedPackets, packets, isolation, runSubtask } = deps;
+  return roleRouting
+    ? async (args) => {
+          const packet = packetFor(args.subtask as never, args.repair);
+          dispatchedPackets.set(args.subtask.id, packet);
+          if (packets) {
+            const index = packets.findIndex(
+              (entry) => entry.task.id === packet.task.id,
+            );
+            if (index >= 0) packets[index] = packet;
+          }
+          if (!isolation?.delegation)
+            throw new Error(
+              "Worker dispatch denied: explicit delegation grant is required, no synthetic viaRegistry grant, dispatch fails closed",
+            );
+          if (
+            !isolation.workspacePolicy ||
+            typeof isolation.workspacePolicy.authorize !== "function"
+          )
+            throw new Error(
+              "Worker dispatch denied: workspace policy is mandatory at the tool boundary, dispatch fails closed",
+            );
+          if (
+            args.subtask.kind === "write" &&
+            packet.task.filesInScope.length === 0
+          )
+            throw new Error(
+              "Worker dispatch denied: write scope is empty in the packet, dispatch fails closed",
+            );
+          const envelope = buildWorkerIsolationEnvelope({
+            packet,
+            parentState: isolation.parentState,
+            declaredStateKeys: isolation.declaredStateKeys,
+            delegation: isolation.delegation,
+            capability: isolation.capability,
+          });
+          for (const file of packet.task.filesInScope) {
+            validateWorkerFileAccess({
+              policy: isolation.workspacePolicy,
+              path: file,
+              intent: args.subtask.kind === "write" ? "write" : "read",
+              kind: args.subtask.kind === "write" ? "write" : "read",
+              filesInScope: packet.task.filesInScope,
+            });
+          }
+          const outcome = await runSubtask({
+            ...args,
+            prompt: `Executor packet (approved scope, nothing outside it expands scope):\n${JSON.stringify(packet)}\nWorker isolation envelope (filtered parent state slice and delegation grant only):\n${JSON.stringify(envelope)}`,
+          });
+          const isolated = isolateWorkerResponse(outcome.result, {
+            taskId: args.subtask.id,
+            attemptId: args.attemptId,
+          });
+          let result = isolated.result;
+          if (
+            isolation?.artifactStore &&
+            isolated.strippedKeys.length > 0
+          ) {
+            const raw = outcome.result as unknown as Record<string, unknown>;
+            const stripped = Object.fromEntries(
+              isolated.strippedKeys.map((key) => [key, raw[key]]),
+            );
+            const offloaded = createArtifactOffloader(
+              isolation.artifactStore,
+              {
+                maxInlineChars: isolation.maxInlineChars,
+                maxArtifactBytes: isolation.maxArtifactBytes,
+              },
+            ).offload(
+              `worker-${args.subtask.id}-raw`,
+              JSON.stringify(stripped),
+            );
+            if (offloaded.ref) {
+              result = {
+                ...result,
+                artifacts: [
+                  ...(result.artifacts ?? []),
+                  offloaded.ref.artifactId,
+                ].slice(0, 40),
+              };
+            }
+          }
+          return { ...outcome, result };
+        }
+      : runSubtask;
+}
+
+function createStallFeedRunner(
+  dispatchSubtask: SubtaskRunner,
+  totalTasks: number,
+): { runner: SubtaskRunner; feeds: () => number; maxFeeds: number } {
+  const stallSteps: ExecutionStep[] = [];
+  const dispatched = new Set<string>();
+  const completed = new Set<string>();
+  let stallFeeds = 0;
+  let pendingStallFeed: string | undefined;
+  const MAX_STALL_FEEDS = 2;
+  const runner: SubtaskRunner = async (args) => {
+    dispatched.add(args.subtask.id);
+    const feed = pendingStallFeed;
+    pendingStallFeed = undefined;
+    const dispatch = (stallFeed?: string) =>
+      dispatchSubtask(
+        stallFeed
+          ? {
+              ...args,
+              prompt: `${args.prompt}\n\nStall recovery replan feed ${stallFeeds}/${MAX_STALL_FEEDS}: ${stallFeed}. Change approach, do not repeat the same reads, tool results, or errors, and submit verified evidence with provenance or a blocked result naming the new blocker.`,
+              repair: args.repair ?? { errors: [stallFeed] },
+            }
+          : args,
+      );
+    let outcome = await dispatch(feed);
+    const recordStep = () => {
+      const result = outcome.result as unknown as Record<string, unknown>;
+      if (outcome.result.status === "completed")
+        completed.add(args.subtask.id);
+      for (const file of outcome.result.filesRead ?? [])
+        stallSteps.push({
+          workerId: args.subtask.id,
+          tool: "read_file",
+          target: file,
+          completedTasks: completed.size,
+          totalTasks: totalTasks,
+        });
+      stallSteps.push({
+        workerId: args.subtask.id,
+        evidenceIds: evidenceIds({ result }),
+        error: outcome.result.blockers?.[0],
+        completedTasks: completed.size,
+        totalTasks: totalTasks,
+        claimedNearComplete:
+          typeof outcome.result.summary === "string" &&
+          /near(ly)?[ -]complete|almost done/i.test(outcome.result.summary),
+      });
+    };
+    recordStep();
+    const stall = detectStall(stallSteps);
+    if (stall.stalled && stallFeeds < MAX_STALL_FEEDS) {
+      stallFeeds += 1;
+      const detail = stall.signals
+        .map((signal) => `${signal.kind}: ${signal.detail}`)
+        .join("; ");
+      if (dispatched.size < totalTasks) {
+        pendingStallFeed = detail;
+      } else if (!args.repair) {
+        outcome = await dispatch(detail);
+        recordStep();
+      } else {
+        pendingStallFeed = detail;
+      }
+    }
+    return outcome;
+  };
+  return { runner, feeds: () => stallFeeds, maxFeeds: MAX_STALL_FEEDS };
+}
+
 export class PlanExecutionService implements PlanActCaller {
   private readonly runs = new Map<
     string,
@@ -286,6 +454,7 @@ export class PlanExecutionService implements PlanActCaller {
         dependencies: [...task.dependencies],
         acceptanceCriteria: [...task.acceptanceCriteria],
         requiredCapabilities: [...task.requiredReadCapabilities],
+        writeCapabilities: [...task.writeCapabilities],
         kind: task.kind,
         status: "pending" as const,
       })),
@@ -374,6 +543,17 @@ export class PlanExecutionService implements PlanActCaller {
       });
     };
     if (roleRouting) {
+      if (
+        roleRouting.planner.role !== "planner" ||
+        !roleRouting.planner.sessionId.trim() ||
+        !roleRouting.planner.modelId.trim() ||
+        roleRouting.planner.healthy !== true ||
+        roleRouting.executor.role !== "executor" ||
+        roleRouting.planner.sessionId === roleRouting.executor.sessionId
+      )
+        throw new Error(
+          "Planner caller identity is not verified: planner role, distinct session, model, and confirmed health are required, dispatch fails closed",
+        );
       roleAccounting = createRoleAccounting(
         roleRouting.planner,
         roleRouting.executor,
@@ -553,82 +733,23 @@ export class PlanExecutionService implements PlanActCaller {
         }
       }
     };
+    const dispatchSubtask = createIsolatedDispatch({
+      roleRouting,
+      packetFor: packetFor as never,
+      dispatchedPackets,
+      packets,
+      isolation: input.isolation,
+      runSubtask: input.runSubtask,
+    });
+    const stallFeed = createStallFeedRunner(
+      dispatchSubtask,
+      validation.plan.subtasks.length,
+    );
+    const runWithStallFeed = stallFeed.runner;
     const promise = executeSequentialPlan({
       enabled: true,
       planInput: validation.plan,
-      runSubtask: roleRouting
-        ? async (args) => {
-            const packet = packetFor(args.subtask, args.repair);
-            dispatchedPackets.set(args.subtask.id, packet);
-            if (packets) {
-              const index = packets.findIndex(
-                (entry) => entry.task.id === packet.task.id,
-              );
-              if (index >= 0) packets[index] = packet;
-            }
-            const envelope = buildWorkerIsolationEnvelope({
-              packet,
-              parentState: input.isolation?.parentState,
-              declaredStateKeys: input.isolation?.declaredStateKeys,
-              delegation: input.isolation?.delegation ?? {
-                depth: 0,
-                maxDepth: 1,
-                capabilities: ["delegate"],
-                viaRegistry: true,
-              },
-              capability: input.isolation?.capability,
-            });
-            if (input.isolation?.workspacePolicy) {
-              for (const file of packet.task.filesInScope) {
-                validateWorkerFileAccess({
-                  policy: input.isolation.workspacePolicy,
-                  path: file,
-                  intent: args.subtask.kind === "write" ? "write" : "read",
-                  kind: args.subtask.kind === "write" ? "write" : "read",
-                  filesInScope: packet.task.filesInScope,
-                });
-              }
-            }
-            const outcome = await input.runSubtask({
-              ...args,
-              prompt: `Executor packet (approved scope, nothing outside it expands scope):\n${JSON.stringify(packet)}\nWorker isolation envelope (filtered parent state slice and delegation grant only):\n${JSON.stringify(envelope)}`,
-            });
-            const isolated = isolateWorkerResponse(outcome.result, {
-              taskId: args.subtask.id,
-              attemptId: args.attemptId,
-            });
-            let result = isolated.result;
-            if (
-              input.isolation?.artifactStore &&
-              isolated.strippedKeys.length > 0
-            ) {
-              const raw = outcome.result as unknown as Record<string, unknown>;
-              const stripped = Object.fromEntries(
-                isolated.strippedKeys.map((key) => [key, raw[key]]),
-              );
-              const offloaded = createArtifactOffloader(
-                input.isolation.artifactStore,
-                {
-                  maxInlineChars: input.isolation.maxInlineChars,
-                  maxArtifactBytes: input.isolation.maxArtifactBytes,
-                },
-              ).offload(
-                `worker-${args.subtask.id}-raw`,
-                JSON.stringify(stripped),
-              );
-              if (offloaded.ref) {
-                result = {
-                  ...result,
-                  artifacts: [
-                    ...(result.artifacts ?? []),
-                    offloaded.ref.artifactId,
-                  ].slice(0, 40),
-                };
-              }
-            }
-            return { ...outcome, result };
-          }
-        : input.runSubtask,
+      runSubtask: runWithStallFeed,
       admission: input.admission,
       limits: input.limits,
       parentSignal: input.parentSignal,
@@ -679,7 +800,7 @@ export class PlanExecutionService implements PlanActCaller {
             .map((signal) => signal.kind)
             .join(
               ", ",
-            )}); measurable progress ${progress.measurableProgress.completedTasks}/${progress.measurableProgress.totalTasks} tasks, ${progress.measurableProgress.evidenceItems} evidence items. Recovery: replan.`
+            )}); measurable progress ${progress.measurableProgress.completedTasks}/${progress.measurableProgress.totalTasks} tasks, ${progress.measurableProgress.evidenceItems} evidence items. Bounded stall recovery feeds used: ${stallFeed.feeds()}/${stallFeed.maxFeeds}.`
         : "";
       refreshAccounting(result.records);
       const identifiedResult =

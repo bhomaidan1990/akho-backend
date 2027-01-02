@@ -699,3 +699,25 @@ describe("planner executor packet and accounting", () => {
     ).toThrow(/distinct/);
   });
 });
+
+describe("review fixes stage4 packet", () => {
+  it("uses SHA-256 scope hash and deep immutable packet", () => {
+    const packet = buildExecutorPacket({
+      ledger: { runId: "run-1", planId: "plan-hash", planVersion: 1 },
+      approvedObjective: "Approved",
+      task: { id: "a", objective: "Do", filesInScope: ["src/a.ts"], acceptanceCriteria: ["ok"], requiredCapabilities: ["read_file"], dependencies: [] },
+      architectureDecisions: ["reuse"], constraints: ["bounded"],
+      dependencyArtifacts: [{ taskId: "dep", summary: "done", evidence: [{ path: "src/a.ts", line: 1, observation: "seen", verified: true }] }],
+      executor: { role: "executor", sessionId: "exec-session", modelId: "exec-model", contextLength: 65536, toolUse: true, healthy: true },
+    });
+    expect(packet.scopeHash).toMatch(/^sha256:[0-9a-f]{64}$/);
+    expect(Object.isFrozen(packet)).toBe(true);
+    expect(Object.isFrozen(packet.task)).toBe(true);
+    expect(Object.isFrozen(packet.task.filesInScope)).toBe(true);
+    expect(Object.isFrozen(packet.dependencyArtifacts)).toBe(true);
+    expect(Object.isFrozen(packet.dependencyArtifacts[0].evidence)).toBe(true);
+    expect(Object.isFrozen(packet.ledger)).toBe(true);
+    expect(Object.isFrozen(packet.modelContext)).toBe(true);
+    expect(() => { (packet.task.filesInScope as string[]).push("src/evil.ts"); }).toThrow();
+  });
+});

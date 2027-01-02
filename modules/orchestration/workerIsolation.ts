@@ -69,11 +69,11 @@ export function filterParentStateForWorker(
   declaredKeys?: readonly string[],
 ): Record<string, unknown> {
   if (!state || typeof state !== "object" || Array.isArray(state)) return {};
-  const declared =
-    declaredKeys && declaredKeys.length > 0 ? new Set(declaredKeys) : undefined;
+  if (!declaredKeys || declaredKeys.length === 0) return {};
+  const declared = new Set(declaredKeys);
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(state)) {
-    if (declared && !declared.has(key)) continue;
+    if (!declared.has(key)) continue;
     if (EXCLUDED.has(key) || SENSITIVE_KEY.test(key)) continue;
     const scrubbed = scrubValue(value, 0, new Set());
     if (scrubbed !== undefined) out[key] = scrubbed;
@@ -172,15 +172,11 @@ export function isolateWorkerResponse(
   if (!raw || typeof raw !== "object" || Array.isArray(raw))
     throw new Error("Worker response isolation requires a typed result object");
   const input = raw as Record<string, unknown>;
-  if (input.taskId !== undefined && input.taskId !== identity.taskId)
+  if (input.taskId !== identity.taskId)
     throw new Error(
       `Worker response identity mismatch: expected task ${identity.taskId}, got ${String(input.taskId)}`,
     );
-  if (
-    identity.attemptId &&
-    input.attemptId !== undefined &&
-    input.attemptId !== identity.attemptId
-  )
+  if (identity.attemptId && input.attemptId !== identity.attemptId)
     throw new Error(
       `Worker response identity mismatch: expected attempt ${identity.attemptId}, got ${String(input.attemptId)}`,
     );

@@ -20,7 +20,10 @@ function toSubtask(task: AgentTask): DecompositionSubtask {
   const readCapabilities: ReadCapability[] = [];
   const writeCapabilities: WriteCapability[] = [];
   let requiresVision = task.requiresVision === true;
-  for (const capability of task.requiredCapabilities) {
+  for (const capability of [
+    ...task.requiredCapabilities,
+    ...(task.writeCapabilities ?? []),
+  ]) {
     if ((READ_CAPABILITIES as readonly string[]).includes(capability)) {
       readCapabilities.push(capability as ReadCapability);
     } else if ((WRITE_CAPABILITIES as readonly string[]).includes(capability)) {

@@ -362,6 +362,10 @@ describe("planner executor packet consumer", () => {
         ? { inputPerMillion: 1, outputPerMillion: 2 }
         : undefined,
   });
+  const isolation = () => ({
+    delegation: { depth: 0, maxDepth: 1, capabilities: ["delegate"], viaRegistry: true },
+    workspacePolicy: { authorize: (target: string) => target },
+  });
   const routing = (executorModel = "executor-model") => ({
     planner: identity("planner", "planner-model"),
     executor: identity("executor", executorModel),
@@ -381,6 +385,7 @@ describe("planner executor packet consumer", () => {
       runId: "run-roles",
       planVersion: 1,
       plannerExecutor: routing(),
+      isolation: isolation(),
     });
     const result = await submission.promise;
     expect(calls.map((call) => call.id)).toEqual(["a", "b", "c"]);
@@ -399,7 +404,7 @@ describe("planner executor packet consumer", () => {
       plannerSessionId: "planner-session",
       executorSessionId: "executor-session",
     });
-    expect(result.records[0].packetScopeHash).toMatch(/^scope-v1-/);
+    expect(result.records[0].packetScopeHash).toMatch(/^sha256:[0-9a-f]{64}$/);
     expect(result.plannerExecutor?.accounting.planner.usage.costUsd).toBe(1);
     expect(result.plannerExecutor?.accounting.executor.usage.inputTokens).toBe(
       300,
@@ -428,6 +433,7 @@ describe("planner executor packet consumer", () => {
         runId,
         planVersion: 1,
         plannerExecutor: routing(executorModel),
+        isolation: isolation(),
       }).promise;
       return result.plannerExecutor!.packets;
     };
@@ -440,6 +446,23 @@ describe("planner executor packet consumer", () => {
       first.map((packet) => packet.task),
     );
     expect(second[0].modelContext.executorModelId).toBe("executor-two");
+  });
+
+  it("planner caller identity is verified before dispatch", () => {
+    const { journal } = tempJournal();
+    const { runner, calls } = recordingRunner();
+    const bad = routing();
+    bad.planner = { ...bad.planner, healthy: undefined as never };
+    expect(() =>
+      createPlanActCaller(new PlanExecutionService({ journal })).submit({
+        planInput: decompositionPlan(),
+        runSubtask: runner,
+        idempotencyKey: "session:plan:run-bad-planner:v1:hash",
+        runId: "run-bad-planner",
+        plannerExecutor: bad,
+      }),
+    ).toThrow(/planner/i);
+    expect(calls).toEqual([]);
   });
 
   it("capability failure blocks dispatch before any worker starts", () => {

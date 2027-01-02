@@ -53,10 +53,13 @@ describe("parent state filtering", () => {
   it.each([...EXCLUDED_PARENT_STATE_KEYS])(
     "excludes %s from worker state",
     (key) => {
-      const filtered = filterParentStateForWorker({
-        [key]: "parent-only-value",
-        declaredFact: "kept",
-      });
+      const filtered = filterParentStateForWorker(
+        {
+          [key]: "parent-only-value",
+          declaredFact: "kept",
+        },
+        ["declaredFact", key],
+      );
       expect(filtered).toEqual({ declaredFact: "kept" });
       expect(JSON.stringify(filtered)).not.toContain("parent-only-value");
     },
@@ -74,7 +77,7 @@ describe("parent state filtering", () => {
         fact: "kept",
       },
       list: [{ credential: "listed-secret", fact: "kept-too" }],
-    });
+    }, ["nested", "list", "apiKey", "parentSessionId", "toolGrants"]);
     const text = JSON.stringify(filtered);
     for (const leaked of [
       "secret-value",
@@ -125,7 +128,7 @@ describe("parent state filtering", () => {
       planVersion: 2,
     });
     expect(envelope.taskId).toBe("a");
-    expect(envelope.scopeHash).toMatch(/^scope-v1-/);
+    expect(envelope.scopeHash).toMatch(/^sha256:[0-9a-f]{64}$/);
     expect(envelope.filteredState).toEqual({ declaredFact: "scoped fact" });
     expect(envelope.childGrant.depth).toBe(1);
     const text = JSON.stringify(envelope);
@@ -186,6 +189,8 @@ describe("response isolation", () => {
   it("only declared result and evidence return, raw history is stripped", () => {
     const { result, strippedKeys } = isolateWorkerResponse(
       {
+        taskId: "a",
+        attemptId: "attempt:run-1:a:1",
         schemaVersion: 1,
         status: "completed",
         summary: "done",
@@ -235,6 +240,8 @@ describe("response isolation", () => {
 
   it("identity mismatch and unknown status fail closed", () => {
     const base = {
+      taskId: "a",
+      attemptId: "attempt:run-1:a:1",
       schemaVersion: 1,
       status: "completed",
       summary: "done",
@@ -243,7 +250,7 @@ describe("response isolation", () => {
       blockers: [],
     };
     expect(() =>
-      isolateWorkerResponse({ ...base, taskId: "b" }, { taskId: "a" }),
+      isolateWorkerResponse({ ...base, taskId: "b" }, { taskId: "a", attemptId: "attempt:run-1:a:1" }),
     ).toThrow(/identity mismatch/);
     expect(() =>
       isolateWorkerResponse(
@@ -252,7 +259,7 @@ describe("response isolation", () => {
       ),
     ).toThrow(/identity mismatch/);
     expect(() =>
-      isolateWorkerResponse({ ...base, status: "done" }, { taskId: "a" }),
+      isolateWorkerResponse({ ...base, status: "done" }, { taskId: "a", attemptId: "attempt:run-1:a:1" }),
     ).toThrow(/unknown status/);
   });
 });
@@ -470,6 +477,8 @@ describe("planAct packet dispatch consumer", () => {
           declaredFact: "scoped fact",
         },
         declaredStateKeys: ["declaredFact"],
+        delegation: { depth: 0, maxDepth: 1, capabilities: ["delegate"], viaRegistry: true },
+        workspacePolicy: { authorize: (target: string) => target },
         artifactStore: store,
         maxInlineChars: 64,
       },
@@ -543,6 +552,7 @@ describe("planAct packet dispatch consumer", () => {
         executor: identity("executor"),
       },
       isolation: {
+        workspacePolicy: { authorize: (target: string) => target },
         delegation: {
           depth: 1,
           maxDepth: 1,
@@ -553,5 +563,46 @@ describe("planAct packet dispatch consumer", () => {
     }).promise;
     expect(calls).toBe(0);
     expect(result.records[0].status).not.toBe("completed");
+  });
+});
+
+describe("review fixes stage6 fail-closed", () => {
+  it("declared keys empty or absent means empty parent state slice", () => {
+    expect(filterParentStateForWorker({ fact: "x" })).toEqual({});
+    expect(filterParentStateForWorker({ fact: "x" }, [])).toEqual({});
+    expect(filterParentStateForWorker({ fact: "x" }, ["fact"])).toEqual({ fact: "x" });
+  });
+
+  it("exact response identity is required", () => {
+    const base = { schemaVersion: 1, status: "completed", summary: "done", findings: [], filesRead: [], blockers: [] };
+    expect(() => isolateWorkerResponse({ ...base, attemptId: "att-1" }, { taskId: "a", attemptId: "att-1" })).toThrow(/identity/);
+    expect(() => isolateWorkerResponse({ ...base, taskId: "a" }, { taskId: "a", attemptId: "att-1" })).toThrow(/identity/);
+    expect(isolateWorkerResponse({ ...base, taskId: "a", attemptId: "att-1" }, { taskId: "a", attemptId: "att-1" }).result.taskId).toBe("a");
+  });
+
+  it("no synthetic delegation grant and workspace policy is mandatory at dispatch", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "worker-isolation-mandatory-"));
+    dirs.push(dir);
+    let calls = 0;
+    const runner: SubtaskRunner = async () => { calls += 1; throw new Error("must not run"); };
+    const identity = (role: "planner" | "executor") => ({
+      role, sessionId: `${role}-session`, modelId: `${role}-model`,
+      origin: "local" as const, contextLength: 65536, toolUse: true, healthy: true,
+    });
+    const planInput = {
+      schemaVersion: 1, objective: "Mandatory isolation",
+      subtasks: ["a", "b"].map((id) => ({ id, objective: `Objective ${id}`, acceptanceCriteria: ["evidence"], dependencies: [], requiredReadCapabilities: ["read_file"], risk: "low", budget: { contextTokens: 8000, toolCalls: 8, timeSeconds: 300 } })),
+    };
+    const submit = (runId: string, isolation?: Record<string, unknown>) =>
+      createPlanActCaller(new PlanExecutionService({ journal: new WorkerJournal(path.join(dir, runId)) })).submit({
+        planInput, runSubtask: runner, idempotencyKey: runId, runId,
+        plannerExecutor: { planner: identity("planner"), executor: identity("executor") },
+        isolation: isolation as never,
+      }).promise;
+    const noGrant = await submit("run-no-grant", { workspacePolicy: { authorize: (target: string) => target } });
+    expect(noGrant.records[0].status).not.toBe("completed");
+    const noPolicy = await submit("run-no-policy", { delegation: { depth: 0, maxDepth: 1, capabilities: ["delegate"], viaRegistry: true } });
+    expect(noPolicy.records[0].status).not.toBe("completed");
+    expect(calls).toBe(0);
   });
 });

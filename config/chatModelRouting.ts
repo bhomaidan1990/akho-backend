@@ -487,10 +487,15 @@ export function selectPlannerExecutorRouting(
       };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
+      const classifiedUnavailableOrIneligible =
+        (message.includes("is unavailable") ||
+          message.includes("is no longer configured") ||
+          message.includes("cannot meet requirements:")) &&
+        !/approval|malformed|invalid|cannot verify/i.test(message);
       if (
         input.fallback !== "automatic" ||
         !pinnedModelKey ||
-        message.includes("approval")
+        !classifiedUnavailableOrIneligible
       )
         throw error;
       const selection = selectRoutedChatConfig(config, undefined, requirements);
@@ -529,6 +534,10 @@ export function selectPlannerExecutorRouting(
   )
     throw new Error(
       `Planner model ${planner.identity.modelId} tool-use capability is missing or unknown, dispatch fails closed`,
+    );
+  if (planner.identity.healthy !== true)
+    throw new Error(
+      `Planner model ${planner.identity.modelId} health is not confirmed, dispatch fails closed`,
     );
   if (
     input.plannerRequirements.requiresVision &&

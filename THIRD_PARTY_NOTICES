@@ -14,10 +14,8 @@ Aider architect/editor routing pattern (Stage 4, issue #101)
 - Use in Akho: concept adaptation only, planner proposes and executor applies inside existing Akho model routing. No upstream code or text copied, no Aider runtime or dependency added. Akho-native TypeScript in internal/llm/modelRouter.ts, config/chatModelRouting.ts, and modules/orchestration/planAct.ts.
 - Akho proprietary license in LICENSE is unchanged and applies to Akho code.
 
-LangGraph.js phase workflow spike (Stage 5, issue #102)
-- Upstream: langchain-ai/langgraphjs, @langchain/langgraph 1.8.2 at tag commit bb9e12c706d215198d4d77c400da400bc737f8e7 (libs/langgraph-core), @langchain/langgraph-checkpoint-sqlite 1.1.1 at tag commit e58f0c6d21882af337bf4b7a652208e5c619b705 (libs/checkpoint-sqlite), @langchain/core 1.5.7 peer dependency.
-- License: MIT for @langchain/langgraph, @langchain/langgraph-checkpoint-sqlite, @langchain/core, @langchain/langgraph-checkpoint, @langchain/langgraph-sdk, @langchain/protocol, and better-sqlite3 (transitive native dependency of the SQLite checkpoint adapter). Other transitive packages keep their own licenses as recorded in package-lock.json.
-- Use in Akho: spike only, behind explicit opt-in, default off, verdict DROP, not production default. LangGraph stores workflow position and coordination refs only. Akho remains authoritative for plan, worker, model, tool authorization, GPU capacity, and workspace state. No upstream code copied.
+Native phase workflow (Stage 5, issue #102)
+- LangGraph.js was evaluated in a spike and verdict is DROP. No LangGraph or LangChain code, runtime, or dependency is included. The phase workflow is Akho-native TypeScript in modules/orchestration/phaseWorkflow.ts and phaseWorkflowEntrypoint.ts.
 - Akho proprietary license in LICENSE is unchanged and applies to Akho code.
 
 Deep Agents JS subagent isolation patterns (Stage 6, issue #103)
