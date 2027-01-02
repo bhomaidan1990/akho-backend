@@ -124,7 +124,7 @@ describe("task-scoped evidence prefetch", () => {
     const prompt = "Inspect worker dispatch evidence.";
     const malformed = createIde({
       getSearchResults: vi.fn(async () =>
-        ["./src/worker.ts", "not a line-numbered result", "--"].join("\\n"),
+        ["./src/worker.ts", "not a line-numbered result", "--"].join("\n"),
       ),
     });
 
