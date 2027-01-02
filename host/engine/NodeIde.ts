@@ -75,6 +75,7 @@ async function runBounded(
     allowWorkspaceExecutable: true,
     timeoutMs: options.timeoutMs ?? 5_000,
     maxOutputBytesPerStream: options.maxOutputBytesPerStream ?? 256 * 1024,
+    workspaceRoots: [cwd],
     context: { permissionMode: "argv", approver: "internal" },
   });
   return {
@@ -86,10 +87,13 @@ async function runBounded(
 
 function validateReferenceSearchPaths(paths: string[] | undefined): string[] {
   if (paths === undefined) return [];
-  if (!Array.isArray(paths) || paths.length === 0 || paths.length > 100) {
-    throw new Error("Pinned reference includePaths must contain between 1 and 100 entries");
+  if (!Array.isArray(paths) || paths.length === 0 || paths.length > 16) {
+    throw new Error("Pinned reference includePaths must contain between 1 and 16 entries");
   }
   const normalized = paths.map((value) => {
+    if (!/[\\/]$/.test(value.trim())) {
+      throw new Error("Pinned reference includePaths entries must be directories ending with a separator");
+    }
     const candidate = value.trim().replace(/\\/g, "/").replace(/\/+$/, "");
     if (
       !candidate ||
