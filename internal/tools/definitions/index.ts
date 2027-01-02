@@ -59,3 +59,5 @@ export {
 } from "./browser";
 
 export { agentReachResearchTool } from "./agentReach";
+
+export { agentReachResearchTool } from "./agentReach";
