@@ -432,14 +432,18 @@ export class LanceDbIndex implements CodebaseIndex {
     }
 
     const table = await db.openTable(tableName);
-    let query = table.vectorSearch(vector);
-    if (directory) {
-      // Match a literal directory boundary before top-k, including URI
-      // escapes and underscores that LIKE would treat as wildcards.
-      const prefix = directory.replace(/\/?$/, "/").replace(/'/g, "''");
-      query = query.where(`starts_with(path, '${prefix}')`);
+    try {
+      let query = table.vectorSearch(vector);
+      if (directory) {
+        // Match a literal directory boundary before top-k, including URI
+        // escapes and underscores that LIKE would treat as wildcards.
+        const prefix = directory.replace(/\/?$/, "/").replace(/'/g, "''");
+        query = query.where(`starts_with(path, '${prefix}')`);
+      }
+      return await query.limit(Math.ceil(n)).toArray();
+    } finally {
+      table.close();
     }
-    return query.limit(Math.ceil(n)).toArray();
   }
 
   async retrieve(
@@ -473,16 +477,26 @@ export class LanceDbIndex implements CodebaseIndex {
 
     const db = await lance.connect(getLanceDbPath());
 
-    let allResults = [];
+    let allResults: LanceDbRow[] = [];
     for (const tag of tags) {
-      const results = await this._retrieveForTag(
-        { ...tag, artifactId: this.artifactId },
-        n,
-        filterDirectory,
-        vector,
-        db,
-      );
-      allResults.push(...results);
+      try {
+        const results = await this._retrieveForTag(
+          { ...tag, artifactId: this.artifactId },
+          n,
+          filterDirectory,
+          vector,
+          db,
+        );
+        allResults.push(...results);
+      } catch (error) {
+        // Multi-corpus retrieval is best-effort per repository. A stale or
+        // corrupt reference index must not suppress healthy workspaces or
+        // other independently pinned corpora.
+        console.warn(
+          `LanceDB retrieval skipped index tag ${tag.directory}@${tag.branch}:`,
+          error,
+        );
+      }
     }
 
     allResults = allResults

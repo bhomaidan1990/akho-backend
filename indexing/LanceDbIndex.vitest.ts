@@ -71,6 +71,100 @@ test("cached files share one fragment per batch and compact without losing rows"
   db.close();
 });
 
+test("one unavailable pinned repository does not suppress another repository's vector results", async () => {
+  const { index, files, tag, branch, update } = await setup(
+    "partial-reference-failure-test",
+  );
+  await update(tag, { compute: files.slice(0, 2) });
+  await update(branch, { compute: files.slice(2) });
+
+  const originalRetrieve = (index as any)._retrieveForTag.bind(index);
+  const retrieveForTag = vi
+    .spyOn(index as any, "_retrieveForTag")
+    .mockImplementation((async (target: IndexTag, ...args: any[]) => {
+      if (target.branch === "unavailable@commit") {
+        throw new Error("stale reference index");
+      }
+      return originalRetrieve(target, ...args);
+    }) as any);
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    const results = await index.retrieve(
+      "reference test",
+      4,
+      [
+        {
+          directory: tag.directory,
+          branch: "unavailable@commit",
+        },
+        tag,
+        branch,
+      ],
+      undefined,
+    );
+    expect(results.length).toBeGreaterThan(0);
+    expect(results.every((result) => result.filepath.startsWith(tag.directory))).toBe(true);
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining("unavailable@commit"),
+      expect.any(Error),
+    );
+  } finally {
+    warn.mockRestore();
+    retrieveForTag.mockRestore();
+  }
+});
+
+test("pinned repository and commit tags isolate same-relative-path vector chunks", async () => {
+  const { index, update } = await setup("pinned-reference-collision-test");
+  const repositoryA = "file:///references/repo-a";
+  const repositoryB = "file:///references/repo-b";
+  const commitA = "a".repeat(40);
+  const commitB = "b".repeat(40);
+  const tagA: IndexTag = {
+    directory: repositoryA,
+    branch: "main@" + commitA,
+    artifactId: index.artifactId,
+  };
+  const tagB: IndexTag = {
+    directory: repositoryB,
+    branch: "main@" + commitB,
+    artifactId: index.artifactId,
+  };
+  const pathA = repositoryA + "/src/shared.ts";
+  const pathB = repositoryB + "/src/shared.ts";
+  await update(tagA, {
+    compute: [{ path: pathA, cacheKey: "pinned-ref-a" }],
+  });
+  await update(tagB, {
+    compute: [{ path: pathB, cacheKey: "pinned-ref-b" }],
+  });
+
+  const query = (tags: IndexTag[]) =>
+    index.retrieve("pinned reference collision", 10, tags, undefined);
+  const onlyA = await query([tagA]);
+  const onlyB = await query([tagB]);
+  const both = await query([tagA, tagB]);
+  expect(onlyA.map(({ filepath }) => filepath)).toEqual([pathA]);
+  expect(onlyB.map(({ filepath }) => filepath)).toEqual([pathB]);
+  expect(both.map(({ filepath }) => filepath).sort()).toEqual(
+    [pathA, pathB].sort(),
+  );
+
+  const stale = await query([
+    {
+      ...tagA,
+      branch: "main@" + "c".repeat(40),
+    },
+  ]);
+  expect(stale).toEqual([]);
+
+  await update(tagA, {
+    del: [{ path: pathA, cacheKey: "pinned-ref-a" }],
+  });
+  expect(await query([tagA])).toEqual([]);
+  expect(await query([tagB])).toHaveLength(1);
+});
+
 test("each branch keeps its own rows until the file is deleted", async () => {
   const { index, files, tag, branch, update, markComplete } =
     await setup("lifecycle-test");

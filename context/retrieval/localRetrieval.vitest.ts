@@ -3,6 +3,7 @@ import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
 import { openedFilesLruCache } from "../../autocomplete/util/openedFilesLruCache";
 import type { ILLM } from "../..";
+import { pinnedCorpusIndexTag } from "./referenceCorpora";
 import {
   CodebaseRetrievalExtras,
   retrieveContextItemsFromEmbeddings,
@@ -67,6 +68,21 @@ async function update(
   }
 }
 
+async function updateForTag(
+  index: CodebaseIndex,
+  target: { directory: string; branch: string },
+  changes: Partial<RefreshIndexResults>,
+) {
+  for await (const _ of index.update(
+    { ...target, artifactId: index.artifactId },
+    { compute: [], addTag: [], removeTag: [], del: [], ...changes },
+    async () => {},
+    undefined,
+  )) {
+    // Consume the entire indexing operation.
+  }
+}
+
 beforeAll(async () => {
   await update(chunks, { compute: files });
   await update(fts, { compute: files });
@@ -117,6 +133,293 @@ function extras(rerank: ILLM | null): CodebaseRetrievalExtras {
     fetch: vi.fn(),
   };
 }
+
+it("retrieves only explicitly pinned clean local reference repositories", async () => {
+  const options = extras(null);
+  const localPath = "/work/reference-library";
+  const commit = "b".repeat(40);
+  const repositoryUrl = "https://github.com/example/reference-library.git";
+  options.config = {
+    ...options.config,
+    disableIndexing: true,
+    experimental: {
+      referenceCorpora: [
+        {
+          name: "Reference library",
+          repositoryUrl,
+          localPath,
+          commit,
+          license: "Apache-2.0",
+          refreshPolicy: "manual",
+        },
+      ],
+    },
+  };
+  const inspectPinnedReferenceRepository = vi.fn(async () => ({
+    rootPath: localPath,
+    commit,
+    origin: repositoryUrl,
+    status: "",
+    branch: "devel",
+  }));
+  const searches = vi.fn(async () =>
+    "./src/reference.ts\n  42: export const pinned = true;",
+  );
+  Object.assign(options.ide, {
+    inspectPinnedReferenceRepository,
+    searchPinnedReferenceRepository: searches,
+  });
+
+  const result = await retrieveContextItemsFromEmbeddings(
+    options,
+    { useReranking: false, nFinal: 4 },
+    undefined,
+  );
+  const pinned = result.find((item) =>
+    item.name.includes("Pinned repository references"),
+  );
+  expect(pinned?.content).toContain(repositoryUrl + "@" + commit);
+  expect(pinned?.content).toContain("Apache-2.0");
+  expect(pinned?.content).toContain("src/reference.ts");
+  expect(pinned?.content).toContain("42: export const pinned = true;");
+  expect(searches).toHaveBeenCalledWith(
+    expect.any(String),
+    expect.any(Number),
+    `file://${localPath}`,
+    undefined,
+  );
+  expect(inspectPinnedReferenceRepository).toHaveBeenCalledTimes(1);
+});
+
+it("does not search pinned repositories through an explicit directory filter", async () => {
+  const options = extras(null);
+  const localPath = "/work/reference-library";
+  options.config = {
+    ...options.config,
+    disableIndexing: true,
+    experimental: {
+      referenceCorpora: [
+        {
+          name: "Reference library",
+          repositoryUrl: "https://github.com/example/reference-library",
+          localPath,
+          commit: "c".repeat(40),
+          license: "Apache-2.0",
+          refreshPolicy: "manual",
+        },
+      ],
+    },
+  };
+  const inspectPinnedReferenceRepository = vi.fn();
+  Object.assign(options.ide, { inspectPinnedReferenceRepository });
+  await retrieveContextItemsFromEmbeddings(
+    options,
+    { useReranking: false, nFinal: 4 },
+    folder,
+  );
+  expect(inspectPinnedReferenceRepository).not.toHaveBeenCalled();
+});
+
+it("isolates reference FTS tags and same-relative-path repositories, including moved files", async () => {
+  const repositoryA = "file:///references/repo-a";
+  const repositoryB = "file:///references/repo-b";
+  const commitA = "a".repeat(40);
+  const commitB = "b".repeat(40);
+  const tagA = { directory: repositoryA, branch: "main@" + commitA };
+  const tagB = { directory: repositoryB, branch: "main@" + commitB };
+  const pathA = repositoryA + "/src/shared.ts";
+  const pathB = repositoryB + "/src/shared.ts";
+  const movedA = repositoryA + "/src/renamed.ts";
+  contents.set(pathA, "zirconium repository alpha cross reference");
+  contents.set(pathB, "zirconium repository beta collision check");
+  contents.set(movedA, "zirconium repository alpha cross reference");
+
+  await updateForTag(chunks, tagA, {
+    compute: [{ path: pathA, cacheKey: "reference-a" }],
+  });
+  await updateForTag(fts, tagA, {
+    compute: [{ path: pathA, cacheKey: "reference-a" }],
+  });
+  await updateForTag(chunks, tagB, {
+    compute: [{ path: pathB, cacheKey: "reference-b" }],
+  });
+  await updateForTag(fts, tagB, {
+    compute: [{ path: pathB, cacheKey: "reference-b" }],
+  });
+
+  const query = {
+    text: "zirconium",
+    n: 10,
+    bm25Threshold: 0,
+  };
+  const onlyA = await fts.retrieve({
+    ...query,
+    tags: [{ ...tagA }],
+  });
+  const onlyB = await fts.retrieve({
+    ...query,
+    tags: [{ ...tagB }],
+  });
+  const both = await fts.retrieve({
+    ...query,
+    tags: [
+      { ...tagA },
+      { ...tagB },
+    ],
+  });
+  expect(onlyA.map(({ filepath }) => filepath)).toEqual([pathA]);
+  expect(onlyB.map(({ filepath }) => filepath)).toEqual([pathB]);
+  expect(both.map(({ filepath }) => filepath).sort()).toEqual([pathA, pathB].sort());
+
+  await updateForTag(chunks, tagA, {
+    compute: [{ path: movedA, cacheKey: "reference-a-moved" }],
+    del: [{ path: pathA, cacheKey: "reference-a" }],
+  });
+  await updateForTag(fts, tagA, {
+    compute: [{ path: movedA, cacheKey: "reference-a-moved" }],
+    del: [{ path: pathA, cacheKey: "reference-a" }],
+  });
+  const afterMove = await fts.retrieve({
+    ...query,
+    tags: [{ ...tagA }],
+  });
+  expect(afterMove.map(({ filepath }) => filepath)).toEqual([movedA]);
+
+  const staleCommit = await fts.retrieve({
+    ...query,
+    tags: [
+      {
+        directory: repositoryA,
+        branch: "main@" + "c".repeat(40),
+      },
+    ],
+  });
+  expect(staleCommit).toEqual([]);
+
+  await updateForTag(chunks, tagB, {
+    del: [{ path: pathB, cacheKey: "reference-b" }],
+  });
+  await updateForTag(fts, tagB, {
+    del: [{ path: pathB, cacheKey: "reference-b" }],
+  });
+  expect(
+    await fts.retrieve({
+      ...query,
+      tags: [{ ...tagB }],
+    }),
+  ).toEqual([]);
+});
+
+it("returns indexed pinned evidence when the active workspace has no hits", async () => {
+  const localPath = "/references/approved-library";
+  const indexDirectory = "file:///references/approved-library";
+  const repositoryUrl = "https://github.com/example/approved-library.git";
+  const commit = "e".repeat(40);
+  const referenceTag = {
+    directory: indexDirectory,
+    branch: pinnedCorpusIndexTag(commit)!,
+  };
+  const filepath = indexDirectory + "/docs/architecture.ts";
+  contents.set(filepath, "zirconium pinned cross repository architecture evidence");
+
+  await updateForTag(chunks, referenceTag, {
+    compute: [{ path: filepath, cacheKey: "approved-library-architecture" }],
+  });
+  await updateForTag(fts, referenceTag, {
+    compute: [{ path: filepath, cacheKey: "approved-library-architecture" }],
+  });
+
+  const options = extras(null);
+  options.config = {
+    ...options.config,
+    experimental: {
+      referenceCorpora: [
+        {
+          name: "Approved library",
+          repositoryUrl,
+          localPath,
+          commit,
+          license: "Apache-2.0",
+          refreshPolicy: "manual",
+        },
+      ],
+    },
+  };
+  const inspectPinnedReferenceRepository = vi.fn(async () => ({
+    rootPath: localPath,
+    commit,
+    origin: repositoryUrl,
+    status: "",
+    branch: "main",
+  }));
+  const searchPinnedReferenceRepository = vi.fn(async () => "");
+  Object.assign(options.ide, {
+    inspectPinnedReferenceRepository,
+    searchPinnedReferenceRepository,
+  });
+  const liveSearch = vi
+    .spyOn(options.ide, "getSearchResults")
+    .mockResolvedValue("");
+
+  const result = await retrieveContextItemsFromEmbeddings(
+    options,
+    { useReranking: false, nFinal: 8 },
+    undefined,
+  );
+  const external = result.find((item) =>
+    item.name.includes("(reference: Approved library)"),
+  );
+  expect(result.some((item) => item.name === "Live code search")).toBe(false);
+  expect(external?.content).toContain(repositoryUrl + "@" + commit);
+  expect(external?.content).toContain("docs/architecture.ts");
+  expect(external?.content).toContain("License: Apache-2.0");
+  expect(external?.content).toContain("advisory only");
+  expect(external?.content).toContain("zirconium pinned cross repository");
+  expect(liveSearch.mock.calls.every(([, , directory]) => directory !== indexDirectory)).toBe(true);
+  expect(searchPinnedReferenceRepository).not.toHaveBeenCalled();
+  expect(inspectPinnedReferenceRepository).toHaveBeenCalledTimes(1);
+});
+
+it("abstains from stale pinned references rather than serving an old commit index", async () => {
+  const localPath = "/references/stale-library";
+  const repositoryUrl = "https://github.com/example/stale-library.git";
+  const expectedCommit = "f".repeat(40);
+  const options = extras(null);
+  options.config = {
+    ...options.config,
+    experimental: {
+      referenceCorpora: [
+        {
+          name: "Stale library",
+          repositoryUrl,
+          localPath,
+          commit: expectedCommit,
+          license: "MIT",
+          refreshPolicy: "manual",
+        },
+      ],
+    },
+  };
+  const inspectPinnedReferenceRepository = vi.fn(async () => ({
+    rootPath: localPath,
+    commit: "1".repeat(40),
+    origin: repositoryUrl,
+    status: "",
+    branch: "main",
+  }));
+  Object.assign(options.ide, { inspectPinnedReferenceRepository });
+  const result = await retrieveContextItemsFromEmbeddings(
+    options,
+    { useReranking: false, nFinal: 8 },
+    undefined,
+  );
+  const abstention = result.find((item) =>
+    item.name.includes("Pinned repositories not searched"),
+  );
+  expect(abstention?.content).toContain("Stale library: wrong_commit");
+  expect(inspectPinnedReferenceRepository).toHaveBeenCalledTimes(1);
+  expect(result.some((item) => item.content.includes("reference: Stale library"))).toBe(false);
+});
 
 it("selects the reranked file through codebase retrieval", async () => {
   const reranker = new LLMReranker({ model: "local" });

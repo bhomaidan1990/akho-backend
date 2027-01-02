@@ -19,6 +19,8 @@ export enum BuiltInToolNames {
   RequestRule = "request_rule",
   FetchUrlContent = "fetch_url_content",
   CodebaseTool = "codebase",
+  RefreshReferenceCorpus = "refresh_reference_corpus",
+  CancelReferenceCorpusRefresh = "cancel_reference_corpus_refresh",
   ReadSkill = "read_skill",
   SearchSkills = "search_skills",
   InstallSkill = "install_skill",

@@ -120,6 +120,60 @@ export const experimentalConfigYamlSchema = z.object({
   /** Auto-compaction threshold percent of usable context, 50-95 (default 80). */
   autoCompactThresholdPercent: z.number().min(50).max(95).optional(),
   directMcpToolsMaxTokens: z.number().int().min(0).optional(),
+  /** Explicit, local-only cross-repository retrieval; refresh is manual. */
+  referenceCorpora: z
+    .array(
+      z.object({
+        name: z.string().trim().min(1).max(80),
+        repositoryUrl: z
+          .string()
+          .url()
+          .max(512)
+          .refine((value) => {
+            try {
+              const url = new URL(value);
+              return (
+                url.protocol === "https:" &&
+                !url.username &&
+                !url.password &&
+                !url.search &&
+                !url.hash
+              );
+            } catch {
+              return false;
+            }
+          }, "repositoryUrl must be a canonical HTTPS URL without credentials"),
+        localPath: z.string().trim().min(1).max(1024),
+        commit: z.string().regex(/^[a-f0-9]{40}$/i),
+        license: z.string().trim().min(1).max(80),
+        includePaths: z
+          .array(
+            z
+              .string()
+              .trim()
+              .min(2)
+              .max(500)
+              .refine((value) => /[\\/]$/.test(value) && !value.includes("//") && !value.includes("\\\\"), "includePaths entries must end with /")
+              .refine((value) => {
+                const normalized = value.replace(/\\/g, "/").replace(/\/+$/, "");
+                return (
+                  !normalized.startsWith("/") &&
+                  !/^[A-Za-z]:/.test(normalized) &&
+                  !/[\u0000-\u001f\u007f]/.test(normalized) &&
+                  normalized.split("/").every(
+                    (part) => part.length > 0 && part !== "." && part !== "..",
+                  )
+                );
+              }, "includePaths entries must be safe root-relative directories"),
+          )
+          .min(1)
+          .max(16)
+          .optional(),
+        refreshPolicy: z.literal("manual"),
+      }),
+    )
+    .max(16)
+    .optional(),
   /** Capability-based model routing for chat selection, off by default. */
   enableModelRouting: z.boolean().optional(),
   /** Routing trace and explanation, independent of routing. False suppresses both. */

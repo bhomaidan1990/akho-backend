@@ -93,6 +93,10 @@ import {
 } from "../diagnostics/mcpFailureLedger";
 
 import { codebaseToolImpl } from "./implementations/codebaseTool";
+import {
+  cancelReferenceCorpusRefreshImpl,
+  refreshReferenceCorpusImpl,
+} from "./implementations/referenceCorpus";
 import { browserToolImpl } from "./implementations/browser";
 import { createNewFileImpl } from "./implementations/createNewFile";
 import { renameFileImpl } from "./implementations/renameFile";
@@ -1572,6 +1576,10 @@ export async function callBuiltInTool(
       return await requestRuleImpl(args, extras);
     case BuiltInToolNames.CodebaseTool:
       return await codebaseToolImpl(args, extras);
+    case BuiltInToolNames.RefreshReferenceCorpus:
+      return await refreshReferenceCorpusImpl(args, extras);
+    case BuiltInToolNames.CancelReferenceCorpusRefresh:
+      return await cancelReferenceCorpusRefreshImpl(args, extras);
     case BuiltInToolNames.SearchMcpTools:
       return await searchMcpToolsImpl(args, extras);
     case BuiltInToolNames.ReadSkill:

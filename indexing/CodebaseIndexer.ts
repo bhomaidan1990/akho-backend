@@ -109,9 +109,14 @@ export class CodebaseIndexer {
   private activeRun: {
     controller: AbortController;
     promise: Promise<void>;
+    paths: string[];
+    branchOverrides?: Record<string, string>;
+    options?: { localOnly?: boolean; includePaths?: string[] };
   } | null = null;
   private queuedRefresh: {
     paths: string[];
+    branchOverrides?: Record<string, string>;
+    options?: { localOnly?: boolean; includePaths?: string[] };
     promise: Promise<void>;
     resolve: () => void;
     reject: (e: unknown) => void;
@@ -478,6 +483,8 @@ export class CodebaseIndexer {
   async *refreshDirs(
     dirs: string[],
     abortSignal: AbortSignal,
+    branchOverrides?: Record<string, string>,
+    options?: { localOnly?: boolean; includePaths?: string[] },
   ): AsyncGenerator<IndexingProgressUpdate> {
     let progress = 0;
 
@@ -533,8 +540,10 @@ export class CodebaseIndexer {
       // wrote new-branch files under the old (stale) tag; now the dir is
       // re-queued once under the new branch instead.
       for (let attempt = 0; attempt < 2; attempt++) {
-        const branch = normalizeBranchTag(await this.ide.getBranch(directory));
-        rememberBranchTag(directory, branch);
+        const branch =
+          branchOverrides?.[directory] ??
+          normalizeBranchTag(await this.ide.getBranch(directory));
+        if (!branchOverrides?.[directory]) rememberBranchTag(directory, branch);
 
         const dirBasename = getUriPathBasename(directory);
         yield {
@@ -545,6 +554,7 @@ export class CodebaseIndexer {
         const directoryFiles: string[] = [];
         for await (const p of walkDirAsync(directory, this.ide, {
           source: "codebase indexing: refresh dirs",
+          includePaths: options?.includePaths,
         })) {
           directoryFiles.push(p);
           if (directoryFiles.length % this.filesPerBatch === 0) {
@@ -571,15 +581,15 @@ export class CodebaseIndexer {
           }
         }
 
-        const branchAfterWalk = normalizeBranchTag(
-          await this.ide.getBranch(directory),
-        );
+        const branchAfterWalk =
+          branchOverrides?.[directory] ??
+          normalizeBranchTag(await this.ide.getBranch(directory));
         if (branchAfterWalk !== branch && attempt === 0) {
           // Files were discovered under a different branch than the tag
           // we would write; re-walk under the new branch.
           continue;
         }
-        rememberBranchTag(directory, branchAfterWalk);
+        if (!branchOverrides?.[directory]) rememberBranchTag(directory, branchAfterWalk);
 
         const repoName = await this.ide.getRepoName(directory);
         let nextLogThreshold = 0;
@@ -590,6 +600,7 @@ export class CodebaseIndexer {
           branchAfterWalk,
           repoName,
           abortSignal,
+          options?.localOnly ?? false,
         )) {
           // Handle pausing in this loop because it's the only one really taking time
           if (abortSignal.aborted) {
@@ -633,10 +644,10 @@ export class CodebaseIndexer {
           }
         }
 
-        const branchAfterIndex = normalizeBranchTag(
-          await this.ide.getBranch(directory),
-        );
-        rememberBranchTag(directory, branchAfterIndex);
+        const branchAfterIndex =
+          branchOverrides?.[directory] ??
+          normalizeBranchTag(await this.ide.getBranch(directory));
+        if (!branchOverrides?.[directory]) rememberBranchTag(directory, branchAfterIndex);
         if (branchAfterIndex !== branchAfterWalk && attempt === 0) {
           // Branch switched while indexing: what we just wrote is tagged
           // with the old branch, so re-index once under the new tag
@@ -761,6 +772,7 @@ export class CodebaseIndexer {
     branch: string,
     repoName: string | undefined,
     abortSignal?: AbortSignal,
+    localOnly = false,
   ): AsyncGenerator<IndexingProgressUpdate> {
     const stats = await this.ide.getFileStats(files);
     const indexesToBuild = await this.getIndexesToBuild();
@@ -804,6 +816,7 @@ export class CodebaseIndexer {
                 subResult,
                 markComplete,
                 repoName,
+                { localOnly },
               )) {
                 yield {
                   progress,
@@ -969,7 +982,12 @@ export class CodebaseIndexer {
    * so check-then-set races between full and file refreshes cannot both
    * start. On settle, drains the queued full refresh if one arrived.
    */
-  private startRun(run: (signal: AbortSignal) => Promise<void>): Promise<void> {
+  private startRun(
+    run: (signal: AbortSignal) => Promise<void>,
+    paths: string[] = [],
+    branchOverrides?: Record<string, string>,
+    options?: { localOnly?: boolean; includePaths?: string[] },
+  ): Promise<void> {
     const controller = new AbortController();
     this.indexingCancellationController = controller;
     const promise = (async () => {
@@ -985,20 +1003,117 @@ export class CodebaseIndexer {
         if (this.queuedRefresh && !this.activeRun) {
           const queued = this.queuedRefresh;
           this.queuedRefresh = null;
-          this.startRun((signal) =>
-            this.refreshCodebaseIndexInner(queued.paths, signal),
+          this.startRun(
+            (signal) =>
+              this.refreshCodebaseIndexInner(
+                queued.paths,
+                signal,
+                queued.branchOverrides,
+                queued.options,
+              ),
+            queued.paths,
+            queued.branchOverrides,
+            queued.options,
           ).then(queued.resolve, queued.reject);
         }
       }
     })();
-    this.activeRun = { controller, promise };
+    this.activeRun = {
+      controller,
+      promise,
+      paths: [...paths],
+      branchOverrides,
+      options,
+    };
     return promise;
   }
 
-  public refreshCodebaseIndex(paths: string[]): Promise<void> {
+  /**
+   * Cancel one targeted indexing run. When paths are omitted, preserves the
+   * existing global cancellation behavior for existing callers.
+   */
+  public cancelCodebaseIndexRefresh(
+    paths?: string[],
+    expectedBranchOverrides?: Record<string, string>,
+    expectedOptions?: { localOnly?: boolean },
+  ): boolean {
+    if (!paths?.length) {
+      const active = this.activeRun;
+      if (!active) return false;
+      this.queuedRefresh?.resolve();
+      this.queuedRefresh = null;
+      active.controller.abort();
+      return true;
+    }
+
+    const targets = new Set(paths);
+    const matchesIdentity = (
+      overrides: Record<string, string> | undefined,
+      expected: Record<string, string> | undefined,
+    ) =>
+      !expected ||
+      Object.entries(expected).every(([path, tag]) => overrides?.[path] === tag);
+    const matchesOptions = (
+      options: { localOnly?: boolean; includePaths?: string[] } | undefined,
+      expected: { localOnly?: boolean } | undefined,
+    ) =>
+      !expected ||
+      Object.entries(expected).every(
+        ([key, value]) => options?.[key as "localOnly"] === value,
+      );
+    let cancelled = false;
+    if (
+      this.queuedRefresh &&
+      this.queuedRefresh.paths.some((path) => targets.has(path)) &&
+      matchesIdentity(
+        this.queuedRefresh.branchOverrides,
+        expectedBranchOverrides,
+      ) &&
+      matchesOptions(this.queuedRefresh.options, expectedOptions)
+    ) {
+      this.queuedRefresh.resolve();
+      this.queuedRefresh = null;
+      cancelled = true;
+    }
+    const active = this.activeRun;
+    if (
+      active &&
+      active.paths.some((path) => targets.has(path)) &&
+      matchesIdentity(active.branchOverrides, expectedBranchOverrides) &&
+      matchesOptions(active.options, expectedOptions)
+    ) {
+      active.controller.abort();
+      cancelled = true;
+    }
+    return cancelled;
+  }
+
+  public refreshCodebaseIndex(
+    paths: string[],
+    branchOverrides?: Record<string, string>,
+    options?: {
+      localOnly?: boolean;
+      requireIdle?: boolean;
+      includePaths?: string[];
+    },
+  ): Promise<void> {
     if (!this.activeRun) {
-      return this.startRun((signal) =>
-        this.refreshCodebaseIndexInner(paths, signal),
+      return this.startRun(
+        (signal) =>
+          this.refreshCodebaseIndexInner(
+            paths,
+            signal,
+            branchOverrides,
+            options,
+          ),
+        paths,
+        branchOverrides,
+        options,
+      );
+    }
+    if (options?.requireIdle) {
+      throw new Error(
+        "The codebase indexer is busy. Wait for the current indexing run to finish, then retry this explicit reference refresh.",
       );
     }
     // A run is active: cancel it and queue this refresh to start only
@@ -1007,6 +1122,8 @@ export class CodebaseIndexer {
     this.activeRun.controller.abort();
     if (this.queuedRefresh) {
       this.queuedRefresh.paths = paths;
+      this.queuedRefresh.branchOverrides = branchOverrides;
+      this.queuedRefresh.options = options;
       return this.queuedRefresh.promise;
     }
     let resolve!: () => void;
@@ -1015,13 +1132,22 @@ export class CodebaseIndexer {
       resolve = res;
       reject = rej;
     });
-    this.queuedRefresh = { paths, promise, resolve, reject };
+    this.queuedRefresh = {
+      paths,
+      branchOverrides,
+      options,
+      promise,
+      resolve,
+      reject,
+    };
     return promise;
   }
 
   private async refreshCodebaseIndexInner(
     paths: string[],
     signal: AbortSignal,
+    branchOverrides?: Record<string, string>,
+    options?: { localOnly?: boolean; includePaths?: string[] },
   ): Promise<void> {
     let owner: string | null;
     try {
@@ -1054,7 +1180,12 @@ export class CodebaseIndexer {
     }, 5_000);
 
     try {
-      for await (const update of this.refreshDirs(paths, signal)) {
+      for await (const update of this.refreshDirs(
+        paths,
+        signal,
+        branchOverrides,
+        options,
+      )) {
         this.updateProgress(update);
 
         if (update.status === "failed") {

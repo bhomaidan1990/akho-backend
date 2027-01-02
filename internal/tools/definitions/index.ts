@@ -57,3 +57,8 @@ export {
   browserRunJavaScriptTool,
   browserWaitTool,
 } from "./browser";
+
+export {
+  cancelReferenceCorpusRefreshTool,
+  refreshReferenceCorpusTool,
+} from "./referenceCorpus";

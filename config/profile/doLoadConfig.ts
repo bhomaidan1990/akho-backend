@@ -322,6 +322,7 @@ export default async function doLoadConfig(options: {
         newConfig.experimental,
       ).enabled,
       enableSkillCatalog: newConfig.experimental?.enableSkillCatalog,
+      enableReferenceCorpora: !!newConfig.experimental?.referenceCorpora?.length,
       enableSubagentsPhaseA: newConfig.experimental.enableSubagentsPhaseA,
       enableSubagentsPhaseB: newConfig.experimental.enableSubagentsPhaseB,
       enableSubagentsPhaseC: newConfig.experimental.enableSubagentsPhaseC,

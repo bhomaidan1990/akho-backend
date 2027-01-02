@@ -274,6 +274,55 @@ describe("old config tolerance after feature removal", () => {
   });
 });
 
+describe("pinned reference corpus config", () => {
+  const valid = {
+    name: "Akho backend",
+    repositoryUrl: "https://github.com/example/akho-backend.git",
+    localPath: "/work/akho-backend",
+    commit: "a".repeat(40),
+    license: "Apache-2.0",
+    includePaths: ["src/"],
+    refreshPolicy: "manual" as const,
+  };
+
+  it("accepts a pinned local repository with an explicit manual refresh policy", () => {
+    expect(
+      experimentalConfigYamlSchema.parse({ referenceCorpora: [valid] })
+        .referenceCorpora,
+    ).toEqual([valid]);
+  });
+
+  it.each([
+    { ...valid, repositoryUrl: "git@github.com:example/repo.git" },
+    { ...valid, repositoryUrl: "http://github.com/example/repo.git" },
+    { ...valid, repositoryUrl: "https://user:secret@github.com/example/repo.git" },
+    { ...valid, commit: "main" },
+    { ...valid, commit: "a".repeat(39) },
+    { ...valid, license: "" },
+    { ...valid, refreshPolicy: "automatic" },
+    { ...valid, includePaths: ["src"] },
+    { ...valid, includePaths: ["../src/"] },
+    { ...valid, includePaths: ["src//"] },
+  ])("rejects an unsafe or mutable pinned reference: %o", (corpus) => {
+    expect(
+      experimentalConfigYamlSchema.safeParse({
+        referenceCorpora: [corpus],
+      }).success,
+    ).toBe(false);
+  });
+
+  it("caps the number of explicitly pinned corpora", () => {
+    expect(
+      experimentalConfigYamlSchema.safeParse({
+        referenceCorpora: Array.from({ length: 17 }, (_, index) => ({
+          ...valid,
+          name: `repo-${index}`,
+        })),
+      }).success,
+    ).toBe(false);
+  });
+});
+
 describe("experimental tool output compression config", () => {
   it("keeps toolOutputCompression through YAML validation", () => {
     const toolOutputCompression = {

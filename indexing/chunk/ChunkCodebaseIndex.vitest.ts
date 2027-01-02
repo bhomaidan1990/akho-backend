@@ -58,3 +58,105 @@ test("chunkless syntax trees fall back to text and delete by path and branch", a
   expect(await db.all("SELECT * FROM chunks")).toEqual([]);
   expect(await db.all("SELECT * FROM chunk_tags")).toEqual([]);
 });
+
+
+test("local-only reference indexing bypasses the remote chunk cache", async () => {
+  const directory = "file:///references/backend";
+  const filepath = `${directory}/src/reference.txt`;
+  const client = {
+    connected: true,
+    getFromIndexCache: vi.fn(async () => ({
+      files: {
+        localReference: [
+          {
+            filepath,
+            digest: "localReference",
+            index: 0,
+            startLine: 0,
+            endLine: 1,
+            content: "REMOTE CACHE CONTENT MUST NOT BE USED",
+          },
+        ],
+      },
+    })),
+  } as unknown as IContinueServerClient;
+  const read = async () => "local repository source\nwith two lines";
+  const index = new ChunkCodebaseIndex(read, client, 64);
+  const tag = {
+    directory,
+    branch: "main@" + "a".repeat(40),
+    artifactId: index.artifactId,
+  };
+  const results = {
+    compute: [{ path: filepath, cacheKey: "localReference" }],
+    addTag: [],
+    removeTag: [],
+    del: [],
+  };
+  for await (const _ of index.update(
+    tag,
+    results,
+    async () => {},
+    undefined,
+    { localOnly: true },
+  )) {
+    // Consume the complete local indexing operation.
+  }
+
+  expect(client.getFromIndexCache).not.toHaveBeenCalled();
+  const db = await SqliteDb.get();
+  const stored = await db.all(
+    "SELECT content FROM chunks WHERE path = ?",
+    filepath,
+  );
+  expect(stored.map(({ content }) => content).join("\\n")).toContain(
+    "local repository source",
+  );
+  expect(stored.map(({ content }) => content).join("\\n")).not.toContain(
+    "REMOTE CACHE CONTENT",
+  );
+});
+
+test("local-only reference refresh bypasses the connected remote chunk cache", async () => {
+  const directory = "file:///references/local-only";
+  const filepath = directory + "/src/reference.ts";
+  const getFromIndexCache = vi.fn(async () => ({
+    files: {},
+  }));
+  const client = {
+    connected: true,
+    getFromIndexCache,
+  } as unknown as IContinueServerClient;
+  const readFile = vi.fn(async () => "const localReference = true;\n");
+  const index = new ChunkCodebaseIndex(readFile, client, 128);
+  const tag = {
+    directory,
+    branch: "main@" + "d".repeat(40),
+    artifactId: index.artifactId,
+  };
+  const markComplete = vi.fn(async () => {});
+  const results = {
+    compute: [{ path: filepath, cacheKey: "local-only-reference" }],
+    addTag: [],
+    removeTag: [],
+    del: [],
+  };
+
+  for await (const _ of index.update(
+    tag,
+    results,
+    markComplete,
+    "reference-library",
+    { localOnly: true },
+  )) {
+    // Consume the local indexing operation.
+  }
+
+  expect(getFromIndexCache).not.toHaveBeenCalled();
+  expect(readFile).toHaveBeenCalledWith(filepath);
+  expect(markComplete).toHaveBeenCalledWith(
+    results.compute,
+    expect.anything(),
+  );
+});
+
