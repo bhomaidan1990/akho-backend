@@ -524,7 +524,26 @@ describe("SubagentOrchestrator", () => {
             blockers: [],
           },
         },
-        submitTurn,
+        {
+          tool: "submit_result",
+          args: {
+            summary: "Found the dispatch",
+            findings: [
+              {
+                claim: "callTool dispatches built-ins",
+                evidence: [
+                  {
+                    path: "backend/tools/callTool.ts",
+                    line: 1,
+                    observation: "exported function in packet",
+                  },
+                ],
+              },
+            ],
+            filesRead: ["backend/tools/callTool.ts"],
+            blockers: [],
+          },
+        },
       ],
       {
         executeTool: async (name) => {
@@ -2135,12 +2154,17 @@ describe("evidence validation", () => {
   function evidenceOrch(
     verify: (path: string) => Promise<number | undefined>,
     toolTurn: Turn,
+    citedLine = 410,
   ) {
+    const args = structuredClone(submitArgs) as {
+      findings: { evidence: { line: number }[] }[];
+    };
+    args.findings[0].evidence[0].line = citedLine;
     const llm = llmWith(async function* (call) {
       if (call === 1 && "tool" in toolTurn) {
         yield toolChunk(toolTurn.tool, toolTurn.args);
       } else {
-        yield toolChunk("submit_result", submitArgs, "c2");
+        yield toolChunk("submit_result", args, "c2");
       }
     });
     return orch(llm, { verifyEvidenceFile: verify });
@@ -2180,6 +2204,50 @@ describe("evidence validation", () => {
     expect(snapshot.workers[0].result?.findings[0].evidence[0].verified).toBe(
       false,
     );
+  });
+
+  it("marks a line outside the inspected range unverified", async () => {
+    const o = evidenceOrch(
+      async () => 900,
+      {
+        tool: "read_file_range",
+        args: {
+          filepath: "backend/tools/callTool.ts",
+          startLine: 1,
+          endLine: 70,
+        },
+      },
+      410,
+    );
+    const snapshot = await o.startRun([{ title: "A", prompt: "a" }]);
+    expect(snapshot.workers[0].result?.findings[0].evidence[0].verified).toBe(
+      false,
+    );
+  });
+
+  it("verifies range boundaries exactly, endLine in and endLine+1 out", async () => {
+    for (const [line, expected] of [
+      [70, true],
+      [71, false],
+      [1, true],
+    ] as const) {
+      const o = evidenceOrch(
+        async () => 900,
+        {
+          tool: "read_file_range",
+          args: {
+            filepath: "backend/tools/callTool.ts",
+            startLine: 1,
+            endLine: 70,
+          },
+        },
+        line,
+      );
+      const snapshot = await o.startRun([{ title: "A", prompt: "a" }]);
+      expect(
+        snapshot.workers[0].result?.findings[0].evidence[0].verified,
+      ).toBe(expected);
+    }
   });
 
   it("marks unsupported evidence unverified when nothing was accessed", async () => {
