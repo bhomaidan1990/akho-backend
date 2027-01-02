@@ -115,10 +115,29 @@ describe("checkTypedWorkerResult", () => {
         task,
       ).ok,
     ).toBe(false);
+    expect(
+      checkTypedWorkerResult(
+        {
+          ...good,
+          findings: [
+            {
+              claim: "x",
+              evidence: [{ path: "a.ts", line: 1, observation: "y" }],
+            },
+          ],
+          filesRead: ["a.ts"],
+        },
+        task,
+      ).ok,
+    ).toBe(false);
   });
 
   it("accepts a self-contained answer with no workspace claim", () => {
-    const task = plan().subtasks[0];
+    const task = {
+      ...plan().subtasks[0],
+      acceptanceCriteria: ["answer"],
+      requiredReadCapabilities: [],
+    };
     expect(
       checkTypedWorkerResult(
         {
@@ -293,5 +312,60 @@ describe("conflict attribution", () => {
       },
     ]);
     expect(synthesis.conflicts).toEqual([]);
+  });
+});
+
+describe("truthful blocked synthesis", () => {
+  it("read-capable plan subtask cannot complete with no evidence", () => {
+    const task = plan().subtasks[0];
+    expect(
+      checkTypedWorkerResult(
+        {
+          schemaVersion: 1,
+          status: "completed",
+          summary: "Done",
+          findings: [{ claim: "Done", evidence: [] }],
+          filesRead: [],
+          blockers: [],
+        },
+        task,
+      ).ok,
+    ).toBe(false);
+  });
+  it("dependent synthesis subtask cannot complete with no verified evidence", () => {
+    const task = {
+      ...plan().subtasks[1],
+      requiredReadCapabilities: [],
+      files: undefined,
+    };
+    expect(
+      checkTypedWorkerResult(
+        {
+          schemaVersion: 1,
+          status: "completed",
+          summary: "Synthesis done",
+          findings: [{ claim: "Synthesis done", evidence: [] }],
+          filesRead: [],
+          blockers: [],
+        },
+        task as never,
+      ).ok,
+    ).toBe(false);
+  });
+  it("completed record with blocked result synthesizes blocked, not completed", () => {
+    const blocked: WorkerResult = {
+      schemaVersion: 1,
+      status: "blocked",
+      summary: "No evidence",
+      findings: [],
+      filesRead: [],
+      blockers: ["no evidence"],
+    };
+    const synthesis = synthesizeSequentialEvidence(plan(), [
+      record("a", "completed", blocked),
+      record("b", "blocked", blocked),
+    ]);
+    expect(synthesis.status).toBe("blocked");
+    expect(synthesis.subtasks[0].status).toBe("blocked");
   });
 });

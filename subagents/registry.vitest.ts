@@ -308,8 +308,54 @@ describe("AsyncRunRegistry review fixes", () => {
     const found = registry.inspect("ref-restored");
     expect(found?.settled).toBe(true);
     expect(found?.snapshot?.workers[0].status).toBe("interrupted");
+    expect(found?.snapshot?.workers[0].result?.status).toBe("blocked");
     expect(registry.cancel("ref-restored", "w1")).toBe(false);
     expect(registry.retry("ref-restored")).toBeUndefined();
+    const reconciled = (status: string) => [
+      {
+        runId: "run-restored",
+        runRef: "ref-restored",
+        attempt: 1,
+        createdAt: 1,
+        workers: [{ workerId: "w1", title: "t", status }],
+        settled: status === "completed",
+        classification: "unrecoverable" as const,
+        reason: "No valid checkpoint.",
+        unresolvedOperations: [],
+        planVersions: [],
+        checkProvenanceRefs: [],
+        checkRecords: [],
+        repairHistory: [],
+        replanCount: 0,
+        pendingApproval: false,
+        unresolvedDiffIds: [],
+      },
+    ];
+    registry.restoreReconciled(reconciled("queued") as never);
+    expect(registry.size).toBe(1);
+    expect(registry.inspect("ref-restored")?.snapshot?.workers[0].status).toBe(
+      "interrupted",
+    );
+    registry.restoreReconciled(reconciled("completed") as never);
+    expect(registry.size).toBe(1);
+    expect(registry.inspect("ref-restored")?.snapshot?.workers[0].status).toBe(
+      "completed",
+    );
+    registry.restoreReconciled(reconciled("running") as never);
+    expect(registry.inspect("ref-restored")?.snapshot?.workers[0].status).toBe(
+      "completed",
+    );
+    const currentBoot = new AsyncRunRegistry();
+    currentBoot.restoreReconciled([
+      {
+        ...reconciled("running")[0],
+        runId: "run-current",
+        runRef: "ref-current",
+        createdAt: Date.now() + 1000,
+      },
+    ] as never);
+    expect(currentBoot.size).toBe(0);
+    expect(currentBoot.inspect("ref-current")).toBeUndefined();
   });
 });
 

@@ -1,7 +1,24 @@
 import { describe, expect, it } from "vitest";
 import { LLMConfigurationStatuses } from "../../internal/llm/constants";
+import { parseWorkerRunSnapshot } from "../../internal/subagents/workerResult";
+
+import { modelSelectionKey } from "../../internal/llm/modelSelection";
+import {
+  globalInferenceRegistry,
+  providerEndpointId,
+  snapshotProviderModels,
+} from "../../internal/subagents/multiMachineInference";
 
 import { parseDelegateTasks } from "./delegateResearch";
+
+function liveModels(models: unknown[]): void {
+  snapshotProviderModels(models as never[], undefined, Date.now(), (model) =>
+    modelSelectionKey(model as never),
+  );
+}
+function clearLiveModels(): void {
+  snapshotProviderModels([]);
+}
 
 describe("parseDelegateTasks", () => {
   it("accepts a native tasks array", () => {
@@ -210,15 +227,250 @@ describe("delegate_research decomposition plan path", () => {
     expect(parsed.ref).toBeDefined();
   });
 
-  it("invalid plan falls back with zero workers", async () => {
+  it("empty plan with an objective starts investigate and verify workers, blocked truthfully", async () => {
     const { delegateResearchImpl } = await import("./delegateResearch");
     const items = await delegateResearchImpl(
-      { plan: { schemaVersion: 1, objective: "x", subtasks: [] } },
-      extras(true),
+      {
+        plan: {
+          schemaVersion: 1,
+          objective: "Trace the resume path",
+          subtasks: [],
+        },
+      },
+      extras(true, [], "Deny", false, false, "-empty-repair"),
     );
     const parsed = JSON.parse(items[0].content);
-    expect(parsed.mode).toBe("single-agent");
-    expect(parsed.workersStarted).toBe(0);
+    expect(parsed.mode).not.toBe("single-agent");
+    expect(parsed.workersStarted).toBe(2);
+    expect(parsed.workers.map((worker: any) => worker.workerId)).toEqual([
+      "investigate",
+      "evidence-verification",
+    ]);
+    for (const worker of parsed.workers) {
+      expect(worker.status).toBe("blocked");
+      expect(worker.result.status).toBe("blocked");
+      expect(worker.toolsAllowed).not.toContain("edit_file");
+      expect(worker.toolsAllowed).not.toContain("run_terminal_command");
+    }
+
+    const noObjective = await delegateResearchImpl(
+      { plan: { schemaVersion: 1, subtasks: [] } },
+      extras(true, [], "Deny", false, false, "-empty-no-objective"),
+    );
+    const noObjectiveParsed = JSON.parse(noObjective[0].content);
+    expect(noObjectiveParsed.mode).toBe("single-agent");
+    expect(noObjectiveParsed.workersStarted).toBe(0);
+  });
+
+  it("explicit resume starts one read-only worker, ordinary single plan starts original plus verification", async () => {
+    const { delegateResearchImpl } = await import("./delegateResearch");
+    const single = {
+      schemaVersion: 1,
+      objective: "Resume docs review",
+      subtasks: [
+        {
+          id: "review-docs",
+          objective: "Review docs with exact file evidence. Do not edit.",
+          acceptanceCriteria: ["exact file evidence"],
+          dependencies: [],
+          requiredReadCapabilities: ["read_file"],
+          risk: "low",
+          budget: { contextTokens: 32768, toolCalls: 8, timeSeconds: 300 },
+        },
+      ],
+    };
+    const ordinary = await delegateResearchImpl(
+      { plan: single },
+      extras(true, [], "Deny", false, false, "-single-ordinary"),
+    );
+    const ordinaryParsed = JSON.parse(ordinary[0].content);
+    expect(ordinaryParsed.mode).not.toBe("single-agent");
+    expect(ordinaryParsed.workersStarted).toBe(2);
+    expect(
+      ordinaryParsed.workers.map((worker: any) => worker.workerId),
+    ).toEqual(["review-docs", "evidence-verification"]);
+    for (const worker of ordinaryParsed.workers) {
+      expect(worker.status).toBe("blocked");
+      expect(worker.result.status).toBe("blocked");
+      expect(worker.toolsAllowed).not.toContain("edit_file");
+      expect(worker.toolsAllowed).not.toContain("run_terminal_command");
+    }
+
+    const resumed = await delegateResearchImpl(
+      { plan: single, resume: true },
+      extras(true, [], "Deny", false, false, "-single-resume"),
+    );
+    const resumedParsed = JSON.parse(resumed[0].content);
+    expect(resumedParsed.workersStarted).toBe(1);
+    expect(resumedParsed.workers).toHaveLength(1);
+    expect(resumedParsed.workers[0].workerId).toBe("review-docs");
+    expect(resumedParsed.workers[0].status).toBe("blocked");
+    expect(resumedParsed.workers[0].toolsAllowed).not.toContain("edit_file");
+    expect(resumedParsed.workers[0].toolsAllowed).not.toContain(
+      "run_terminal_command",
+    );
+
+    const writeAttempt = await delegateResearchImpl(
+      {
+        plan: {
+          ...single,
+          subtasks: [
+            {
+              ...single.subtasks[0],
+              kind: "write",
+              mode: "write",
+              writeCapabilities: ["edit_file"],
+            },
+          ],
+        },
+        resume: true,
+      },
+      extras(true, [], "Deny", false, false, "-single-resume-write"),
+    );
+    expect(JSON.parse(writeAttempt[0].content).workersStarted).toBe(0);
+
+    const escalatedAttempt = await delegateResearchImpl(
+      {
+        plan: {
+          ...single,
+          subtasks: [
+            {
+              ...single.subtasks[0],
+              requiredReadCapabilities: ["run_terminal_command"],
+            },
+          ],
+        },
+      },
+      extras(true, [], "Deny", false, false, "-single-escalated"),
+    );
+    const escalatedParsed = JSON.parse(escalatedAttempt[0].content);
+    expect(escalatedParsed.mode).toBe("single-agent");
+    expect(escalatedParsed.workersStarted).toBe(0);
+
+    const noActiveCapsState = extras(
+      true,
+      [],
+      "Deny",
+      false,
+      false,
+      "-single-no-active-caps",
+    ) as any;
+    noActiveCapsState.config.tools = [];
+    const noActiveCapsAttempt = await delegateResearchImpl(
+      { plan: single },
+      noActiveCapsState,
+    );
+    const noActiveCapsParsed = JSON.parse(noActiveCapsAttempt[0].content);
+    expect(noActiveCapsParsed.mode).toBe("single-agent");
+    expect(noActiveCapsParsed.workersStarted).toBe(0);
+  });
+
+  it("internal resume retries only the one non-completed worker", async () => {
+    const { delegateResearchImpl } = await import("./delegateResearch");
+    const calls: string[] = [];
+    const state = extras(
+      true,
+      [],
+      "Deny",
+      false,
+      false,
+      "-resume-one-left",
+    ) as any;
+    const llm = {
+      ...state.llm,
+      async *streamChat(messages: { content: unknown; role?: string }[]) {
+        const text = JSON.stringify(messages);
+        const taskId = text.includes("Alpha unique") ? "a" : "b";
+        calls.push(taskId);
+        const alreadyRead = messages.some((m) => m.role === "tool");
+        if (taskId === "a" && !alreadyRead) {
+          yield {
+            role: "assistant",
+            content: "",
+            toolCalls: [
+              {
+                id: "read-a",
+                type: "function",
+                function: {
+                  name: "read_file",
+                  arguments: JSON.stringify({ filepath: "a.ts" }),
+                },
+              },
+            ],
+          };
+          return { role: "assistant", content: "" };
+        }
+        yield {
+          role: "assistant",
+          content: "",
+          toolCalls: [
+            {
+              id: `submit-${taskId}`,
+              type: "function",
+              function: {
+                name: "submit_result",
+                arguments: JSON.stringify({
+                  status: taskId === "a" ? "completed" : "blocked",
+                  summary: taskId === "a" ? "A verified." : "B blocked.",
+                  findings:
+                    taskId === "a"
+                      ? [
+                          {
+                            claim: "A evidence present.",
+                            evidence: [
+                              { path: "a.ts", line: 1, observation: "seen" },
+                            ],
+                          },
+                        ]
+                      : [],
+                  filesRead: taskId === "a" ? ["a.ts"] : [],
+                  blockers: taskId === "a" ? [] : ["evidence unavailable"],
+                }),
+              },
+            },
+          ],
+        };
+        return { role: "assistant", content: "" };
+      },
+    };
+    state.ide.fileExists = async () => true;
+    state.ide.listDir = async () => [["a.ts", 1]];
+    state.llm = llm;
+    state.config.modelsByRole.chat = [llm];
+    state.config.selectedModelByRole.chat = llm;
+    const resumePlan = {
+      ...plan,
+      objective: "Alpha Beta resume check",
+      subtasks: plan.subtasks.map((task) => ({
+        ...task,
+        objective:
+          task.id === "a"
+            ? "Alpha unique evidence review"
+            : "Beta unique evidence review",
+        dependencies: [],
+        ...(task.id === "a" ? { files: ["a.ts"] } : {}),
+      })),
+    };
+    const first = await delegateResearchImpl({ plan: resumePlan }, state);
+    const firstParsed = JSON.parse(first[0].content);
+    expect(
+      Object.fromEntries(
+        firstParsed.workers.map((w: any) => [w.workerId, w.status]),
+      ),
+    ).toEqual({ a: "completed", b: "blocked" });
+    const aCalls = calls.filter((c) => c === "a").length;
+    const resumed = await delegateResearchImpl(
+      { plan: resumePlan, resume: true },
+      { ...state, toolCallId: "t1-resume-one-left-2" },
+    );
+    const resumedParsed = JSON.parse(resumed[0].content);
+    expect(calls.filter((c) => c === "a")).toHaveLength(aCalls);
+    expect(
+      Object.fromEntries(
+        resumedParsed.workers.map((w: any) => [w.workerId, w.attempt]),
+      ),
+    ).toEqual({ a: 1, b: 2 });
+    expect(resumedParsed.workersStarted).toBe(3);
   });
 
   it("repairs tiny budgets and inactive tools instead of starting zero workers", async () => {
@@ -256,7 +508,9 @@ describe("delegate_research decomposition plan path", () => {
       expect(parsed.workers).toHaveLength(3);
       for (const worker of parsed.workers) {
         expect(worker.toolsAllowed).not.toContain("file_glob_search");
-        expect(worker.fleet.context.allocatedTokens).toBeGreaterThanOrEqual(32768);
+        expect(worker.fleet.context.allocatedTokens).toBeGreaterThanOrEqual(
+          32768,
+        );
       }
       expect(toolsSeen.flat()).not.toContain("file_glob_search");
     } finally {
@@ -267,9 +521,14 @@ describe("delegate_research decomposition plan path", () => {
   it("enabled plan runs sequentially, blocker blocks dependent visibly", async () => {
     const { delegateResearchImpl } = await import("./delegateResearch");
     const partials: unknown[] = [];
-    const items = await delegateResearchImpl({ plan }, extras(true, partials));
+    const items = await delegateResearchImpl(
+      { plan },
+      extras(true, partials, "Deny", false, false, "-seq"),
+    );
     const parsed = JSON.parse(items[0].content);
-    expect(parsed.synthesis.status).toBe("blocked");
+    expect(parsed.status).toBe("blocked");
+    expect(typeof parsed.synthesis).toBe("string");
+    expect(parsed.synthesisState.status).toBe("blocked");
     expect(parsed.workersStarted).toBe(1);
     const b = parsed.workers.find(
       (worker: { workerId: string }) => worker.workerId === "b",
@@ -318,6 +577,24 @@ describe("delegate_research decomposition plan path", () => {
     expect(toolsSeen.length).toBeGreaterThan(0);
     expect(toolsSeen[0]).toContain("read_file");
     expect(toolsSeen[0]).toContain("grep_search");
+  });
+
+  it("concurrent and sequential duplicate plan calls run workers once", async () => {
+    const { delegateResearchImpl } = await import("./delegateResearch");
+    const state = extras(true, [], "Deny", false, false, "-dup-plan");
+    const [first, second] = await Promise.all([
+      delegateResearchImpl({ plan }, state),
+      delegateResearchImpl({ plan }, state),
+    ]);
+    expect(JSON.parse(first[0].content).workersStarted).toBe(1);
+    expect(JSON.parse(second[0].content).runId).toBe(
+      JSON.parse(first[0].content).runId,
+    );
+    const retry = await delegateResearchImpl({ plan }, state);
+    expect(JSON.parse(retry[0].content).runId).toBe(
+      JSON.parse(first[0].content).runId,
+    );
+    expect(JSON.parse(retry[0].content).workersStarted).toBe(1);
   });
 
   it("parallel read-only is safe-default off with per-worker scheduling state visible", async () => {
@@ -413,7 +690,7 @@ describe("delegate_research decomposition plan path", () => {
       apiBase: "http://127.0.0.1:11435",
       providerName: "ollama",
       origin: "ssh",
-      originName: "GPU Host",
+      originName: "gpu-host",
       tier: "strong",
     });
     const parent = makeModel({
@@ -454,7 +731,9 @@ describe("delegate_research decomposition plan path", () => {
       ],
     };
 
+    liveModels([fastLocal, strongSsh, parent]);
     const items = await delegateResearchImpl({ plan: mixedPlan }, state);
+    clearLiveModels();
     const parsed = JSON.parse(items[0].content);
     const byId = new Map(
       parsed.workers.map((worker: any) => [worker.workerId, worker]),
@@ -472,7 +751,7 @@ describe("delegate_research decomposition plan path", () => {
     expect((byId.get("strong-task") as any).routing.source).toBe("automatic");
     expect((byId.get("strong-task") as any).routing.origin).toBe("ssh");
     expect((byId.get("strong-task") as any).scheduling.poolKey).toBe(
-      "model-host:ssh:GPU Host",
+      "model-host:ssh:gpu-host",
     );
     expect((byId.get("strong-task") as any).scheduling.capacityStatus).toBe(
       "trusted",
@@ -481,7 +760,7 @@ describe("delegate_research decomposition plan path", () => {
 
   it("excludes a model that cannot fit the actual worker output reserve", async () => {
     const { delegateResearchImpl } = await import("./delegateResearch");
-    const state = extras(true, [], "Deny", true) as any;
+    const state = extras(true, [], "Deny", true, false, "-output-reserve") as any;
     const smallContext = {
       ...state.llm,
       title: "Small Context",
@@ -682,7 +961,7 @@ describe("delegate_research decomposition plan path", () => {
 
   it("keeps an unconfigured remote host serial instead of treating the default worker cap as capacity", async () => {
     const { delegateResearchImpl } = await import("./delegateResearch");
-    const state = extras(true, [], "Deny", true) as any;
+    const state = extras(true, [], "Deny", true, false, "-remote-serial") as any;
     let active = 0;
     let maxActive = 0;
     const remote = {
@@ -850,12 +1129,395 @@ describe("delegate_research decomposition plan path", () => {
   });
 });
 
+describe("delegate_research exact Plan Act shape", () => {
+  it("emits valid terminal snapshots for completed blocked failed workers and does not redispatch", async () => {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const { delegateResearchImpl } = await import("./delegateResearch");
+    const calls: string[] = [];
+    const statusByTask: Record<string, string> = {
+      frontend: "completed",
+      backend: "blocked",
+      docs: "failed",
+    };
+    const makeModel = (overrides: Record<string, unknown>) => ({
+      title: "LFM2.5 GTX Local",
+      model: "lfm2-5-gtx",
+      providerName: "llamarack",
+      apiBase: "http://llamarack:8000/v1/",
+      origin: "local",
+      originName: "Local",
+      trainedContextLength: 32768,
+      knownContextLength: 32768,
+      effectiveContextLength: 32768,
+      capabilities: { tools: true, uploadImage: false },
+      routing: {
+        parallelSlots: 1,
+        contextPerSlot: 32768,
+        devices: [{ id: "gpu0", vramFreeMiB: 7000, vramTotalMiB: 8192 }],
+      },
+      modelIdentity: {
+        id: "model:v1:llamarack:local:Local:lfm2-5-gtx",
+        upstreamId: "lfm2-5-gtx",
+        displayName: "LFM2.5 GTX Local",
+        publishable: true,
+        legacyAliases: [],
+        metadata: {},
+      },
+      getConfigurationStatus: () => LLMConfigurationStatuses.VALID,
+      countTokens: (text: string) => Math.ceil(text.length / 4),
+      async *streamChat(messages: { content: unknown; role?: string }[]) {
+        const text = JSON.stringify(messages);
+        const taskId = text.includes("Review frontend separately")
+          ? "frontend"
+          : text.includes("Review backend separately")
+            ? "backend"
+            : "docs";
+        calls.push(`${String(overrides.model ?? "lfm2-5-gtx")}:${taskId}`);
+        const alreadyRead = messages.some(
+          (message) => message.role === "tool",
+        );
+        if (taskId === "frontend" && !alreadyRead) {
+          yield {
+            role: "assistant",
+            content: "",
+            toolCalls: [
+              {
+                id: "read-frontend",
+                type: "function",
+                function: {
+                  name: "read_file",
+                  arguments: JSON.stringify({ filepath: "a.ts" }),
+                },
+              },
+            ],
+          };
+          return { role: "assistant", content: "" };
+        }
+        const status = statusByTask[taskId];
+        yield {
+          role: "assistant",
+          content: "",
+          toolCalls: [
+            {
+              id: `submit-${taskId}`,
+              type: "function",
+              function: {
+                name: "submit_result",
+                arguments: JSON.stringify({
+                  status,
+                  summary:
+                    status === "completed"
+                      ? "Frontend evidence verified."
+                      : `${taskId} could not complete.`,
+                  findings:
+                    status === "completed"
+                      ? [
+                          {
+                            claim: "Frontend evidence is present.",
+                            evidence: [
+                              {
+                                path: "a.ts",
+                                line: 1,
+                                observation: "seen",
+                              },
+                            ],
+                          },
+                        ]
+                      : [],
+                  filesRead: status === "completed" ? ["a.ts"] : [],
+                  blockers:
+                    status === "completed"
+                      ? []
+                      : [`${taskId} evidence unavailable`],
+                }),
+              },
+            },
+          ],
+        };
+        return { role: "assistant", content: "" };
+      },
+      ...overrides,
+    });
+    const local = makeModel({});
+    const sshA = makeModel({
+      title: "Qwen3 Coder ai-pc",
+      model: "qwen3-coder-ai-pc",
+      apiBase: "http://127.0.0.1:18250/v1/",
+      origin: "ssh",
+      originName: "ai-pc",
+      modelIdentity: {
+        id: "model:v1:llamarack:ssh:ai-pc:qwen3-coder-ai-pc",
+        upstreamId: "qwen3-coder-ai-pc",
+        displayName: "Qwen3 Coder ai-pc",
+        publishable: true,
+        legacyAliases: [],
+        metadata: {},
+      },
+    });
+    const sshB = makeModel({
+      title: "LFM2.5 ai-pc",
+      model: "lfm2-5-ai-pc",
+      apiBase: "http://127.0.0.1:18250/v1/",
+      origin: "ssh",
+      originName: "ai-pc",
+      modelIdentity: {
+        id: "model:v1:llamarack:ssh:ai-pc:lfm2-5-ai-pc",
+        upstreamId: "lfm2-5-ai-pc",
+        displayName: "LFM2.5 ai-pc",
+        publishable: true,
+        legacyAliases: [],
+        metadata: {},
+      },
+    });
+    const exactPlan = {
+      schemaVersion: 1,
+      objective:
+        "Review frontend backend docs separately, cross-check verified evidence, do not edit.",
+      subtasks: ["frontend", "backend", "docs"].map((id) => ({
+        id: `review-${id}`,
+        objective: `Review ${id} separately with exact file evidence. Do not edit.`,
+        acceptanceCriteria: ["exact file evidence"],
+        dependencies: [],
+        requiredReadCapabilities: ["read_file"],
+        risk: "low",
+        budget: { contextTokens: 32768, toolCalls: 8, timeSeconds: 300 },
+      })),
+    };
+    const partials: { contextItems: { content: string }[] }[] = [];
+    const state = {
+      config: {
+        modelsByRole: { chat: [local, sshA, sshB] },
+        selectedModelByRole: { chat: local },
+        experimental: {
+          enableSubagentsPhaseA: true,
+          enableDecompositionPlanning: true,
+          enableSubagentsPhaseC: true,
+        },
+      },
+      sessionId: "exact-plan-session",
+      toolCallId: "exact-plan-tool",
+      abortSignal: new AbortController().signal,
+      internalOptions: { waitForCompletion: true, autoFleet: true },
+      onPartialOutput: (output: never) => partials.push(output),
+      ide: {
+        getWorkspaceDirs: async () => ["/tmp/ws"],
+        readFile: async () => "line1\nline2",
+        fileExists: async () => true,
+        showToast: async () => "Deny",
+      },
+      llm: local,
+    } as never;
+    liveModels([local, sshA, sshB]);
+    const items = await delegateResearchImpl({ plan: exactPlan }, state);
+    clearLiveModels();
+    const parsed = JSON.parse(items[0].content);
+    expect(parseWorkerRunSnapshot(items[0].content)).toBeDefined();
+    for (const partial of partials) {
+      expect(
+        parseWorkerRunSnapshot(partial.contextItems[0].content),
+      ).toBeDefined();
+    }
+    expect(parsed.workersStarted).toBe(3);
+    expect(
+      Object.fromEntries(
+        parsed.workers.map((worker: any) => [
+          worker.workerId,
+          worker.status,
+        ]),
+      ),
+    ).toEqual({
+      "review-frontend": "completed",
+      "review-backend": "blocked",
+      "review-docs": "failed",
+    });
+    expect(parsed.status).toBe("partial");
+    expect(typeof parsed.synthesis).toBe("string");
+    expect(parsed.synthesisState.status).toBe("partial");
+    expect(
+      parsed.synthesisState.subtasks.map((task: any) => task.status).sort(),
+    ).toEqual(["blocked", "completed", "failed"]);
+    expect(parsed.synthesisState.status).toBe("partial");
+    expect(JSON.stringify(parsed.synthesisState)).not.toContain(
+      "in_progress",
+    );
+    expect(parsed.synthesisState.completedDependencies).toEqual([
+      expect.objectContaining({
+        id: "review-frontend",
+        title: expect.stringContaining("frontend"),
+      }),
+    ]);
+    expect(
+      parsed.synthesisState.blockedDependencies
+        .map((dep: any) => dep.id)
+        .sort(),
+    ).toEqual(["review-backend", "review-docs"]);
+    for (const dep of parsed.synthesisState.blockedDependencies) {
+      expect(dep.title).toBeTruthy();
+      expect(dep.blocker).toBeTruthy();
+    }
+    expect(
+      parsed.workers.map((worker: any) => worker.fleet?.machine).sort(),
+    ).toEqual(["Local", "ai-pc", "ai-pc"]);
+    for (const worker of parsed.workers) {
+      expect(worker.fleet.modelIdentityId).toContain("model:v1:llamarack:");
+      expect(worker.fleet.modelId).not.toMatch(/^fleet-[ab]$/);
+      expect(worker.fleet.context.allocatedTokens).toBe(32768);
+      expect(worker.result.status).toBe(worker.status);
+    }
+    const terminalPartial = JSON.parse(
+      partials.at(-1)!.contextItems[0].content,
+    );
+    expect(terminalPartial.runId).toBe(parsed.runId);
+    expect(terminalPartial.status).toBe("partial");
+    expect(typeof terminalPartial.synthesis).toBe("string");
+    expect(terminalPartial.synthesisState.status).toBe("partial");
+    expect(terminalPartial.workersStarted).toBe(3);
+    expect(terminalPartial.notice).toContain("partial");
+    expect(
+      terminalPartial.workers.every((worker: any) =>
+        ["completed", "blocked", "failed"].includes(worker.status),
+      ),
+    ).toBe(true);
+    const journalFile = path.join(
+      process.env.CONTINUE_GLOBAL_DIR ?? "",
+      "subagent-journal",
+      "events.jsonl",
+    );
+    const journalEvents = fs.existsSync(journalFile)
+      ? fs
+          .readFileSync(journalFile, "utf8")
+          .split("\n")
+          .filter(Boolean)
+          .map((line) => JSON.parse(line))
+          .filter(
+            (event: any) =>
+              event.runId === parsed.runId && event.type === "run_completed",
+          )
+      : [];
+    expect(journalEvents).toHaveLength(1);
+    expect(journalEvents[0].payload).toMatchObject({
+      status: "partial",
+      workersStarted: 3,
+    });
+    expect(journalEvents[0].payload.synthesisState.status).toBe("partial");
+    expect(
+      journalEvents[0].payload.synthesisState.blockedDependencies
+        .map((dep: any) => dep.id)
+        .sort(),
+    ).toEqual(["review-backend", "review-docs"]);
+    expect(
+      journalEvents[0].payload.synthesisState.completedDependencies.map(
+        (dep: any) => dep.id,
+      ),
+    ).toEqual(["review-frontend"]);
+    const callCount = calls.length;
+    const partialCount = partials.length;
+    const duplicate = await delegateResearchImpl({ plan: exactPlan }, state);
+    expect(JSON.parse(duplicate[0].content).runId).toBe(parsed.runId);
+    expect(calls).toHaveLength(callCount);
+    expect(partials).toHaveLength(partialCount);
+    const reloadDuplicate = await delegateResearchImpl(
+      { plan: exactPlan },
+      { ...(state as object), toolCallId: "exact-plan-tool-reload" } as never,
+    );
+    const reloadParsed = JSON.parse(reloadDuplicate[0].content);
+    expect(reloadParsed.runId).toBe(parsed.runId);
+    expect(reloadParsed.toolCallId).toBe("exact-plan-tool-reload");
+    expect(reloadParsed.status).toBe("partial");
+    expect(calls).toHaveLength(callCount);
+    const frontendCalls = calls.filter((call) =>
+      call.endsWith(":frontend"),
+    ).length;
+    liveModels([local, sshA, sshB]);
+    const resumed = await delegateResearchImpl(
+      { plan: exactPlan, resume: true },
+      { ...(state as object), toolCallId: "exact-plan-tool-resume" } as never,
+    );
+    clearLiveModels();
+    const resumedParsed = JSON.parse(resumed[0].content);
+    expect(resumedParsed.toolCallId).toBe("exact-plan-tool-resume");
+    expect(resumedParsed.status).toBe("partial");
+    expect(
+      calls.filter((call) => call.endsWith(":frontend")),
+    ).toHaveLength(frontendCalls);
+    expect(
+      Object.fromEntries(
+        resumedParsed.workers.map((worker: any) => [
+          worker.workerId,
+          worker.attempt,
+        ]),
+      ),
+    ).toEqual({
+      "review-frontend": 1,
+      "review-backend": 2,
+      "review-docs": 2,
+    });
+    expect(
+      resumedParsed.workers.find(
+        (worker: any) => worker.workerId === "review-frontend",
+      ).result,
+    ).toEqual(
+      parsed.workers.find(
+        (worker: any) => worker.workerId === "review-frontend",
+      ).result,
+    );
+    const callsBeforeRegenerated = calls.length;
+    const regeneratedPlan = {
+      ...exactPlan,
+      subtasks: exactPlan.subtasks.map((task) => ({
+        ...task,
+        id: `${task.id}-regenerated-8ae0`,
+        objective: task.objective
+          .replace("separately with exact file evidence. Do not edit.", "area separately, exact file evidence, no edits."),
+      })),
+    };
+    const regenerated = await delegateResearchImpl(
+      { plan: regeneratedPlan },
+      {
+        ...(state as object),
+        toolCallId: "exact-plan-tool-regenerated",
+      } as never,
+    );
+    const regeneratedParsed = JSON.parse(regenerated[0].content);
+    expect(calls).toHaveLength(callsBeforeRegenerated);
+    expect(regeneratedParsed.runId).toBe(parsed.runId);
+    expect(regeneratedParsed.toolCallId).toBe("exact-plan-tool-regenerated");
+    expect(regeneratedParsed.status).toBe("partial");
+    expect(
+      regeneratedParsed.workers.map((worker: any) => worker.workerId).sort(),
+    ).toEqual([
+      "review-backend-regenerated-8ae0",
+      "review-docs-regenerated-8ae0",
+      "review-frontend-regenerated-8ae0",
+    ]);
+    expect(
+      regeneratedParsed.synthesisState.subtasks
+        .map((task: any) => task.id)
+        .sort(),
+    ).toEqual([
+      "review-backend-regenerated-8ae0",
+      "review-docs-regenerated-8ae0",
+      "review-frontend-regenerated-8ae0",
+    ]);
+    expect(
+      regeneratedParsed.workers.find(
+        (worker: any) =>
+          worker.workerId === "review-frontend-regenerated-8ae0",
+      ).result,
+    ).toEqual(
+      parsed.workers.find(
+        (worker: any) => worker.workerId === "review-frontend",
+      ).result,
+    );
+  });
+});
+
 describe("delegate_research auto fleet placement", () => {
   it("runs independent workers concurrently across live local and SSH machines only", async () => {
     process.env.CONTINUE_GLOBAL_DIR = "/tmp/akho-fleet-test-empty";
-    const { delegateResearchImpl, fleetPlacementModels } = await import(
-      "./delegateResearch"
-    );
+    const { delegateResearchImpl, fleetPlacementModels } =
+      await import("./delegateResearch");
     let active = 0;
     let maxActive = 0;
     const started: string[] = [];
@@ -958,6 +1620,7 @@ describe("delegate_research auto fleet placement", () => {
       capabilities: { tools: false, uploadImage: false },
     });
     const models = [local, ssh, disconnected, missingMachine, noTools];
+    liveModels(models);
     expect(
       fleetPlacementModels(models as never, local as never).map(
         (model: { model: string }) => model.model,
@@ -972,11 +1635,14 @@ describe("delegate_research auto fleet placement", () => {
       originName: "gpu-box",
       capabilities: undefined,
     });
+    liveModels([local, sshUnknownTools, noTools]);
     expect(
-      fleetPlacementModels([local, sshUnknownTools, noTools] as never, local as never).map(
-        (model: { model: string }) => model.model,
-      ),
+      fleetPlacementModels(
+        [local, sshUnknownTools, noTools] as never,
+        local as never,
+      ).map((model: { model: string }) => model.model),
     ).toEqual(["model-local", "model-ssh-unknown-tools"]);
+    liveModels(models);
 
     const fleetPlan = {
       schemaVersion: 1,
@@ -1022,7 +1688,7 @@ describe("delegate_research auto fleet placement", () => {
     const machines = parsed.workers.map(
       (worker: { fleet?: { machine: string } }) => worker.fleet?.machine,
     );
-    expect(new Set(machines)).toEqual(new Set(["local", "gpu-box"]));
+    expect(new Set(machines)).toEqual(new Set(["Local", "gpu-box"]));
     for (const worker of parsed.workers) {
       expect(worker.fleet).toMatchObject({
         agentId: worker.workerId,
@@ -1041,6 +1707,7 @@ describe("delegate_research auto fleet placement", () => {
       ),
     ).toContain("gpu-box");
     expect(firstSnapshot.blockers).toEqual([]);
+    clearLiveModels();
   });
 
   it("delegated tasks without a plan spread across local and SSH pools", async () => {
@@ -1111,6 +1778,7 @@ describe("delegate_research auto fleet placement", () => {
         },
         llm: ssh,
       }) as never;
+    liveModels([local, ssh]);
     const items = await delegateResearchImpl(
       {
         tasks: [
@@ -1124,7 +1792,7 @@ describe("delegate_research auto fleet placement", () => {
     expect(maxActive).toBe(2);
     expect(
       new Set(parsed.workers.map((worker: any) => worker.fleet?.machine)),
-    ).toEqual(new Set(["gpu-box", "local"]));
+    ).toEqual(new Set(["gpu-box", "Local"]));
     expect(
       new Set(parsed.workers.map((worker: any) => worker.scheduling?.poolKey)),
     ).toEqual(
@@ -1144,12 +1812,14 @@ describe("delegate_research auto fleet placement", () => {
     const singleParsed = JSON.parse(single[0].content);
     expect(singleParsed.workers).toHaveLength(1);
     expect(singleParsed.workers[0].fleet.machine).toBe("gpu-box");
+    clearLiveModels();
   });
 });
 
 describe("chooseFleetModel placement discipline", () => {
   it("uses a live local tool model with a smaller window instead of pinning every worker to the selected SSH model", async () => {
-    const { chooseFleetModel } = await import("./delegateResearch");
+    const { chooseFleetModel, fleetMachineForModel } =
+      await import("./delegateResearch");
     const base = {
       providerName: "ollama",
       capabilities: { tools: true, uploadImage: false },
@@ -1174,6 +1844,7 @@ describe("chooseFleetModel placement discipline", () => {
       knownContextLength: 8192,
       effectiveContextLength: 8192,
     };
+    liveModels([ssh, local]);
     const assigned = new Map<string, number>();
     const picks: string[] = [];
     for (let i = 0; i < 3; i++) {
@@ -1184,13 +1855,76 @@ describe("chooseFleetModel placement discipline", () => {
         assignedByMachine: assigned,
         capacityForMachine: () => 1,
       }) as unknown as { title: string; origin?: string; originName?: string };
-      picks.push(picked.origin === "ssh" ? picked.originName! : "local");
+      picks.push(fleetMachineForModel(picked as never));
       const machine = picks[picks.length - 1];
       assigned.set(machine, (assigned.get(machine) ?? 0) + 1);
     }
-    expect(picks).toContain("local");
+    expect(picks).toContain("Local");
     expect(picks).toContain("ai-pc");
-    expect(picks.filter((pick) => pick === "local").length).toBeGreaterThanOrEqual(1);
+    expect(
+      picks.filter((pick) => pick === "Local").length,
+    ).toBeGreaterThanOrEqual(1);
+    clearLiveModels();
+  });
+});
+
+describe("fleet instance placement", () => {
+  it("spreads workers across distinct model instances on one machine", async () => {
+    const { chooseFleetModel } = await import("./delegateResearch");
+    const base = {
+      providerName: "llamarack",
+      capabilities: { tools: true },
+      getConfigurationStatus: () => LLMConfigurationStatuses.VALID,
+      trainedContextLength: 32768,
+      knownContextLength: 32768,
+      routing: { parallelSlots: 1, contextPerSlot: 32768 },
+    };
+    const local = {
+      ...base,
+      title: "local-instance",
+      model: "local-instance",
+      apiBase: "http://llamarack:8000/v1/",
+      origin: "local",
+      originName: "Local",
+    };
+    const instanceA = {
+      ...base,
+      title: "instance-a (gpu-box)",
+      model: "instance-a",
+      apiBase: "http://127.0.0.1:18250/v1/",
+      origin: "ssh",
+      originName: "gpu-box",
+    };
+    const instanceB = {
+      ...base,
+      title: "instance-b (gpu-box)",
+      model: "instance-b",
+      apiBase: "http://127.0.0.1:18250/v1/",
+      origin: "ssh",
+      originName: "gpu-box",
+    };
+    liveModels([local, instanceA, instanceB]);
+    const assigned = new Map<string, number>();
+    const picks: string[] = [];
+    for (let i = 0; i < 3; i++) {
+      const picked = chooseFleetModel({
+        task: { budget: { contextTokens: 32768 } },
+        models: [local, instanceA, instanceB] as never,
+        selected: local as never,
+        assignedByMachine: assigned,
+        capacityForMachine: () => 1,
+        workerCount: 3,
+        minContextTokens: 32768,
+      }) as unknown as { model: string; originName?: string };
+      picks.push(picked.model);
+      const machine = picked.originName ?? "Local";
+      assigned.set(machine, (assigned.get(machine) ?? 0) + 1);
+    }
+    expect(new Set(picks).size).toBe(3);
+    expect(picks).toContain("instance-a");
+    expect(picks).toContain("instance-b");
+    expect(picks).toContain("local-instance");
+    clearLiveModels();
   });
 });
 
@@ -1229,6 +1963,7 @@ describe("measured fleet placement majority", () => {
         devices: [{ id: "gpu0", vramFreeMiB: 15480, vramTotalMiB: 20480 }],
       },
     };
+    liveModels([weak, strong]);
     const assigned = new Map<string, number>();
     const picks: string[] = [];
     for (let i = 0; i < 4; i++) {
@@ -1240,25 +1975,319 @@ describe("measured fleet placement majority", () => {
         capacityForMachine: () => 1,
         workerCount: 4,
       });
-      const machine = fleetMachineForModel(picked);
+      const machine = fleetMachineForModel(picked!);
       picks.push(machine);
       assigned.set(machine, (assigned.get(machine) ?? 0) + 1);
     }
     expect(picks.filter((pick) => pick === "remote-box").length).toBe(3);
-    expect(picks.filter((pick) => pick === "local").length).toBe(1);
+    expect(picks.filter((pick) => pick === "Local").length).toBe(1);
+    clearLiveModels();
   });
 });
 
 describe("fleet provider priority", () => {
   it("auto fleet chooses preferred over legacy and does not silently fall back", async () => {
     const { chooseFleetModel } = await import("./delegateResearch");
-    const base = { capabilities: { tools: true }, getConfigurationStatus: () => LLMConfigurationStatuses.VALID, trainedContextLength: 128000, knownContextLength: 32768 };
-    const legacy = { ...base, title: "legacy", model: "m-legacy", providerName: "ollama", apiBase: "http://127.0.0.1:18100", origin: "ssh", originName: "remote-box" };
-    const preferred = { ...base, title: "preferred", model: "m-pref", providerName: "llamarack", apiBase: "http://llamarack:8000/v1/" };
-    const args = { task: { budget: { contextTokens: 32768 } }, assignedByMachine: new Map(), capacityForMachine: () => 4, workerCount: 3 };
-    expect(chooseFleetModel({ ...args, models: [legacy, preferred] as never, selected: preferred as never })).toBe(preferred);
+    const base = {
+      capabilities: { tools: true },
+      getConfigurationStatus: () => LLMConfigurationStatuses.VALID,
+      trainedContextLength: 128000,
+      knownContextLength: 32768,
+    };
+    const legacy = {
+      ...base,
+      title: "legacy",
+      model: "m-legacy",
+      providerName: "ollama",
+      apiBase: "http://127.0.0.1:18100",
+      origin: "ssh",
+      originName: "remote-box",
+    };
+    const preferred = {
+      ...base,
+      title: "preferred",
+      model: "m-pref",
+      providerName: "llamarack",
+      apiBase: "http://llamarack:8000/v1/",
+    };
+    liveModels([legacy, preferred]);
+    const args = {
+      task: { budget: { contextTokens: 32768 } },
+      assignedByMachine: new Map(),
+      capacityForMachine: () => 4,
+      workerCount: 3,
+    };
+    expect(
+      chooseFleetModel({
+        ...args,
+        models: [legacy, preferred] as never,
+        selected: preferred as never,
+      }),
+    ).toBe(preferred);
     const down = { ...preferred, unavailable: true };
-    expect(chooseFleetModel({ ...args, models: [legacy, down] as never, selected: preferred as never })).toBe(preferred);
-    expect(chooseFleetModel({ ...args, models: [legacy, down] as never, selected: legacy as never })).toBe(legacy);
+    expect(
+      chooseFleetModel({
+        ...args,
+        models: [legacy, down] as never,
+        selected: preferred as never,
+      }),
+    ).toBe(preferred);
+    expect(
+      chooseFleetModel({
+        ...args,
+        models: [legacy, down] as never,
+        selected: legacy as never,
+      }),
+    ).toBe(legacy);
+    clearLiveModels();
+  });
+
+  it("excludes disconnected or stale SSH and falls back local or blocks", async () => {
+    const { chooseFleetModel, fleetPlacementModels } =
+      await import("./delegateResearch");
+    const base = {
+      providerName: "llamarack",
+      capabilities: { tools: true },
+      getConfigurationStatus: () => LLMConfigurationStatuses.VALID,
+      trainedContextLength: 32768,
+      knownContextLength: 32768,
+    };
+    const local = {
+      ...base,
+      title: "fallback-local",
+      model: "fallback-local",
+      apiBase: "http://llamarack:8000/v1/",
+      origin: "local",
+    };
+    const staleSsh = {
+      ...base,
+      title: "stale-ssh",
+      model: "stale-ssh",
+      apiBase: "http://127.0.0.1:18250/v1/",
+      origin: "ssh",
+      originName: "gpu-box",
+    };
+    const args = {
+      task: { budget: { contextTokens: 32768 } },
+      assignedByMachine: new Map(),
+      capacityForMachine: () => 1,
+      workerCount: 1,
+      minContextTokens: 32768,
+    };
+    clearLiveModels();
+    expect(
+      fleetPlacementModels([local, staleSsh] as never, staleSsh as never),
+    ).toEqual([local]);
+    expect(
+      chooseFleetModel({
+        ...args,
+        models: [local, staleSsh] as never,
+        selected: staleSsh as never,
+      }),
+    ).toBe(local);
+    const smallLocal = { ...local, trainedContextLength: 8192 };
+    expect(
+      chooseFleetModel({
+        ...args,
+        models: [smallLocal, staleSsh] as never,
+        selected: staleSsh as never,
+      }),
+    ).toBeUndefined();
+    liveModels([local, { ...staleSsh, unavailable: true }]);
+    expect(
+      chooseFleetModel({
+        ...args,
+        models: [local, staleSsh] as never,
+        selected: staleSsh as never,
+      }),
+    ).toBe(local);
+    clearLiveModels();
+  });
+});
+
+describe("fleet placement balance after idle SSH discovery ages", () => {
+  it("balances three workers across local coordinator and stronger SSH replicas, queues excess, disconnect fail closed", async () => {
+    const { chooseFleetModel, fleetPlacementModels } =
+      await import("./delegateResearch");
+    const base = {
+      providerName: "llamarack",
+      capabilities: { tools: true },
+      getConfigurationStatus: () => LLMConfigurationStatuses.VALID,
+      trainedContextLength: 32768,
+      knownContextLength: 32768,
+      routing: { parallelSlots: 1, contextPerSlot: 32768 },
+    };
+    const local = {
+      ...base,
+      title: "Example Local 32K",
+      model: "example-local-ctx32768",
+      apiBase: "http://llamarack:8000/v1/",
+      origin: "local",
+      originName: "Local",
+    };
+    const replicas = [1, 2, 3].map((n) => ({
+      ...base,
+      title: `Example CUDA0 32K replica ${n}`,
+      model: `example-ctx32768-p1-cuda0-r${n}`,
+      apiBase: "http://127.0.0.1:18250/v1/",
+      origin: "ssh",
+      originName: "gpu-box",
+    }));
+    const noTools = {
+      ...replicas[0],
+      title: "Example No Tools replica 4",
+      model: "example-ctx32768-p1-cuda0-r4",
+      capabilities: { tools: false },
+    };
+    const smallContext = {
+      ...replicas[0],
+      title: "Example Small replica 5",
+      model: "example-ctx8192-p1-cuda0-r5",
+      trainedContextLength: 8192,
+      knownContextLength: 8192,
+      routing: { parallelSlots: 1, contextPerSlot: 8192 },
+    };
+    const models = [local, ...replicas, noTools, smallContext];
+    snapshotProviderModels(
+      models as never[],
+      undefined,
+      Date.now() - 120_000,
+      (model) => modelSelectionKey(model as never),
+    );
+    expect(
+      fleetPlacementModels(models as never, local as never).map(
+        (model: { model: string }) => model.model,
+      ),
+    ).toEqual([
+      local.model,
+      ...replicas.map((model) => model.model),
+      smallContext.model,
+    ]);
+    const assigned = new Map<string, number>();
+    const picks: string[] = [];
+    for (let i = 0; i < 5; i++) {
+      const picked = chooseFleetModel({
+        task: { budget: { contextTokens: 32768 } },
+        models: models as never,
+        selected: local as never,
+        assignedByMachine: assigned,
+        capacityForMachine: () => 1,
+        workerCount: i < 3 ? 3 : 5,
+        minContextTokens: 32768,
+      }) as unknown as { model: string; originName?: string };
+      picks.push(picked.model);
+      const machine = picked.originName ?? "Local";
+      assigned.set(machine, (assigned.get(machine) ?? 0) + 1);
+    }
+    expect(picks.slice(0, 3)).toEqual([
+      replicas[0].model,
+      local.model,
+      replicas[1].model,
+    ]);
+    expect(new Set(picks.slice(0, 3)).size).toBe(3);
+    expect(picks[3]).toBe(replicas[2].model);
+    expect(picks[4]).toBe(replicas[0].model);
+    expect(assigned.get("gpu-box")).toBe(4);
+    expect(assigned.get("Local")).toBe(1);
+    globalInferenceRegistry.disconnect(
+      providerEndpointId(replicas[0] as never),
+    );
+    expect(
+      fleetPlacementModels(models as never, local as never).map(
+        (model: { model: string }) => model.model,
+      ),
+    ).toEqual([local.model]);
+    expect(
+      chooseFleetModel({
+        task: { budget: { contextTokens: 32768 } },
+        models: models as never,
+        selected: local as never,
+        assignedByMachine: new Map(),
+        capacityForMachine: () => 1,
+        workerCount: 3,
+        minContextTokens: 32768,
+      }),
+    ).toBe(local);
+    clearLiveModels();
+  });
+});
+
+describe("fleet placement resident replicas before unloaded distinct models", () => {
+  it("balances local plus two resident SSH replicas and never picks the unloaded large model while resident slots exist", async () => {
+    const { chooseFleetModel } = await import("./delegateResearch");
+    const base = {
+      providerName: "llamarack",
+      capabilities: { tools: true },
+      getConfigurationStatus: () => LLMConfigurationStatuses.VALID,
+      trainedContextLength: 32768,
+      knownContextLength: 32768,
+      loadedContextLength: 32768,
+      effectiveContextLength: 32768,
+      modelWeightsMiB: 1200,
+      kvCacheBytesPerToken: 32768,
+      routing: {
+        parallelSlots: 1,
+        contextPerSlot: 32768,
+        devices: [{ id: "gpu0", vramFreeMiB: 17670, vramTotalMiB: 20475 }],
+      },
+    };
+    const local = {
+      ...base,
+      title: "Resident Local",
+      model: "resident-local",
+      apiBase: "http://llamarack:8000/v1/",
+      origin: "local",
+      originName: "Local",
+      routing: {
+        parallelSlots: 1,
+        contextPerSlot: 32768,
+        devices: [{ id: "gpu0", vramFreeMiB: 7000, vramTotalMiB: 8192 }],
+      },
+    };
+    const replicas = [1, 2].map((n) => ({
+      ...base,
+      title: `Resident Replica ${n}`,
+      model: `resident-replica-${n}`,
+      apiBase: "http://127.0.0.1:18250/v1/",
+      origin: "ssh",
+      originName: "gpu-box",
+    }));
+    const unloadedLarge = {
+      ...base,
+      title: "Unloaded Large",
+      model: "unloaded-large",
+      apiBase: "http://127.0.0.1:18250/v1/",
+      origin: "ssh",
+      originName: "gpu-box",
+      trainedContextLength: 262144,
+      knownContextLength: 262144,
+      loadedContextLength: undefined,
+      effectiveContextLength: undefined,
+      modelWeightsMiB: undefined,
+      kvCacheBytesPerToken: undefined,
+    };
+    const models = [local, ...replicas, unloadedLarge];
+    liveModels(models);
+    const assigned = new Map<string, number>();
+    const picks: string[] = [];
+    for (let i = 0; i < 4; i++) {
+      const picked = chooseFleetModel({
+        task: { budget: { contextTokens: 32768 } },
+        models: models as never,
+        selected: local as never,
+        assignedByMachine: assigned,
+        capacityForMachine: () => 1,
+        workerCount: 3,
+        minContextTokens: 32768,
+      }) as unknown as { model: string; originName?: string };
+      picks.push(picked.model);
+      const machine = picked.originName ?? "Local";
+      assigned.set(machine, (assigned.get(machine) ?? 0) + 1);
+    }
+    expect(picks.slice(0, 3).sort()).toEqual(
+      ["resident-local", "resident-replica-1", "resident-replica-2"].sort(),
+    );
+    expect(picks).not.toContain("unloaded-large");
+    clearLiveModels();
   });
 });

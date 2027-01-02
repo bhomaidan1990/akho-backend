@@ -61,6 +61,7 @@ const MAX_WORKER_STATE_PAYLOAD_CHARS = 16_384;
 
 export type WorkerEventType =
   | "run_created"
+  | "run_completed"
   | "worker_state"
   | "worker_result"
   | "cancel_requested"
@@ -762,7 +763,9 @@ export class WorkerJournal {
     // that fails either validation is dropped, never stored raw.
     const plan =
       input.plan &&
-      (validateDecompositionPlan(input.plan).ok ||
+      (validateDecompositionPlan(input.plan, undefined, {
+        allowSingleReadTask: true,
+      }).ok ||
         validateDecompositionPlan(input.plan, undefined, {
           allowWriteTasks: true,
         }).ok)
@@ -975,7 +978,7 @@ export class WorkerJournal {
               )
             : [],
         );
-      } else if (event.type === "checkpoint") {
+    } else if (event.type === "checkpoint") {
         const checkpoint = event.payload.checkpoint as
           { pendingApproval?: unknown } | undefined;
         if (checkpoint?.pendingApproval === true) {
@@ -1240,6 +1243,7 @@ function parseFleet(value: unknown): WorkerFleetProvenance | undefined {
     deviceId: typeof raw.deviceId === "string" ? raw.deviceId : undefined,
     instanceId: typeof raw.instanceId === "string" ? raw.instanceId : undefined,
     modelId: raw.modelId,
+    modelIdentityId: typeof raw.modelIdentityId === "string" ? raw.modelIdentityId : undefined,
     modelTitle: typeof raw.modelTitle === "string" ? raw.modelTitle : undefined,
     context: normalizeWorkerFleetContext(raw.context as never),
   });
@@ -1403,6 +1407,11 @@ export interface ReconciledRun {
   pendingApproval: boolean;
   unresolvedDiffIds: string[];
   workspaceState?: ReconciledWorkspaceState;
+  completion?: {
+    status: string;
+    workersStarted: number;
+    notice?: string;
+  };
 }
 
 const TERMINAL_STATUSES = new Set([
@@ -1473,6 +1482,43 @@ export function reconcileJournal(journal: WorkerJournal): ReconciledRun[] {
           status: "queued",
         }));
       }
+    } else if (event.type === "run_completed") {
+    const workers = event.payload.workers;
+    if (Array.isArray(workers)) {
+      for (const entry of workers as Record<string, unknown>[]) {
+        if (typeof entry.workerId !== "string") continue;
+        const status =
+          typeof entry.status === "string" ? entry.status : "blocked";
+        const existing = run.workers.find(
+          (worker) => worker.workerId === entry.workerId,
+        );
+        if (existing) {
+          if (!TERMINAL_STATUSES.has(existing.status)) {
+            existing.status = status;
+          }
+        } else {
+          run.workers.push({
+            workerId: entry.workerId,
+            title: entry.workerId,
+            status,
+          });
+        }
+      }
+    }
+    run.completion = {
+      status:
+        typeof event.payload.status === "string"
+          ? event.payload.status.slice(0, 32)
+          : "blocked",
+      workersStarted:
+        typeof event.payload.workersStarted === "number" &&
+        Number.isFinite(event.payload.workersStarted)
+          ? Math.max(0, Math.floor(event.payload.workersStarted))
+          : 0,
+      ...(typeof event.payload.notice === "string"
+        ? { notice: event.payload.notice.slice(0, 512) }
+        : {}),
+    };
     } else if (event.type === "worker_state") {
       const workers = event.payload.workers;
       if (Array.isArray(workers)) {
@@ -1591,7 +1637,11 @@ export function reconcileJournal(journal: WorkerJournal): ReconciledRun[] {
         typeof planHash === "string" &&
         planHash
       ) {
-        const planValidation = validateDecompositionPlan(event.payload.plan);
+        const planValidation = validateDecompositionPlan(
+          event.payload.plan,
+          undefined,
+          { allowSingleReadTask: true },
+        );
         const version: ReconciledPlanVersion = {
           planVersion,
           planHash,
@@ -1732,8 +1782,22 @@ export function reconcileJournal(journal: WorkerJournal): ReconciledRun[] {
         checkpointEventSeq,
       }),
     });
+    const completion =
+      rest.completion?.status === "completed" &&
+      (run.workers.length === 0 ||
+        run.workers.some((worker) => worker.status !== "completed"))
+        ? {
+            ...rest.completion,
+            status: run.workers.some(
+              (worker) => worker.status === "completed",
+            )
+              ? "partial"
+              : "blocked",
+          }
+        : rest.completion;
     return {
       ...rest,
+      completion,
       settled,
       classification,
       reason,

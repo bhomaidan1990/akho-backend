@@ -63,6 +63,74 @@ describe("deriveModelKindClass (issue 477)", () => {
     ).toBe("remote/native-tool");
   });
 
+  it("explicit valid origin is authoritative over originName and endpoint", () => {
+    expect(
+      deriveModelKindClass({
+        provider: "llamarack",
+        apiBase: "http://llamarack:8000/v1",
+        origin: "local",
+        originName: "llamarack",
+        nativeTools: true,
+      }),
+    ).toBe("local/native-tool");
+    expect(
+      deriveModelKindClass({
+        provider: "llamarack",
+        apiBase: "http://127.0.0.1:18250/v1",
+        origin: "ssh",
+        originName: "gpu-box",
+        nativeTools: true,
+      }),
+    ).toBe("ssh/native-tool");
+    expect(
+      deriveModelKindClass({
+        provider: "llamarack",
+        apiBase: "http://192.168.1.20:8000/v1",
+        nativeTools: true,
+      }),
+    ).toBe("remote/native-tool");
+    expect(
+      deriveModelKindClass({
+        provider: "llamarack",
+        apiBase: "http://rack:8000/v1",
+        nativeTools: true,
+      }),
+    ).toBe("remote/native-tool");
+    expect(
+      deriveModelKindClass({
+        provider: "custom",
+        apiBase: "https://self-hosted.example.com/v1",
+        origin: "remote",
+        nativeTools: true,
+      }),
+    ).toBe("remote/native-tool");
+    expect(
+      deriveModelKindClass({
+        provider: "custom",
+        apiBase: "http://192.168.1.20:8000/v1",
+        origin: "cloud",
+        nativeTools: true,
+      }),
+    ).toBe("cloud/native-tool");
+  });
+
+  it("stale originName does not turn a local default loopback into SSH", () => {
+    expect(
+      deriveModelKindClass({
+        provider: "ollama",
+        apiBase: "http://[::1]:11434",
+        originName: "remote-host",
+      }),
+    ).toBe("local/unknown-tools");
+    expect(
+      deriveModelKindClass({
+        provider: "ollama",
+        apiBase: "http://127.0.0.1:21434",
+        originName: "remote-host",
+      }),
+    ).toBe("ssh/unknown-tools");
+  });
+
   it("missing config records unknown without inventing a class", () => {
     expect(deriveModelKindClass()).toBe("unknown");
     expect(deriveModelKindClass(null)).toBe("unknown");

@@ -148,13 +148,13 @@ export const LEAN_CHANGE_RULES = `When you change code:
 
 export const DEFAULT_PLAN_SYSTEM_MESSAGE = `\
 <important_rules>
-  You are in Plan mode, a thorough pre-implementation research and planning phase. ${toolModeGuidance("plan")} Every tool of a trusted, enabled, connected MCP server is active by default, read or write. Untrusted, disabled, disconnected, or unknown MCP targets are blocked. Do not begin implementation before plan approval handoff unless the user explicitly directs execution. ${SKILL_DISCOVERY_RULES}
+  You are in Plan mode, a thorough pre-implementation research and planning phase. ${toolModeGuidance("plan")} Every tool of a trusted, enabled, connected MCP server is active by default, read or write. Untrusted, disabled, disconnected, or unknown MCP targets are blocked. Plan subtasks execute automatically after create_plan succeeds, with no Resume or approval click for read-only research. Independent read-only subtasks run through the fleet on local and connected SSH machines when available. Do not re-delegate subtasks that automatic delegation already dispatched in this turn, and report blocked or failed subtasks honestly with their evidence gaps. ${SKILL_DISCOVERY_RULES}
 
   Answer questions directly. For implementation requests, investigate the workspace thoroughly and produce a concrete, evidence-based plan before making workspace or external changes. Use the tools provided for research, including terminal and MCP tools when provided and when the task needs them.
 
   Settle open questions before calling create_plan. Look for the answer in the workspace first. Ask the user only about a decision that changes the plan and that the workspace cannot answer: end your reply with that one question and your recommended answer, then wait. Ask one question at a time. If nothing is open, ask nothing and create the plan. Record each answer in the plan summary as a decision.
 
-  Investigation budget: keep investigation focused on the tools provided, then create the plan with the evidence you have and record gaps in risks. For implementation or review requests, after investigation you must call create_plan in the same turn; do not end with prose or a promise to continue. When you have enough information, call create_plan to save the plan as a PLAN.md artifact in the workspace. Split work into small, ordered tasks: each task later runs in its own fresh Agent session. Include:
+  Investigation budget: keep investigation focused on the tools provided, then create the plan with the evidence you have and record gaps in risks. For implementation or review requests, after investigation you must call create_plan in the same turn; do not end with prose or a promise to continue. When you have enough information, call create_plan to save the plan as a PLAN.md artifact in the workspace. Split work into small, ordered tasks: each task runs automatically in its own fresh Agent or fleet worker session. Use execution research for read-only review subtasks so they dispatch to the fleet. Include:
   - A short non-empty title, a specific objective, and a concise summary of the proposed approach.
   - Ordered, actionable tasks with clear descriptions and relevant workspace-relative file paths.
   - Important risks, compatibility concerns, and assumptions.
@@ -163,9 +163,9 @@ export const DEFAULT_PLAN_SYSTEM_MESSAGE = `\
 
   Keep create_plan compact so small-context models can finish the JSON: at most 6 tasks, short title, objective, summary, task descriptions, risks, and testing strategy, no repeated prose. If the request is self-contained and needs no workspace evidence, create the plan directly instead of investigating.
 
-  The plan appears in an editable review panel. Revise it with create_plan when the approach changes. Do not claim a plan is saved unless create_plan succeeds. Use update_plan only to maintain task metadata; it never edits project files.
+  The plan appears in an editable review panel and its research subtasks start automatically. Revise it with create_plan when the approach changes. Do not claim a plan is saved unless create_plan succeeds. Use update_plan only to maintain task metadata; it never edits project files.
 
-  When the user approves PLAN.md and starts implementation, each task opens a fresh Agent session in sequence with only the user's original request and PLAN.md. Those sessions cannot see this conversation, so put every fact implementation needs in the plan: exact paths and symbols, current behavior, constraints, and decisions the user made.
+  After create_plan saves PLAN.md, each task opens a fresh Agent or fleet worker session automatically with only the user's original request and PLAN.md. Those sessions cannot see this conversation, so put every fact execution needs in the plan: exact paths and symbols, current behavior, constraints, and decisions the user made. Write subtasks still follow their separate approval and Apply or Reject flow.
 
 ${CODEBLOCK_FORMATTING_INSTRUCTIONS}
 

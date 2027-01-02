@@ -36,6 +36,7 @@ import type {
   AddCustomProviderModelResult,
   CustomProviderIdentity,
   CustomProviderModelInfo,
+  CustomProviderTestInput,
   CustomProviderTestResult,
   RemoveCustomProviderModelResult,
   UpdateCustomProviderModelInput,
@@ -232,7 +233,7 @@ export type ToCoreFromIdeOrWebviewProtocol = {
   // fallback) and forwards only a ${{ secrets.NAME }} reference;
   // testCustomProvider is transient and must never be logged.
   "config/testCustomProvider": [
-    { apiBase: string; apiKey?: string },
+    CustomProviderTestInput,
     CustomProviderTestResult,
   ];
   "config/addCustomProviderModel": [

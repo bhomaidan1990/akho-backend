@@ -235,12 +235,16 @@ export function isLocalModel(llm: WorkerModelOriginInput): boolean {
 }
 
 /** Display only the canonical execution origin, never a provider-name guess. */
+function cleanOriginName(llm: WorkerModelOriginInput): string {
+  return (llm.originName?.trim() ?? "").replace(/^ssh\s+/i, "").trim();
+}
+
 export function modelLocation(llm: WorkerModelOriginInput): string {
   switch (resolveModelOrigin(llm)) {
     case "local":
       return "Local";
     case "ssh":
-      return llm.originName?.trim() ? `SSH ${llm.originName.trim()}` : "SSH";
+      return cleanOriginName(llm) ? `SSH ${cleanOriginName(llm)}` : "SSH";
     case "remote":
       return "Remote self-hosted";
     case "cloud":
@@ -248,6 +252,22 @@ export function modelLocation(llm: WorkerModelOriginInput): string {
     default:
       return "Unknown";
   }
+}
+
+export function fleetMachineForModel(llm: WorkerModelOriginInput): string {
+  const origin = resolveModelOrigin(llm);
+  if (origin === "ssh") return cleanOriginName(llm) || "SSH";
+  if (origin === "local") return "Local";
+  if (origin === "cloud") return "Cloud";
+  if (origin === "remote") {
+    if (cleanOriginName(llm)) return cleanOriginName(llm);
+    try {
+      return new URL(llm.apiBase ?? "").hostname || "remote";
+    } catch {
+      return "remote";
+    }
+  }
+  return "unknown";
 }
 
 /**
@@ -333,29 +353,471 @@ export function workerMaxOutputTokens(llm: ILLM): number {
 }
 
 const WORKER_REPAIR_TEMPLATE =
-  'Call submit_result only as a tool call, do not print JSON or prose. Argument keys: summary, findings (each with claim and evidence), filesRead, blockers. Write your actual answer in summary and one or two findings. Use evidence only for files actually inspected; empty evidence and filesRead for a self-contained task; blockers must be an empty array when the result is completed.';
+  "Call submit_result only as a tool call, do not print JSON or prose. Argument keys: summary, findings (each with claim and evidence), filesRead, blockers. Write your actual answer in summary and one or two findings. Use evidence only for files actually inspected; empty evidence and filesRead for a self-contained task; blockers must be an empty array when the result is completed.";
 
-
-function resultMeetsTaskTerms(taskPrompt: string, result: WorkerResult): boolean {
+function resultMeetsTaskTerms(
+  taskPrompt: string,
+  result: WorkerResult,
+): boolean {
   if (!/\b(low|medium|high)\b/i.test(taskPrompt)) return true;
-  const text = [result.summary, ...result.findings.map((f) => f.claim)].join(" ");
+  const text = [result.summary, ...result.findings.map((f) => f.claim)].join(
+    " ",
+  );
   return /\b(low|medium|high)\b/i.test(text);
 }
 
 function requiresFileEvidence(taskPrompt: string): boolean {
-  if (/Dependency [^\n]+ typed result/i.test(taskPrompt)) return false;
-  return /(exact file evidence|cite exact files|file and line evidence|findings cite exact|exact files and evidence)/i.test(taskPrompt);
+  if (/\b(no|without|not require[sd]?)\b[^.\n]{0,40}\bfile evidence\b/i.test(taskPrompt)) return false;
+  return /(dependency [^\n]+ typed result|exact file evidence|cite exact files|file and line evidence|findings cite exact|exact files and evidence|with file evidence|cite exact evidence|exact evidence cited|file evidence|evidence required|verified findings|synthesi[sz]e|synthesis|consolidat\w*|cross[- ]check)/i.test(
+    taskPrompt,
+  );
 }
 
 const EVIDENCE_REPAIR_MESSAGE =
-  "This task requires exact file evidence, but no read or search tool has run in this worker. Use ls, file_glob_search, grep_search, or read_file now to inspect the relevant workspace files, then call submit_result with verified file and line evidence. Do not guess findings.";
+  "This task requires exact file evidence, but no file content has been inspected in this worker. The harness will read bounded candidates from searched results or the scoped area now, then call submit_result with verified file and line evidence. Do not guess findings.";
 
-function evidenceBlockedResult(): WorkerResult {
-  return emptyWorkerResult(
+function evidenceBlockedResult(
+  reason?: string,
+  filesRead: string[] = [],
+): WorkerResult {
+  const result = emptyWorkerResult(
     "blocked",
-    "Worker did not inspect files for a task requiring exact file evidence.",
-    ["Exact file evidence was required, but no read or search tool ran in this worker."],
+    filesRead.length > 0
+      ? "Worker inspected files but did not produce verified evidence for a task requiring exact file evidence."
+      : "Worker did not inspect files for a task requiring exact file evidence.",
+    [
+      reason ??
+        "Exact file evidence was required, but no read or search tool ran in this worker.",
+    ],
   );
+  result.filesRead = [...filesRead];
+  return result;
+}
+
+const EVIDENCE_TOOL_NAMES = [
+  "ls",
+  "grep_search",
+  "file_glob_search",
+  "read_file",
+  "read_file_range",
+] as const;
+
+const READABLE_EXTENSIONS = new Set([
+  "ts",
+  "tsx",
+  "js",
+  "jsx",
+  "mjs",
+  "cjs",
+  "json",
+  "md",
+  "txt",
+  "yml",
+  "yaml",
+  "toml",
+  "py",
+  "go",
+  "rs",
+  "java",
+  "kt",
+  "kts",
+  "c",
+  "h",
+  "cpp",
+  "hpp",
+  "cs",
+  "rb",
+  "php",
+  "swift",
+  "sh",
+  "bash",
+  "zsh",
+  "css",
+  "scss",
+  "html",
+  "xml",
+  "sql",
+  "graphql",
+  "proto",
+  "gradle",
+  "properties",
+  "cfg",
+  "ini",
+  "env.example",
+]);
+
+const PACKET_STOPWORDS = new Set([
+  "the",
+  "and",
+  "for",
+  "with",
+  "from",
+  "this",
+  "that",
+  "into",
+  "about",
+  "exact",
+  "file",
+  "files",
+  "evidence",
+  "cite",
+  "cites",
+  "findings",
+  "finding",
+  "severity",
+  "review",
+  "audit",
+  "inspect",
+  "investigate",
+  "check",
+  "verify",
+  "return",
+  "prioritized",
+  "recommendation",
+  "standards",
+  "spec",
+  "issues",
+  "issue",
+  "area",
+  "user",
+  "request",
+  "objective",
+  "acceptance",
+  "criteria",
+  "criterion",
+  "task",
+  "worker",
+  "workspace",
+  "relevant",
+  "folder",
+  "directory",
+  "line",
+  "lines",
+  "content",
+  "contents",
+  "please",
+  "must",
+  "should",
+  "only",
+  "under",
+  "over",
+  "between",
+  "low",
+  "medium",
+  "high",
+  "edit",
+  "read",
+  "search",
+  "tools",
+  "tool",
+  "using",
+  "use",
+  "used",
+  "named",
+  "name",
+  "names",
+  "given",
+  "above",
+  "below",
+]);
+
+function cleanPacketPath(token: string): string | undefined {
+  let value = token
+    .trim()
+    .replace(/^[`"'([{<]+/, "")
+    .replace(/[`"')\]}>.,;:]+$/, "");
+  value = value.replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+$/, "");
+  if (
+    !value ||
+    value.length > 240 ||
+    /\s/.test(value) ||
+    value.startsWith("/") ||
+    value.startsWith("~") ||
+    /^[a-z][a-z0-9+.-]*:\/\//i.test(value) ||
+    value.includes("*") ||
+    value.includes("?") ||
+    value.split("/").includes("..")
+  ) {
+    return undefined;
+  }
+  return value;
+}
+
+function isReadablePacketFile(value: string): boolean {
+  const basename = value.split("/").pop()?.toLowerCase() ?? "";
+  if (
+    [
+      "readme",
+      "license",
+      "dockerfile",
+      "makefile",
+      "changelog",
+      "notice",
+    ].includes(basename.replace(/\.[^.]+$/, ""))
+  ) {
+    return true;
+  }
+  const dot = basename.lastIndexOf(".");
+  return dot > 0 && READABLE_EXTENSIONS.has(basename.slice(dot + 1));
+}
+
+function packetTokens(text: string): Set<string> {
+  const spaced = text.replace(/([a-z0-9])([A-Z])/g, "$1 $2");
+  return new Set(
+    spaced
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .filter(
+        (token) =>
+          token.length >= 3 &&
+          !PACKET_STOPWORDS.has(token) &&
+          !/^\d+$/.test(token),
+      ),
+  );
+}
+
+function extractPacketScope(task: WorkerTask): {
+  files: string[];
+  dirs: string[];
+  tokens: Set<string>;
+} {
+  const text = `${task.title}\n${task.prompt}`;
+  const files: string[] = [];
+  const dirs: string[] = [];
+  const addFile = (raw: string) => {
+    const value = cleanPacketPath(raw);
+    if (value && isReadablePacketFile(value) && !files.includes(value)) {
+      files.push(value);
+    }
+  };
+  const addDir = (raw: string) => {
+    const value = cleanPacketPath(raw);
+    if (
+      value &&
+      value !== "." &&
+      !isReadablePacketFile(value) &&
+      !PACKET_STOPWORDS.has(value.toLowerCase()) &&
+      !dirs.includes(value)
+    ) {
+      dirs.push(value);
+    }
+  };
+  for (const value of task.paths ?? []) {
+    if (isReadablePacketFile(value)) addFile(value);
+    else addDir(value);
+  }
+  for (const match of text.matchAll(/`([^`]+)`|"([^"]+)"|'([^']+)'/g)) {
+    const value = match[1] ?? match[2] ?? match[3] ?? "";
+    if (isReadablePacketFile(value.trim())) addFile(value);
+    else if (value.includes("/")) addDir(value);
+  }
+  for (const match of text.matchAll(
+    /\b([A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)+)\/?\b/g,
+  )) {
+    const value = match[1];
+    const first = value.split("/")[0];
+    if (first.includes(".") && !isReadablePacketFile(first)) continue;
+    if (isReadablePacketFile(value)) addFile(value);
+    else addDir(value);
+  }
+  for (const match of text.matchAll(
+    /\b([A-Za-z0-9._-]+\.[A-Za-z0-9]{1,10})\b/g,
+  )) {
+    addFile(match[1]);
+  }
+  for (const match of text.matchAll(
+    /\b([A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*)\s+(?:folder|directory)\b/gi,
+  )) {
+    addDir(match[1]);
+  }
+  for (const match of text.matchAll(
+    /\b(?:folder|directory)\s+(?:named\s+)?([A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*)/gi,
+  )) {
+    addDir(match[1]);
+  }
+  for (const match of task.prompt.matchAll(
+    /\b(?:review|inspect|audit|check|investigate|verify|examine|explore)\s+(?:the\s+)?([A-Za-z0-9._-]+)(?:\s+(?:area|folder|directory))?\b/gi,
+  )) {
+    addDir(match[1]);
+  }
+  for (const match of task.prompt.matchAll(/\b([A-Za-z0-9._-]+)\s+area\b/gi)) {
+    addDir(match[1]);
+  }
+  return {
+    files: files
+      .filter(
+        (value) =>
+          !files.some(
+            (other) => other !== value && other.endsWith(`/${value}`),
+          ),
+      )
+      .slice(0, 6),
+    dirs: dirs.slice(0, 3),
+    tokens: packetTokens(text),
+  };
+}
+
+function scorePacketCandidate(
+  value: string,
+  tokens: Set<string>,
+  dirs: string[],
+): number {
+  const segments = value.toLowerCase().split("/");
+  const basename = segments[segments.length - 1] ?? "";
+  let score = -segments.length;
+  for (const token of tokens) {
+    if (segments.includes(token)) score += 10;
+    else if (
+      token.length >= 4 &&
+      segments.some(
+        (segment) => segment.includes(token) || token.includes(segment),
+      )
+    ) {
+      score += 4;
+    }
+    if (basename.includes(token)) score += 6;
+  }
+  if (dirs.some((dir) => value === dir || value.startsWith(`${dir}/`))) {
+    score += 20;
+  }
+  if (/\.(test|spec|vitest)\./.test(basename) && !tokens.has("test"))
+    score -= 8;
+  if (/(lock|min|map)\./.test(basename) || basename.endsWith(".lock"))
+    score -= 20;
+  if (/^(readme|package\.json|index\.|main\.|app\.)/.test(basename)) score += 3;
+  return score;
+}
+
+function packetCandidateBlocked(value: string): boolean {
+  return value
+    .toLowerCase()
+    .split("/")
+    .some(
+      (segment) =>
+        [
+          "node_modules",
+          ".git",
+          "dist",
+          "build",
+          "out",
+          "coverage",
+          "vendor",
+          ".next",
+          "target",
+          "__pycache__",
+          ".ssh",
+          ".aws",
+          ".gnupg",
+          ".kube",
+          ".npmrc",
+          ".netrc",
+        ].includes(segment) ||
+        (segment.startsWith(".env") && segment !== ".env.example") ||
+        /^(id_rsa|id_ed25519|id_ecdsa|id_dsa)(\.|$)/.test(segment) ||
+        /(^|[._-])(secret|secrets|credential|credentials|password|passwd|token|private-key|private_key)([._-]|$)/.test(
+          segment,
+        ) ||
+        /\.(pem|key|p12|pfx|keystore)$/.test(segment),
+    );
+}
+
+function parsePacketEntries(output: string, scopeDir: string): string[] {
+  const entries: string[] = [];
+  for (const rawLine of output.split(/\r?\n/).slice(0, 220)) {
+    const line = rawLine.trim().replace(/^[-*]\s+/, "");
+    if (!line || /\s/.test(line)) continue;
+    const cleaned = cleanPacketPath(line);
+    if (!cleaned || cleaned === ".") continue;
+    const value =
+      scopeDir !== "." &&
+      cleaned !== scopeDir &&
+      !cleaned.startsWith(`${scopeDir}/`)
+        ? `${scopeDir}/${cleaned}`
+        : cleaned;
+    if (!entries.includes(value)) entries.push(value);
+  }
+  return entries;
+}
+
+function parseSearchedCandidates(
+  name: string,
+  args: Record<string, unknown>,
+  output: string,
+): string[] {
+  const candidates: string[] = [];
+  const add = (raw: string) => {
+    const value = cleanPacketPath(raw);
+    if (
+      value &&
+      isReadablePacketFile(value) &&
+      !packetCandidateBlocked(value) &&
+      !candidates.includes(value)
+    ) {
+      candidates.push(value);
+    }
+  };
+  if (name === "ls") {
+    const dirPath =
+      typeof args.dirPath === "string" ? cleanPacketPath(args.dirPath) : ".";
+    if (dirPath === undefined) return candidates;
+    for (const entry of parsePacketEntries(output, dirPath)) {
+      add(entry);
+    }
+  } else if (name === "file_glob_search") {
+    for (const entry of parsePacketEntries(output, ".")) {
+      add(entry);
+    }
+  } else if (name === "grep_search") {
+    if (typeof args.filepath === "string") add(args.filepath);
+    for (const line of output.split(/\r?\n/).slice(0, 220)) {
+      const match = line.match(
+        /^(?:\.\/)?([A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*)(?::\d+(?::.*)?)?$/,
+      );
+      if (match) add(match[1]);
+      const located = line.match(
+        /^(?:\.\/)?([A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*):\d+[:\s-]/,
+      );
+      if (located) add(located[1]);
+    }
+  }
+  return candidates.slice(0, 40);
+}
+
+function toolOutputFailed(output: string): boolean {
+  const head = output.trimStart().slice(0, 600);
+  return (
+    head.startsWith("Blocked:") ||
+    head.startsWith("Tool error:") ||
+    /does not exist|is a directory, not a file|no such file|not a file/i.test(
+      head,
+    )
+  );
+}
+
+function packetReadUsable(output: string): boolean {
+  return (
+    output.trim().length > 0 &&
+    !toolOutputFailed(output) &&
+    !/^(the glob search returned no results|no files\/folders found|0 entries)/i.test(
+      output.trimStart(),
+    )
+  );
+}
+
+function numberPacketContent(output: string, maxChars: number): string {
+  const numbered = redactSecrets(output)
+    .split(/\r?\n/)
+    .slice(0, 80)
+    .map((line, index) => `${index + 1}: ${line.slice(0, 240)}`)
+    .join("\n");
+  if (numbered.length <= maxChars) return numbered;
+  const whole = numbered
+    .split("\n")
+    .filter((line, index, lines) =>
+      lines.slice(0, index + 1).join("\n").length <= maxChars,
+    )
+    .join("\n");
+  return `${whole}\n[packet truncated]`;
 }
 
 interface CollectedTurn {
@@ -372,6 +834,7 @@ async function collectTurn(
   tools: Tool[],
   signal: AbortSignal,
   workerContext?: { sessionId: string; allocatedTokens: number },
+  forceToolChoice = false,
 ): Promise<CollectedTurn> {
   let text = "";
   let usageTokens = 0;
@@ -397,7 +860,9 @@ async function collectTurn(
       tools.length === 1 && tools[0].function.name === SUBMIT_RESULT_TOOL_NAME
         ? Math.min(workerMaxOutputTokens(llm), 512)
         : workerMaxOutputTokens(llm),
-    ...(tools.length === 1 && tools[0].function.name === SUBMIT_RESULT_TOOL_NAME
+    ...((tools.length === 1 &&
+      tools[0].function.name === SUBMIT_RESULT_TOOL_NAME) ||
+    (forceToolChoice && tools.length > 0)
       ? { toolChoice: "required" as const }
       : {}),
   });
@@ -484,7 +949,6 @@ function parseToolArgs(raw: string): Record<string, unknown> {
     : {};
 }
 
-
 export function fleetContextForModel(args: {
   llm: ILLM;
   workerId: string;
@@ -539,11 +1003,15 @@ export function fleetContextForModel(args: {
     modelContextTokens: llm.knownContextLength ?? model?.contextTokens,
     contextPerSlot: llm.routing?.contextPerSlot ?? model?.contextPerSlot,
     parallelSlots:
-      llm.routing?.parallelSlots ?? model?.parallelSlots ?? device?.parallelSlots,
+      llm.routing?.parallelSlots ??
+      model?.parallelSlots ??
+      device?.parallelSlots,
     activeSlots:
       args.activeSlots ?? model?.active ?? device?.active ?? endpoint?.active,
     vramFreeMiB:
-      device?.vramFreeMiB ?? routingDevice?.vramFreeMiB ?? endpoint?.vramFreeMiB,
+      device?.vramFreeMiB ??
+      routingDevice?.vramFreeMiB ??
+      endpoint?.vramFreeMiB,
     vramTotalMiB:
       device?.vramTotalMiB ??
       routingDevice?.vramTotalMiB ??
@@ -749,6 +1217,7 @@ export class SubagentOrchestrator {
         deviceId: worker.fleet.deviceId,
         instanceId: worker.fleet.instanceId,
         modelId: worker.fleet.modelId,
+        modelIdentityId: worker.fleet.modelIdentityId,
         modelTitle: worker.fleet.modelTitle,
         result: worker.result,
         waitingReason: worker.waitingReason,
@@ -1007,11 +1476,7 @@ export class SubagentOrchestrator {
                 scheduling: {
                   parallelEnabled: accepted.length > 1,
                   origin: capacity.origin,
-                  resourceLimit: providerConcurrency(
-                    llm,
-                    maxWorkers,
-                    capacity,
-                  ),
+                  resourceLimit: providerConcurrency(llm, maxWorkers, capacity),
                   poolKey: capacity.poolKey,
                   capacityStatus: capacity.status,
                   usage: { contextTokens: 0, toolCalls: 0, tokens: 0 },
@@ -1022,17 +1487,15 @@ export class SubagentOrchestrator {
             agentId: workerId,
             task: task.title,
             status: "queued",
-            machine:
-              resolveModelOrigin(llm) === "ssh"
-                ? llm.originName
-                : resolveModelOrigin(llm),
+            machine: fleetMachineForModel(llm),
             origin: resolveModelOrigin(llm),
             endpointId: providerEndpointId(llm as never),
             deviceId:
               llm.routing?.deviceIds?.[0] ?? llm.routing?.devices?.[0]?.id,
             instanceId: llm.routing?.instanceId,
             modelId: llm.model,
-            modelTitle: llm.title ?? llm.model,
+            modelIdentityId: llm.modelIdentity?.id,
+            modelTitle: llm.modelIdentity?.displayName ?? llm.title ?? llm.model,
             context: fleetContextForModel({
               llm,
               workerId,
@@ -1112,12 +1575,9 @@ export class SubagentOrchestrator {
       const poolLanes = [...pools.values()].map((queue) => {
         const measured = queue
           .map(
-            (state) =>
-              state.snapshot.fleet?.context?.evidence?.measuredSlots,
+            (state) => state.snapshot.fleet?.context?.evidence?.measuredSlots,
           )
-          .filter(
-            (value): value is number => value !== undefined && value > 0,
-          );
+          .filter((value): value is number => value !== undefined && value > 0);
         const lanes = Math.max(
           1,
           Math.min(
@@ -1248,9 +1708,7 @@ export class SubagentOrchestrator {
       return;
     }
     const fleetContext = worker.fleet?.context;
-    if (
-      fleetContext?.fallbackReason?.includes("below the worker floor")
-    ) {
+    if (fleetContext?.fallbackReason?.includes("below the worker floor")) {
       this.finish(
         state,
         snapshot,
@@ -1305,8 +1763,422 @@ export class SubagentOrchestrator {
     let submitOnlyAnnounced = false;
     const filesRead = new Set<string>();
     const accessedPaths = new Set<string>();
+    const inspectedRanges = new Map<string, [number, number][]>();
+    const recordInspected = (path: string, start: number, end: number) => {
+      const ranges = inspectedRanges.get(path) ?? [];
+      ranges.push([start, end]);
+      inspectedRanges.set(path, ranges);
+    };
     let evidenceToolCalls = 0;
     const executedCalls = new Set<string>();
+    const evidenceRequired = requiresFileEvidence(state.task.prompt);
+    let packetAttempted = false;
+    const searchedCandidates: string[] = [];
+    const searchedTools = new Set<string>();
+    const needsEvidenceRead = () =>
+      evidenceRequired &&
+      filesRead.size === 0 &&
+      (evidenceToolCalls === 0 || this.deps.mode !== "write");
+    let evidenceCitationRepairAttempted = false;
+    const shouldRepairCitation = (
+      original: WorkerResult,
+      validated: WorkerResult,
+    ) =>
+      evidenceRequired &&
+      !evidenceCitationRepairAttempted &&
+      filesRead.size > 0 &&
+      original.status === "completed" &&
+      validated.status === "blocked";
+    const beginCitationRepair = (): string => {
+      evidenceCitationRepairAttempted = true;
+      worker.validationFailures++;
+      if (this.deps.mode !== "write") {
+        submitOnlyAnnounced = true;
+        toolSteps = Math.max(toolSteps, submitAfter);
+      }
+      this.emit(snapshot);
+      return (
+        `Exact file evidence was required and files were inspected (${[...filesRead].join(", ")}), ` +
+        "but the submitted result contained no verified evidence. Call submit_result again with one or two findings citing only those inspected files, " +
+        "with exact path and line numbers from the inspected content, filesRead only from those files, and blockers empty if completed. " +
+        "If the inspected content does not answer the task, submit blocked with that explicit blocker instead of guessing."
+      );
+    };
+
+    const executeWorkerTool = async (
+      name: string,
+      args: Record<string, unknown>,
+    ): Promise<string> => {
+      const callSignature = `${name}:${JSON.stringify(args)}`;
+      if (executedCalls.has(callSignature)) {
+        return "Already executed in this run; the earlier result above is the evidence. Do not repeat reads. Submit your result now.";
+      }
+      executedCalls.add(callSignature);
+      worker.toolsCalled.push(name);
+      const allowlist = this.deps.toolAllowlist ?? WORKER_TOOL_ALLOWLIST;
+      if (!allowlist.includes(name)) {
+        return `Blocked: tool "${name}" is not available to this worker. Allowed tools: ${allowlist.join(", ")}, ${SUBMIT_RESULT_TOOL_NAME}. Record this as a blocker if it prevents the task.`;
+      }
+      let operation: ReturnType<WorkerJournal["recordOperation"]> | undefined;
+      let journalError: string | undefined;
+      if (this.deps.journal) {
+        try {
+          operation = this.deps.journal.recordOperation({
+            runId: state.runSnapshot?.runId ?? "",
+            workerId: worker.workerId,
+            attempt: this.deps.attempt ?? 1,
+            tool: name,
+            args,
+          });
+        } catch (error) {
+          journalError = error instanceof Error ? error.message : String(error);
+        }
+      }
+      if (journalError !== undefined) {
+        return `Tool error: journal persistence failed (${redactSecrets(journalError).slice(0, 500)}). Tool "${name}" was not executed, because Phase C requires a durable write-ahead record before any tool runs. Record this as a blocker and submit your result.`;
+      }
+      try {
+        const output = redactSecrets(
+          await raceAbort(
+            this.deps.executeTool(name, args, state.controller.signal),
+            state.controller.signal,
+          ),
+        );
+        if (operation) {
+          try {
+            this.deps.journal?.finishOperation(operation, true);
+          } catch {
+            // Degraded health is reported on next emit.
+          }
+        }
+        if (state.controller.signal.aborted) {
+          throw new WorkerAborted();
+        }
+        if (!toolOutputFailed(output)) {
+          if ((EVIDENCE_TOOL_NAMES as readonly string[]).includes(name)) {
+            evidenceToolCalls++;
+          }
+          if (
+            name === "ls" ||
+            name === "file_glob_search" ||
+            name === "grep_search"
+          ) {
+            searchedTools.add(name);
+            for (const candidate of parseSearchedCandidates(
+              name,
+              args,
+              output,
+            )) {
+              if (!searchedCandidates.includes(candidate)) {
+                searchedCandidates.push(candidate);
+              }
+            }
+          }
+          const filepath =
+            typeof args.filepath === "string" ? args.filepath : undefined;
+          const dirPath =
+            typeof args.dirPath === "string" ? args.dirPath : undefined;
+          if (filepath) {
+            accessedPaths.add(filepath);
+            if (name === "read_file") {
+              filesRead.add(filepath);
+              recordInspected(filepath, 1, Number.POSITIVE_INFINITY);
+            } else if (name === "read_file_range") {
+              filesRead.add(filepath);
+              const start = args.startLine;
+              const end = args.endLine;
+              if (
+                Number.isInteger(start) &&
+                Number.isInteger(end) &&
+                (start as number) >= 1 &&
+                (end as number) >= (start as number)
+              ) {
+                recordInspected(filepath, start as number, end as number);
+              }
+            }
+          }
+          if (name === "grep_search") {
+            for (const match of output.matchAll(
+              /^(.+?)[:-](\d+)[:-] /gm,
+            )) {
+              const line = Number(match[2]);
+              if (Number.isInteger(line) && line >= 1) {
+                recordInspected(match[1].trim(), line, line);
+              }
+            }
+          }
+          if (dirPath) {
+            accessedPaths.add(dirPath);
+          }
+        }
+        return output;
+      } catch (error) {
+        if (state.controller.signal.aborted) {
+          throw new WorkerAborted();
+        }
+        return `Tool error: ${redactSecrets(error instanceof Error ? error.message : String(error)).slice(0, 1000)}`;
+      }
+    };
+
+    const runEvidencePacket = async (): Promise<boolean> => {
+      if (packetAttempted) {
+        const reason =
+          "Bounded evidence packet was already attempted once and gathered no readable file evidence. No findings were guessed.";
+        this.finish(
+          state,
+          snapshot,
+          "blocked",
+          evidenceBlockedResult(reason, [...filesRead]),
+          reason,
+        );
+        return false;
+      }
+      packetAttempted = true;
+      worker.validationFailures++;
+      const allowlist = this.deps.toolAllowlist ?? WORKER_TOOL_ALLOWLIST;
+      const advertised = new Set(
+        this.deps.tools.map((tool) => tool.function.name),
+      );
+      const available = new Set(
+        EVIDENCE_TOOL_NAMES.filter(
+          (name) =>
+            allowlist.includes(name) &&
+            (advertised.size === 0 || advertised.has(name)),
+        ),
+      );
+      const reasons: string[] = [];
+      let packetCalls = 0;
+      const sections: string[] = [];
+      const packetFiles: string[] = [];
+      let packetChars = 0;
+      const allocatedTokens = worker.fleet?.context?.allocatedTokens ?? 0;
+      const maxPacketChars =
+        allocatedTokens > 0
+          ? Math.max(
+              1200,
+              Math.min(
+                6500,
+                (allocatedTokens - worker.contextTokens - 700) * 4,
+              ),
+            )
+          : 6500;
+      const scope = extractPacketScope(state.task);
+      const executePacketTool = async (
+        name: string,
+        args: Record<string, unknown>,
+      ): Promise<string | undefined> => {
+        if (!available.has(name as (typeof EVIDENCE_TOOL_NAMES)[number])) {
+          reasons.push(`${name} is not an available allowlisted read tool`);
+          return undefined;
+        }
+        if (packetCalls >= 6) {
+          reasons.push(`evidence packet call budget exhausted before ${name}`);
+          return undefined;
+        }
+        const signature = `${name}:${JSON.stringify(args)}`;
+        if (executedCalls.has(signature)) {
+          reasons.push(
+            `${name} ${JSON.stringify(args)} was already executed without usable evidence`,
+          );
+          return undefined;
+        }
+        packetCalls++;
+        toolSteps++;
+        const output = await executeWorkerTool(name, args);
+        if (toolOutputFailed(output)) {
+          reasons.push(
+            `${name} ${JSON.stringify(args)}: ${redactSecrets(output).replace(/\s+/g, " ").slice(0, 180)}`,
+          );
+        }
+        return output;
+      };
+      const readCandidate = async (filepath: string): Promise<boolean> => {
+        if (sections.length >= 3 || packetFiles.includes(filepath))
+          return false;
+        const useRange = available.has("read_file_range");
+        const name = useRange ? "read_file_range" : "read_file";
+        const args = useRange
+          ? { filepath, startLine: 1, endLine: 70 }
+          : { filepath };
+        const output = await executePacketTool(name, args);
+        if (output === undefined || !packetReadUsable(output)) {
+          if (output !== undefined && !toolOutputFailed(output)) {
+            reasons.push(`${name} ${filepath}: empty or missing-file output`);
+          }
+          return false;
+        }
+        const remaining = Math.max(0, maxPacketChars - packetChars);
+        if (remaining < 200) {
+          reasons.push("evidence packet character budget exhausted");
+          return false;
+        }
+        const body = numberPacketContent(output, Math.min(1900, remaining));
+        const shownLines = body
+          .split("\n")
+          .map((line) => /^\d+:/.exec(line)?.[0])
+          .filter(Boolean).length;
+        if (useRange && shownLines > 0) {
+          inspectedRanges.set(filepath, [[1, shownLines]]);
+        }
+        const section = `File: ${filepath}${useRange ? " (lines 1-70)" : ""}\n${body}`;
+        sections.push(section);
+        packetFiles.push(filepath);
+        packetChars += section.length;
+        return true;
+      };
+      const readCandidates = async (candidates: string[]): Promise<void> => {
+        const ranked = [...new Set(candidates)]
+          .filter(
+            (value) =>
+              isReadablePacketFile(value) &&
+              !packetCandidateBlocked(value) &&
+              !filesRead.has(value),
+          )
+          .sort(
+            (a, b) =>
+              scorePacketCandidate(b, scope.tokens, scope.dirs) -
+                scorePacketCandidate(a, scope.tokens, scope.dirs) ||
+              a.localeCompare(b),
+          );
+        for (const candidate of ranked) {
+          if (sections.length >= 3 || packetCalls >= 6) break;
+          await readCandidate(candidate);
+        }
+      };
+
+      const pool = [...searchedCandidates, ...scope.files];
+      const inScope = (value: string) =>
+        scope.files.includes(value) ||
+        scope.dirs.some(
+          (dir) => value === dir || value.startsWith(`${dir}/`),
+        );
+      const scopedPool = scope.dirs.length ? pool.filter(inScope) : pool;
+      if (scopedPool.length) {
+        await readCandidates(scopedPool);
+      }
+      if (sections.length === 0) {
+        const dirs = scope.dirs.length ? scope.dirs.slice(0, 2) : ["."];
+        for (const dir of dirs) {
+          if (sections.length > 0 || packetCalls >= 6) break;
+          if (available.has("file_glob_search")) {
+            const pattern = dir === "." ? "**/*" : `${dir}/**/*`;
+            const output = await executePacketTool("file_glob_search", {
+              pattern,
+            });
+            if (output !== undefined && packetReadUsable(output)) {
+              await readCandidates(parsePacketEntries(output, "."));
+            } else if (output !== undefined && !toolOutputFailed(output)) {
+              reasons.push(`file_glob_search ${pattern}: no results`);
+            }
+          }
+          if (
+            sections.length === 0 &&
+            available.has("ls") &&
+            packetCalls < 6
+          ) {
+            const output = await executePacketTool("ls", {
+              dirPath: dir,
+              limit: 5,
+            });
+            if (output !== undefined && packetReadUsable(output)) {
+              const entries = parsePacketEntries(output, dir);
+              await readCandidates(entries);
+              if (sections.length === 0 && packetCalls < 6) {
+                const subdirs = entries
+                  .filter(
+                    (entry) =>
+                      !isReadablePacketFile(entry) &&
+                      !packetCandidateBlocked(entry) &&
+                      !/\.[A-Za-z0-9]+$/.test(
+                        entry.split("/").pop() ?? "",
+                      ),
+                  )
+                  .sort(
+                    (a, b) =>
+                      scorePacketCandidate(b, scope.tokens, scope.dirs) -
+                      scorePacketCandidate(a, scope.tokens, scope.dirs),
+                  );
+                const subdir = subdirs[0];
+                if (subdir) {
+                  const subOutput = await executePacketTool("ls", {
+                    dirPath: subdir,
+                    limit: 5,
+                  });
+                  if (subOutput !== undefined && packetReadUsable(subOutput)) {
+                    await readCandidates(parsePacketEntries(subOutput, subdir));
+                  }
+                }
+              }
+            } else if (output !== undefined && !toolOutputFailed(output)) {
+              reasons.push(`ls ${dir}: no entries`);
+            }
+          }
+          if (
+            sections.length === 0 &&
+            !available.has("file_glob_search") &&
+            !available.has("ls") &&
+            available.has("grep_search") &&
+            packetCalls < 6
+          ) {
+            const query = [...scope.tokens][0];
+            if (query) {
+              const output = await executePacketTool("grep_search", { query });
+              if (output !== undefined && packetReadUsable(output)) {
+                const candidates = [
+                  ...output.matchAll(
+                    /\b([A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)+)(?::\d+)?\b/g,
+                  ),
+                ].map((match) => match[1]);
+                await readCandidates(candidates);
+              }
+            }
+          }
+        }
+      }
+
+      if (sections.length === 0 && scopedPool.length < pool.length) {
+        await readCandidates(pool.filter((value) => !inScope(value)));
+      }
+      if (sections.length === 0) {
+        const scopeText = scope.dirs.length
+          ? `scope ${scope.dirs.join(", ")}`
+          : scope.files.length
+            ? `relevant files ${scope.files.join(", ")}`
+            : "workspace listing";
+        const detail = reasons.length
+          ? reasons.slice(0, 4).join("; ")
+          : "no readable file candidates were found";
+        const searchedText = searchedTools.size
+          ? `; searched with ${[...searchedTools].join(", ")}${searchedCandidates.length ? ` yielding candidates ${searchedCandidates.slice(0, 4).join(", ")}` : " yielding no readable candidate"}`
+          : "";
+        const reason = `Bounded evidence packet could not gather readable file evidence from ${scopeText}: ${detail}${searchedText}. No findings were guessed.`;
+        this.finish(
+          state,
+          snapshot,
+          "blocked",
+          evidenceBlockedResult(reason, [...filesRead]),
+          reason,
+        );
+        return false;
+      }
+      const writeMode = this.deps.mode === "write";
+      messages.push({
+        role: "user",
+        content:
+          `Evidence packet gathered deterministically because no file content had been inspected yet. ` +
+          `Cite only packet/inspected paths below, with exact path and line numbers from the packet. Do not cite any other path. ` +
+          (writeMode
+            ? "Continue the task with the available tools, using only this inspected evidence for file claims."
+            : "Call submit_result now with a short summary, one or two findings, filesRead only from the packet files, and blockers empty if completed.") +
+          `\n\nPacket files: ${packetFiles.join(", ")}\n\n${sections.join("\n\n")}`,
+      });
+      if (!writeMode) {
+        submitOnlyAnnounced = true;
+        toolSteps = Math.max(toolSteps, submitAfter);
+      }
+      this.emit(snapshot);
+      return true;
+    };
 
     try {
       for (let step = 0; step < maxSteps; step++) {
@@ -1315,20 +2187,23 @@ export class SubagentOrchestrator {
         // the only tool offered is submit_result, so the worker must
         // finish typed with the evidence it already gathered.
         const allocatedTokens = worker.fleet?.context?.allocatedTokens ?? 0;
-        const submitOnly = shouldSubmitOnly({
-          toolSteps,
-          submitAfter,
-          contextTokens: worker.contextTokens,
-          maxContextTokens:
-            allocatedTokens > 0
-              ? Math.min(
-                  this.deps.maxContextTokens ?? allocatedTokens,
-                  allocatedTokens,
-                )
-              : this.deps.maxContextTokens,
-          step,
-          maxSteps,
-        });
+        const evidencePhase = evidenceRequired && evidenceToolCalls === 0;
+        const submitOnly =
+          !evidencePhase &&
+          shouldSubmitOnly({
+            toolSteps,
+            submitAfter,
+            contextTokens: worker.contextTokens,
+            maxContextTokens:
+              allocatedTokens > 0
+                ? Math.min(
+                    this.deps.maxContextTokens ?? allocatedTokens,
+                    allocatedTokens,
+                  )
+                : this.deps.maxContextTokens,
+            step,
+            maxSteps,
+          });
         if (submitOnly && !submitOnlyAnnounced) {
           submitOnlyAnnounced = true;
           messages.push({
@@ -1342,15 +2217,18 @@ export class SubagentOrchestrator {
         }
         let turn: CollectedTurn;
         try {
+          const allowlist = this.deps.toolAllowlist ?? WORKER_TOOL_ALLOWLIST;
           turn = await collectTurn(
             state.llm,
             messages,
             submitOnly
               ? [submitResultTool]
-              : requiresFileEvidence(state.task.prompt) &&
-                  evidenceToolCalls === 0
+              : evidencePhase
                 ? tools.filter(
-                    (tool) => tool.function.name !== SUBMIT_RESULT_TOOL_NAME,
+                    (tool) =>
+                      (EVIDENCE_TOOL_NAMES as readonly string[]).includes(
+                        tool.function.name,
+                      ) && allowlist.includes(tool.function.name),
                   )
                 : tools,
             state.controller.signal,
@@ -1360,12 +2238,24 @@ export class SubagentOrchestrator {
                   allocatedTokens: worker.fleet.context.allocatedTokens,
                 }
               : undefined,
+            evidencePhase || submitOnly,
           );
         } catch (error) {
           const message =
             error instanceof Error ? error.message : String(error);
           const invalidToolCall =
             /invalid tool call|unexpected end of JSON/i.test(message);
+          if (
+            invalidToolCall &&
+            needsEvidenceRead() &&
+            !packetAttempted &&
+            !state.controller.signal.aborted
+          ) {
+            if (!(await runEvidencePacket())) {
+              return;
+            }
+            continue;
+          }
           if (
             invalidToolCall &&
             repairTurns < 1 &&
@@ -1434,6 +2324,30 @@ export class SubagentOrchestrator {
           worker.toolsCalled.push(SUBMIT_RESULT_TOOL_NAME);
           const parsed = parseWorkerResult(parseToolArgs(submit.arguments));
           if (
+            needsEvidenceRead() &&
+            !packetAttempted &&
+            (!parsed.ok ||
+              parsed.result.status === "completed" ||
+              searchedTools.size > 0)
+          ) {
+            messages.push(
+              {
+                role: "assistant",
+                content: turn.text,
+                toolCalls: turn.toolCalls.map(toDelta),
+              },
+              {
+                role: "tool",
+                toolCallId: submit.id,
+                content: EVIDENCE_REPAIR_MESSAGE,
+              },
+            );
+            if (!(await runEvidencePacket())) {
+              return;
+            }
+            continue;
+          }
+          if (
             parsed.ok &&
             !resultMeetsTaskTerms(state.task.prompt, parsed.result) &&
             repairTurns < 2
@@ -1457,32 +2371,33 @@ export class SubagentOrchestrator {
             this.emit(snapshot);
             continue;
           }
-          if (parsed.ok && requiresFileEvidence(state.task.prompt) && evidenceToolCalls === 0) {
-            worker.validationFailures++;
-            if (repairTurns >= 2) {
-              this.finish(state, snapshot, "blocked", evidenceBlockedResult(), "Exact file evidence required but no files were inspected.");
-              return;
-            }
-            repairTurns++;
-            submitOnlyAnnounced = false;
-            toolSteps = Math.min(toolSteps, Math.max(0, submitAfter - 1));
-            messages.push(
-              { role: "assistant", content: turn.text, toolCalls: turn.toolCalls.map(toDelta) },
-              { role: "tool", toolCallId: submit.id, content: EVIDENCE_REPAIR_MESSAGE },
-            );
-            this.emit(snapshot);
-            continue;
-          }
           if (parsed.ok) {
             const validated = await this.validateEvidence(
               state,
               parsed.result,
               accessedPaths,
               filesRead,
+              inspectedRanges,
               evidenceToolCalls,
+              evidenceCitationRepairAttempted,
             );
             if (state.controller.signal.aborted) {
               throw new WorkerAborted();
+            }
+            if (shouldRepairCitation(parsed.result, validated)) {
+              messages.push(
+                {
+                  role: "assistant",
+                  content: turn.text,
+                  toolCalls: turn.toolCalls.map(toDelta),
+                },
+                {
+                  role: "tool",
+                  toolCallId: submit.id,
+                  content: beginCitationRepair(),
+                },
+              );
+              continue;
             }
             if (validated.status === "completed") {
               await this.deps.onWorkerCompleted?.(worker);
@@ -1528,12 +2443,16 @@ export class SubagentOrchestrator {
                 normalized,
                 accessedPaths,
                 filesRead,
+                inspectedRanges,
                 evidenceToolCalls,
+                evidenceCitationRepairAttempted,
               );
               if (state.controller.signal.aborted) {
                 throw new WorkerAborted();
               }
-              await this.deps.onWorkerCompleted?.(worker);
+              if (validated.status === "completed") {
+                await this.deps.onWorkerCompleted?.(worker);
+              }
               if (state.controller.signal.aborted) {
                 throw new WorkerAborted();
               }
@@ -1574,6 +2493,19 @@ export class SubagentOrchestrator {
           const candidate = extractJsonObject(turn.text);
           const parsed = parseWorkerResult(candidate);
           if (
+            needsEvidenceRead() &&
+            !packetAttempted &&
+            (!parsed.ok ||
+              parsed.result.status === "completed" ||
+              searchedTools.size > 0)
+          ) {
+            messages.push({ role: "assistant", content: turn.text });
+            if (!(await runEvidencePacket())) {
+              return;
+            }
+            continue;
+          }
+          if (
             parsed.ok &&
             !resultMeetsTaskTerms(state.task.prompt, parsed.result) &&
             repairTurns < 2
@@ -1592,32 +2524,25 @@ export class SubagentOrchestrator {
             this.emit(snapshot);
             continue;
           }
-          if (parsed.ok && requiresFileEvidence(state.task.prompt) && evidenceToolCalls === 0) {
-            worker.validationFailures++;
-            if (repairTurns >= 2) {
-              this.finish(state, snapshot, "blocked", evidenceBlockedResult(), "Exact file evidence required but no files were inspected.");
-              return;
-            }
-            repairTurns++;
-            submitOnlyAnnounced = false;
-            toolSteps = Math.min(toolSteps, Math.max(0, submitAfter - 1));
-            messages.push(
-              { role: "assistant", content: turn.text },
-              { role: "user", content: EVIDENCE_REPAIR_MESSAGE },
-            );
-            this.emit(snapshot);
-            continue;
-          }
           if (parsed.ok) {
             const validated = await this.validateEvidence(
               state,
               parsed.result,
               accessedPaths,
               filesRead,
+              inspectedRanges,
               evidenceToolCalls,
+              evidenceCitationRepairAttempted,
             );
             if (state.controller.signal.aborted) {
               throw new WorkerAborted();
+            }
+            if (shouldRepairCitation(parsed.result, validated)) {
+              messages.push(
+                { role: "assistant", content: turn.text },
+                { role: "user", content: beginCitationRepair() },
+              );
+              continue;
             }
             if (validated.status === "completed") {
               await this.deps.onWorkerCompleted?.(worker);
@@ -1630,10 +2555,9 @@ export class SubagentOrchestrator {
           }
           worker.validationFailures++;
           if (repairTurns >= 2) {
-            const normalized = normalizeProseWorkerResult(
-              turn.text,
-              [...filesRead],
-            );
+            const normalized = normalizeProseWorkerResult(turn.text, [
+              ...filesRead,
+            ]);
             if (
               normalized &&
               !resultMeetsTaskTerms(state.task.prompt, normalized) &&
@@ -1658,12 +2582,16 @@ export class SubagentOrchestrator {
                 normalized,
                 accessedPaths,
                 filesRead,
+                inspectedRanges,
                 evidenceToolCalls,
+                evidenceCitationRepairAttempted,
               );
               if (state.controller.signal.aborted) {
                 throw new WorkerAborted();
               }
-              await this.deps.onWorkerCompleted?.(worker);
+              if (validated.status === "completed") {
+                await this.deps.onWorkerCompleted?.(worker);
+              }
               if (state.controller.signal.aborted) {
                 throw new WorkerAborted();
               }
@@ -1702,7 +2630,11 @@ export class SubagentOrchestrator {
           content: turn.text,
           toolCalls: workCalls.map(toDelta),
         });
-        const remainingToolCalls = Math.max(0, submitAfter - toolSteps);
+        const reservePacketCalls = evidencePhase && !packetAttempted ? 2 : 0;
+        const remainingToolCalls = Math.max(
+          0,
+          submitAfter - toolSteps - reservePacketCalls,
+        );
         for (const [callIndex, call] of workCalls.entries()) {
           if (state.controller.signal.aborted) {
             throw new WorkerAborted();
@@ -1716,104 +2648,10 @@ export class SubagentOrchestrator {
             });
             continue;
           }
-          const args = parseToolArgs(call.arguments);
-          const callSignature = `${call.name}:${JSON.stringify(args)}`;
-          if (executedCalls.has(callSignature)) {
-            messages.push({
-              role: "tool",
-              toolCallId: call.id,
-              content:
-                "Already executed in this run; the earlier result above is the evidence. Do not repeat reads. Submit your result now.",
-            });
-            continue;
-          }
-          executedCalls.add(callSignature);
-          worker.toolsCalled.push(call.name);
-          let output: string;
-          const allowlist = this.deps.toolAllowlist ?? WORKER_TOOL_ALLOWLIST;
-          if (!allowlist.includes(call.name)) {
-            output = `Blocked: tool "${call.name}" is not available to this worker. Allowed tools: ${allowlist.join(", ")}, ${SUBMIT_RESULT_TOOL_NAME}. Record this as a blocker if it prevents the task.`;
-          } else {
-            // Journal the operation before execution so a crash
-            // leaves an unresolved record that classifies as
-            // manual review instead of being blindly retried.
-            // Write-ahead guarantee (Phase C): if recording the
-            // operation fails, the tool is NEVER executed. The
-            // worker gets a clear persistence error instead, so
-            // no side effect can happen without durable evidence.
-            // Without a journal (Phase A/B) behavior is unchanged.
-            let operation:
-              ReturnType<WorkerJournal["recordOperation"]> | undefined;
-            let journalError: string | undefined;
-            if (this.deps.journal) {
-              try {
-                operation = this.deps.journal.recordOperation({
-                  runId: state.runSnapshot?.runId ?? "",
-                  workerId: worker.workerId,
-                  attempt: this.deps.attempt ?? 1,
-                  tool: call.name,
-                  args,
-                });
-              } catch (error) {
-                journalError =
-                  error instanceof Error ? error.message : String(error);
-              }
-            }
-            if (journalError !== undefined) {
-              output = `Tool error: journal persistence failed (${redactSecrets(journalError).slice(0, 500)}). Tool "${call.name}" was not executed, because Phase C requires a durable write-ahead record before any tool runs. Record this as a blocker and submit your result.`;
-            } else
-              try {
-                // Race the tool: a non-cooperative IDE operation that
-                // ignores the signal cannot block cancel or timeout,
-                // and its late result never reaches the model.
-                output = await raceAbort(
-                  this.deps.executeTool(
-                    call.name,
-                    args,
-                    state.controller.signal,
-                  ),
-                  state.controller.signal,
-                );
-                if (operation) {
-                  try {
-                    this.deps.journal?.finishOperation(operation, true);
-                  } catch {
-                    // Degraded health is reported on next emit.
-                  }
-                }
-                if (state.controller.signal.aborted) {
-                  throw new WorkerAborted();
-                }
-                if (
-                  !output.startsWith("Blocked:") &&
-                  !output.startsWith("Tool error:")
-                ) {
-                  if (["ls", "grep_search", "file_glob_search", "read_file", "read_file_range"].includes(call.name)) {
-                    evidenceToolCalls++;
-                  }
-                  const filepath =
-                    typeof args.filepath === "string"
-                      ? args.filepath
-                      : undefined;
-                  const dirPath =
-                    typeof args.dirPath === "string" ? args.dirPath : undefined;
-                  if (filepath) {
-                    accessedPaths.add(filepath);
-                    if (call.name.startsWith("read_file")) {
-                      filesRead.add(filepath);
-                    }
-                  }
-                  if (dirPath) {
-                    accessedPaths.add(dirPath);
-                  }
-                }
-              } catch (error) {
-                if (state.controller.signal.aborted) {
-                  throw new WorkerAborted();
-                }
-                output = `Tool error: ${redactSecrets(error instanceof Error ? error.message : String(error)).slice(0, 1000)}`;
-              }
-          }
+          const output = await executeWorkerTool(
+            call.name,
+            parseToolArgs(call.arguments),
+          );
           messages.push({
             role: "tool",
             toolCallId: call.id,
@@ -1824,6 +2662,16 @@ export class SubagentOrchestrator {
           });
         }
         toolSteps += Math.min(workCalls.length, remainingToolCalls);
+        if (
+          needsEvidenceRead() &&
+          !packetAttempted &&
+          (evidenceToolCalls === 0 || toolSteps >= submitAfter)
+        ) {
+          if (!(await runEvidencePacket())) {
+            return;
+          }
+          continue;
+        }
         this.emit(snapshot);
       }
 
@@ -1876,34 +2724,51 @@ export class SubagentOrchestrator {
   /**
    * Mark each evidence location verified only when the file was
    * actually accessed during this run and, when a verifier is wired,
-   * the cited line exists. Unverified locations stay in the result,
-   * clearly flagged, with a blocker note, never presented as
-   * confirmed findings. filesRead is replaced with files actually
-   * accessed, not the model claim.
+   * the cited line exists. For evidence-required tasks, unverified
+   * locations are stripped and never presented as confirmed; when no
+   * verified finding remains after the citation repair turn, inspected
+   * files yield a truthful no-concrete-finding result. filesRead is
+   * replaced with files actually accessed, not the model claim.
    */
   private async validateEvidence(
     state: WorkerState,
     result: WorkerResult,
     accessedPaths: Set<string>,
     filesRead: Set<string>,
+    inspectedRanges: Map<string, [number, number][]>,
     evidenceToolCalls = accessedPaths.size,
+    citationRepairAttempted = false,
   ): Promise<WorkerResult> {
-    if (requiresFileEvidence(state.task.prompt) && evidenceToolCalls === 0) {
-      return evidenceBlockedResult();
+    if (
+      requiresFileEvidence(state.task.prompt) &&
+      evidenceToolCalls === 0 &&
+      result.status === "completed"
+    ) {
+      return evidenceBlockedResult(undefined, [...filesRead]);
     }
     const normalize = (value: string) =>
-      value.replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/$/, "");
-    const accessed = [...accessedPaths].map(normalize);
+      value
+        .replace(/^file:\/\//, "")
+        .replace(/\\/g, "/")
+        .replace(/^\.\//, "")
+        .replace(/\/$/, "");
+    const accessed = [...inspectedRanges.entries()].map(
+      ([path, ranges]) => ({ path: normalize(path), ranges }),
+    );
     let unverified = 0;
+    let totalEvidence = 0;
     for (const finding of result.findings) {
       for (const evidence of finding.evidence) {
+        totalEvidence++;
         const cited = normalize(evidence.path);
         const wasAccessed = accessed.some(
-          (path) =>
-            path === cited ||
-            cited.endsWith(`/${path}`) ||
-            path.endsWith(`/${cited}`) ||
-            cited.startsWith(`${path}/`),
+          ({ path, ranges }) =>
+path === cited &&
+            (evidence.line === undefined ||
+              ranges.some(
+                ([start, end]) =>
+                  evidence.line! >= start && evidence.line! <= end,
+              )),
         );
         let lineOk = true;
         if (wasAccessed && this.deps.verifyEvidenceFile) {
@@ -1929,6 +2794,56 @@ export class SubagentOrchestrator {
       }
     }
     result.filesRead = [...filesRead];
+    if (
+      requiresFileEvidence(state.task.prompt) &&
+      result.status === "completed"
+    ) {
+      const verifiedFindings = result.findings
+        .filter((finding) => /[A-Za-z0-9]/.test(finding.claim))
+        .map((finding) => ({
+          ...finding,
+          evidence: finding.evidence.filter(
+            (evidence) => evidence.verified === true,
+          ),
+        }))
+        .filter((finding) => finding.evidence.length > 0);
+      if (verifiedFindings.length > 0) {
+        result.findings = verifiedFindings;
+        result.blockers = [];
+        return result;
+      }
+      if (filesRead.size > 0 && citationRepairAttempted) {
+        const inspected = [...filesRead];
+        return {
+          ...result,
+          status: "completed",
+          summary:
+            `Inspected ${inspected.slice(0, 4).join(", ")}` +
+            `${inspected.length > 4 ? ` and ${inspected.length - 4} more file(s)` : ""}: ` +
+            "no concrete finding was verified from the submitted evidence, so unverified locations were discarded.",
+          findings: [
+            {
+              claim:
+                "No concrete finding was verified from the inspected files.",
+              evidence: inspected.slice(0, 6).map((path) => ({
+                path,
+                observation:
+                  "Worker inspected this file during the run; no concrete finding from it was verified.",
+                verified: true,
+              })),
+            },
+          ],
+          filesRead: inspected,
+          blockers: [],
+        };
+      }
+      return evidenceBlockedResult(
+        totalEvidence === 0
+          ? "Exact file evidence was required, but the submitted result contained no verified evidence. No findings were accepted."
+          : `Exact file evidence was required, but the submitted result contained ${unverified} unverified evidence location(s) not confirmed against files accessed in this run. No findings were accepted.`,
+        [...filesRead],
+      );
+    }
     if (unverified > 0) {
       result.blockers = [
         ...result.blockers,

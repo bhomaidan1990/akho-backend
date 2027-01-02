@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { dedupeSshDuplicates, markTunnelModels } from "./sshModelDedupe";
+import { dedupeLocalDuplicates, dedupeSshDuplicates, markTunnelModels } from "./sshModelDedupe";
 
 const model = (over: Record<string, unknown>) =>
   ({
@@ -112,5 +112,56 @@ describe("duplicate model name across local and SSH", () => {
     expect(result[1].origin).toBe("ssh");
     expect(result[1].knownContextLength).toBe(131072);
     expect(result[1].completionOptions?.maxTokens).toBe(4096);
+  });
+});
+
+describe("dedupeLocalDuplicates", () => {
+  it("collapses old openai loopback into meaningful local identity", () => {
+    const old = model({
+      providerName: "openai",
+      model: "example-1-2b-ctx32768-p1-cuda0-r1",
+      title: "Local-OpenAI",
+      apiBase: "http://127.0.0.1:8888/v1",
+      origin: "local",
+      roles: ["chat", "edit"],
+    });
+    const current = model({
+      providerName: "llamarack",
+      model: "example-1-2b-ctx32768-p1-cuda0-r1",
+      title: "Example 1.2B CUDA0 32K replica 1",
+      apiBase: "http://llamarack:8000/v1",
+      origin: "local",
+      roles: ["chat"],
+      modelIdentity: {
+        id: "model:v1:llamarack:local::example-r1",
+        upstreamId: "example-1-2b-ctx32768-p1-cuda0-r1",
+        displayName: "Example 1.2B CUDA0 32K replica 1",
+        publishable: true,
+        legacyAliases: ["example-1-2b-ctx32768-p1-cuda0-r1"],
+        metadata: {},
+      },
+    });
+    const replica2 = model({
+      providerName: "llamarack",
+      model: "example-1-2b-ctx32768-p1-cuda0-r2",
+      title: "Example 1.2B CUDA0 32K replica 2",
+      apiBase: "http://llamarack:8000/v1",
+      origin: "local",
+    });
+    const ssh = model({
+      providerName: "llamarack",
+      model: "example-1-2b-ctx32768-p1-cuda0-r1",
+      title: "Example 1.2B CUDA0 32K replica 1",
+      apiBase: "http://127.0.0.1:18250/v1",
+      origin: "ssh",
+      originName: "gpu-box",
+    });
+    const result = dedupeLocalDuplicates([old, current, replica2, ssh] as never[]) as unknown as any[];
+    expect(result).toHaveLength(3);
+    expect(result[0].providerName).toBe("llamarack");
+    expect(result[0].title).toContain("replica 1");
+    expect(result[0].modelIdentity.legacyAliases).toContain("Local-OpenAI");
+    expect(result[0].roles).toEqual(expect.arrayContaining(["chat", "edit"]));
+    expect(result.some((m) => m.origin === "ssh")).toBe(true);
   });
 });

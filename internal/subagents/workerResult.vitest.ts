@@ -113,6 +113,22 @@ describe("parseWorkerResult", () => {
     }
   });
 
+  it("never reports blocked prose or blockers as completed", () => {
+    const prose = normalizeProseWorkerResult(
+      "Blocked: exact file evidence was required, but no read tool ran in this worker, so no findings were accepted.",
+    );
+    expect(prose?.status).toBe("blocked");
+    expect(prose?.findings).toEqual([]);
+    const parsed = parseWorkerResult({
+      summary: "Blocked: evidence unavailable for this task",
+      findings: [{ claim: "guessed", evidence: [] }],
+      filesRead: [],
+      blockers: ["evidence unavailable"],
+    });
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) expect(parsed.result.status).toBe("blocked");
+  });
+
   it("rejects non-objects", () => {
     expect(parseWorkerResult("prose").ok).toBe(false);
     expect(parseWorkerResult(undefined).ok).toBe(false);
@@ -322,6 +338,8 @@ describe("fleet provenance and tailscale blockers in snapshots", () => {
       endpointId: "ssh:gpu-box:ollama:http%3A%2F%2F127.0.0.1%3A18100",
       deviceId: "gpu0",
       modelId: "model-a",
+      modelIdentityId:
+        "model:v1:llamarack:ssh:gpu-box:model-a",
       modelTitle: "model-a",
       task: "Trace a fully",
       status: "blocked",
@@ -373,6 +391,8 @@ describe("fleet provenance and tailscale blockers in snapshots", () => {
       origin: "ssh",
       deviceId: "gpu0",
       modelId: "model-a",
+      modelIdentityId:
+        "model:v1:llamarack:ssh:gpu-box:model-a",
       task: "Trace a fully",
       status: "blocked",
       blocker: "evidence unavailable",
@@ -491,5 +511,85 @@ describe("worker fleet context allocation", () => {
     expect(ctx.queued).toBe(true);
     expect(ctx.queueReason).toContain("1 measured slots");
     expect(ctx.evidence?.measuredSlots).toBe(1);
+  });
+});
+
+describe("unloaded model VRAM admission", () => {
+  it("queues an unloaded candidate whose weights plus KV exceed free VRAM beside resident models", () => {
+    const unloaded = allocateWorkerFleetContext({
+      endpointId: "ep",
+      deviceId: "gpu0",
+      modelId: "large",
+      workerId: "docs",
+      runId: "run",
+      provider: "llamarack",
+      trainedContextTokens: 262144,
+      vramTotalMiB: 20475,
+      vramFreeMiB: 17670,
+      modelWeightsMiB: 19000,
+      kvCacheBytesPerToken: 65536,
+      parallelSlots: 1,
+      activeSlots: 0,
+    });
+    expect(unloaded.allocatedTokens).toBe(32768);
+    expect(unloaded.evidence?.measuredSlots).toBe(0);
+    expect(unloaded.queued).toBe(true);
+    const resident = allocateWorkerFleetContext({
+      endpointId: "ep",
+      deviceId: "gpu0",
+      modelId: "small",
+      workerId: "frontend",
+      runId: "run",
+      provider: "llamarack",
+      trainedContextTokens: 32768,
+      loadedContextTokens: 32768,
+      vramTotalMiB: 20475,
+      vramFreeMiB: 17670,
+      modelWeightsMiB: 1200,
+      kvCacheBytesPerToken: 32768,
+      parallelSlots: 1,
+      activeSlots: 0,
+    });
+    expect(resident.evidence?.measuredSlots).toBe(1);
+  });
+  it("parses a partial snapshot with string synthesis and typed synthesisState", () => {
+    const snapshot = parseWorkerRunSnapshot(
+      JSON.stringify({
+        runId: "run-1",
+        sessionId: "s1",
+        toolCallId: "t1",
+        createdAt: 1,
+        status: "partial",
+        synthesis: "partial synthesis text",
+        synthesisState: {
+          status: "partial",
+          objective: "Review",
+          totals: {
+            contextTokens: 0,
+            toolCalls: 0,
+            tokens: 0,
+            wallMs: 0,
+            repairTurns: 0,
+          },
+          subtasks: [
+            { id: "a", status: "completed", attempt: 1, repairTurns: 0 },
+            {
+              id: "b",
+              status: "failed",
+              attempt: 1,
+              repairTurns: 0,
+              blockers: ["insufficient usable VRAM"],
+            },
+          ],
+        },
+        workersStarted: 2,
+        workers: [],
+      }),
+    );
+    expect(snapshot?.status).toBe("partial");
+    expect(snapshot?.synthesis).toBe("partial synthesis text");
+    expect(snapshot?.synthesisState?.subtasks[1].blockers).toEqual([
+      "insufficient usable VRAM",
+    ]);
   });
 });

@@ -13,8 +13,8 @@ import {
   sshEndpoint,
   tailscaleApprovalUrl,
   validateSsh,
-  watchOllamaSsh,
-} from "../main/ollamaSsh.ts";
+  watchInferenceSsh,
+} from "../main/inferenceSsh.ts";
 import {
   appConfigYaml,
   harvestCustomModels,
@@ -132,13 +132,13 @@ test(
     const upPort = server.address().port;
     const models = async (url) => (url === sshEndpoint(upPort) ? ["m1"] : null);
     const states = { up: [], down: [] };
-    const up = watchOllamaSsh(
+    const up = watchInferenceSsh(
       { mode: "existing", localPort: upPort },
       new Set(),
       models,
       (status) => states.up.push(status.state),
     );
-    const down = watchOllamaSsh(
+    const down = watchInferenceSsh(
       { mode: "existing", localPort: 9 },
       new Set(),
       models,
@@ -238,7 +238,7 @@ test(
     });
     const ready = Promise.withResolvers();
     let args;
-    const tunnel = watchOllamaSsh(
+    const tunnel = watchInferenceSsh(
       gpu,
       new Set([11434]),
       async () => ["qwen"],
@@ -285,8 +285,8 @@ test(
     const ready = Promise.withResolvers();
     const models = t.mock.fn(async () => ["qwen"]);
     models.mock.mockImplementationOnce(async () => null);
-    const tunnel = watchOllamaSsh(
-      { ...gpu, remotePort: 11435, startOllama: true },
+    const tunnel = watchInferenceSsh(
+      { ...gpu, remotePort: 11435, provider: "ollama", startOllama: true },
       new Set([11434]),
       models,
       (status) => {
@@ -327,7 +327,7 @@ test("overlapping SSH test clicks share one probe", async (t) => {
   const slow = Promise.withResolvers();
   const models = t.mock.fn(() => slow.promise);
   models.mock.mockImplementationOnce(async () => ["qwen"]);
-  const tunnel = watchOllamaSsh(
+  const tunnel = watchInferenceSsh(
     { mode: "existing", localPort: server.address().port },
     new Set(),
     models,
@@ -354,7 +354,7 @@ test(
   { timeout: 15000 },
   async (t) => {
     const launched = Promise.withResolvers();
-    const tunnel = watchOllamaSsh(
+    const tunnel = watchInferenceSsh(
       gpu,
       new Set(),
       async () => null,
@@ -385,7 +385,7 @@ test("manual conflicts never switch ports and existing tunnels never launch SSH"
   const launch = t.mock.fn();
   const check = async (ssh) => {
     const ready = Promise.withResolvers();
-    const tunnel = watchOllamaSsh(
+    const tunnel = watchInferenceSsh(
       ssh,
       new Set(),
       async (url) => (url === sshEndpoint(localPort) ? [] : null),
@@ -1184,8 +1184,9 @@ test("app config honors a migrated secretRef on a provider", async () => {
 });
 
 test("cleanSshTitle migrates combined machine+model label, preserves user rename", async () => {
-  const { cleanSshTitle } =
-    await import("../main/providerSettings.ts").catch(() => ({}));
+  const { cleanSshTitle } = await import("../main/providerSettings.ts").catch(
+    () => ({}),
+  );
   if (!cleanSshTitle) return; // TS source import covered by build in CI
   assert.equal(
     cleanSshTitle("Jetson Mistral", ["mistral-5-nano:latest"]),
@@ -1271,7 +1272,7 @@ async function waitForStatus(tunnel, predicate, timeoutMs = 2000) {
 
 test("SSH Tailscale auth check fails visibly instead of retrying forever", async (t) => {
   let launches = 0;
-  const tunnel = watchOllamaSsh(
+  const tunnel = watchInferenceSsh(
     gpu,
     new Set(),
     async () => null,
@@ -1322,7 +1323,7 @@ test("SSH Tailscale approval URL is exposed validated, raw stderr hidden", async
     undefined,
   );
   let child;
-  const tunnel = watchOllamaSsh(
+  const tunnel = watchInferenceSsh(
     gpu,
     new Set(),
     async () => null,
@@ -1355,7 +1356,7 @@ test("SSH Tailscale approval URL is exposed validated, raw stderr hidden", async
 });
 
 test("SSH permission denied and silent timeout are classified", async (t) => {
-  const denied = watchOllamaSsh(
+  const denied = watchInferenceSsh(
     gpu,
     new Set(),
     async () => null,
@@ -1380,7 +1381,7 @@ test("SSH permission denied and silent timeout are classified", async (t) => {
   );
 
   let killed = false;
-  const silent = watchOllamaSsh(
+  const silent = watchInferenceSsh(
     gpu,
     new Set(),
     async () => null,
@@ -1397,7 +1398,7 @@ test("SSH permission denied and silent timeout are classified", async (t) => {
 
 test("disconnect during SSH connecting cleans up and retry can succeed", async (t) => {
   let killed = false;
-  const first = watchOllamaSsh(
+  const first = watchInferenceSsh(
     gpu,
     new Set(),
     async () => null,
@@ -1411,7 +1412,7 @@ test("disconnect during SSH connecting cleans up and retry can succeed", async (
 
   const server = createServer((socket) => socket.end());
   t.after(() => server.close());
-  const retry = watchOllamaSsh(
+  const retry = watchInferenceSsh(
     gpu,
     new Set(),
     async () => ["qwen"],
@@ -1434,7 +1435,7 @@ test("Ollama probe timeout is offline, distinct from SSH auth failure", async (t
   const server = createServer((socket) => socket.end());
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   t.after(() => server.close());
-  const tunnel = watchOllamaSsh(
+  const tunnel = watchInferenceSsh(
     { mode: "existing", localPort: server.address().port },
     new Set(),
     () => new Promise(() => {}),
@@ -1449,11 +1450,35 @@ test("Ollama probe timeout is offline, distinct from SSH auth failure", async (t
 
 test("default route is LlamaRack autodetect, Ollama only when explicitly configured", () => {
   const { store } = tempStore(true);
-  const models = parseYaml(appConfigYaml([], store, "http://host.docker.internal:11434")).models;
-  assert.equal(models.some((m) => m.provider === "ollama"), false);
-  assert.deepEqual(models.filter((m) => m.provider === "llamarack").map((m) => m.model), ["AUTODETECT"]);
-  const explicit = parseYaml(appConfigYaml([{ id: "o1", provider: "ollama", title: "Legacy", models: [], apiBase: "http://127.0.0.1:11434" }], store)).models;
-  assert.equal(explicit.some((m) => m.provider === "ollama"), true);
+  const models = parseYaml(
+    appConfigYaml([], store, "http://host.docker.internal:11434"),
+  ).models;
+  assert.equal(
+    models.some((m) => m.provider === "ollama"),
+    false,
+  );
+  assert.deepEqual(
+    models.filter((m) => m.provider === "llamarack").map((m) => m.model),
+    ["AUTODETECT"],
+  );
+  const explicit = parseYaml(
+    appConfigYaml(
+      [
+        {
+          id: "o1",
+          provider: "ollama",
+          title: "Legacy",
+          models: [],
+          apiBase: "http://127.0.0.1:11434",
+        },
+      ],
+      store,
+    ),
+  ).models;
+  assert.equal(
+    explicit.some((m) => m.provider === "ollama"),
+    true,
+  );
 });
 
 test("default LlamaRack entry consumes AKHO_LLAMARACK_URL and secret reference only", () => {
@@ -1467,7 +1492,10 @@ test("default LlamaRack entry consumes AKHO_LLAMARACK_URL and secret reference o
     const models = parseYaml(yaml).models;
     assert.equal(models[0].provider, "llamarack");
     assert.equal(models[0].apiBase, "http://rack:9000/v1/");
-    assert.equal(models[0].apiKey, "${{ secrets.LLAMARACK_INFERENCE_API_KEY }}");
+    assert.equal(
+      models[0].apiKey,
+      "${{ secrets.LLAMARACK_INFERENCE_API_KEY }}",
+    );
     assert.ok(!yaml.includes("env-secret-value"));
   } finally {
     if (prevUrl === undefined) delete process.env.AKHO_LLAMARACK_URL;
@@ -1477,9 +1505,166 @@ test("default LlamaRack entry consumes AKHO_LLAMARACK_URL and secret reference o
   }
 });
 
+test("default LlamaRack route is explicit local and survives harvest regeneration", () => {
+  const { store } = tempStore(true);
+  const prevUrl = process.env.AKHO_LLAMARACK_URL;
+  process.env.AKHO_LLAMARACK_URL = "http://llamarack:8000/v1";
+  try {
+    const yaml = appConfigYaml([], store);
+    const models = parseYaml(yaml).models;
+    assert.equal(models[0].provider, "llamarack");
+    assert.equal(models[0].model, "AUTODETECT");
+    assert.equal(models[0].origin, "local");
+    const harvested = harvestCustomModels(yaml, [], undefined, store);
+    const regenerated = parseYaml(
+      appConfigYaml([], store, undefined, harvested),
+    ).models;
+    assert.deepEqual(
+      regenerated
+        .filter((m) => m.provider === "llamarack")
+        .map((m) => [m.model, m.origin]),
+      [["AUTODETECT", "local"]],
+    );
+    const storedDefault = parseYaml(
+      appConfigYaml(
+        [
+          {
+            id: "local1",
+            provider: "llamarack",
+            title: "LlamaRack",
+            models: [],
+            apiBase: "http://llamarack:8000/v1",
+          },
+        ],
+        store,
+      ),
+    ).models;
+    assert.equal(storedDefault[0].origin, "local");
+    const explicit = parseYaml(
+      appConfigYaml(
+        [
+          {
+            id: "r1",
+            provider: "llamarack",
+            title: "Remote rack",
+            models: [],
+            apiBase: "http://rack:9000/v1",
+          },
+        ],
+        store,
+      ),
+    ).models;
+    assert.equal(explicit[0].origin, undefined);
+  } finally {
+    if (prevUrl === undefined) delete process.env.AKHO_LLAMARACK_URL;
+    else process.env.AKHO_LLAMARACK_URL = prevUrl;
+  }
+});
+
 test("validateSsh generic provider, startOllama only for legacy", () => {
-  const gpu = { mode: "managed", host: "gpu-box", remotePort: 8888, autoConnect: false };
-  assert.equal(validateSsh({ ...gpu, provider: "llamarack", startOllama: true }).startOllama, false);
-  assert.equal(validateSsh({ ...gpu, provider: "ollama", startOllama: true }).startOllama, true);
-  assert.throws(() => validateSsh({ ...gpu, provider: "bogus" }), /provider must be/);
+  const gpu = {
+    mode: "managed",
+    host: "gpu-box",
+    remotePort: 8888,
+    autoConnect: false,
+  };
+  assert.equal(
+    validateSsh({ ...gpu, provider: "llamarack", startOllama: true })
+      .startOllama,
+    false,
+  );
+  assert.equal(
+    validateSsh({ ...gpu, provider: "ollama", startOllama: true }).startOllama,
+    true,
+  );
+  assert.equal(validateSsh({ ...gpu, startOllama: true }).startOllama, false);
+  assert.throws(
+    () => validateSsh({ ...gpu, provider: "bogus" }),
+    /provider must be/,
+  );
+});
+
+test("local LlamaRack loopback form saves, lists and generates backend endpoint with env secret ref", async () => {
+  const { store } = tempStore(true);
+  const prevUrl = process.env.AKHO_LLAMARACK_URL;
+  const prevKey = process.env.LLAMARACK_INFERENCE_API_KEY;
+  process.env.AKHO_LLAMARACK_URL = "http://llamarack:8000/v1";
+  process.env.LLAMARACK_INFERENCE_API_KEY = "env-secret-value";
+  try {
+    const saved = await saveProviderSettings(
+      [],
+      {
+        provider: "llama.cpp",
+        title: "This PC",
+        models: [],
+        apiBase: "http://127.0.0.1:8888/v1",
+      },
+      store,
+      () => "local1",
+      () => {},
+    );
+    assert.equal(saved.provider.provider, "llamarack");
+    assert.equal(saved.provider.apiBase, "http://llamarack:8000/v1");
+    assert.equal(
+      saved.provider.secretRef,
+      "${{ secrets.LLAMARACK_INFERENCE_API_KEY }}",
+    );
+    assert.equal(saved.hasKey, true);
+    const legacy = {
+      id: "legacy1",
+      provider: "llamarack",
+      title: "This PC",
+      models: ["slug-a"],
+      apiBase: "http://127.0.0.1:8888/v1",
+    };
+    const ui = toUiProviders([legacy], store);
+    assert.equal(ui[0].apiBase, "http://llamarack:8000/v1");
+    assert.equal(ui[0].hasKey, true);
+    assert.equal(ui[0].secretRef, undefined);
+    const models = parseYaml(appConfigYaml([legacy], store)).models;
+    assert.equal(models.length, 1);
+    assert.equal(models[0].provider, "llamarack");
+    assert.equal(models[0].apiBase, "http://llamarack:8000/v1");
+    assert.equal(models[0].origin, "local");
+    assert.equal(
+      models[0].apiKey,
+      "${{ secrets.LLAMARACK_INFERENCE_API_KEY }}",
+    );
+    assert.ok(!JSON.stringify(models).includes("env-secret-value"));
+  } finally {
+    if (prevUrl === undefined) delete process.env.AKHO_LLAMARACK_URL;
+    else process.env.AKHO_LLAMARACK_URL = prevUrl;
+    if (prevKey === undefined) delete process.env.LLAMARACK_INFERENCE_API_KEY;
+    else process.env.LLAMARACK_INFERENCE_API_KEY = prevKey;
+  }
+});
+
+test("app config migrates duplicate local openai loopback to one LlamaRack identity", () => {
+  const { store } = tempStore(true);
+  const prevUrl = process.env.AKHO_LLAMARACK_URL;
+  process.env.AKHO_LLAMARACK_URL = "http://llamarack:8000/v1";
+  try {
+    const models = parseYaml(appConfigYaml([
+      { id: "old", provider: "openai", title: "Local-OpenAI", models: ["example-1-2b-ctx32768-p1-cuda0-r1"], apiBase: "http://127.0.0.1:8888/v1" },
+      { id: "rack", provider: "llama.cpp", title: "LlamaRack/llama.cpp", models: [], apiBase: "http://127.0.0.1:8888/v1" },
+    ], store)).models;
+    const local = models.filter((m) => m.origin === "local");
+    assert.equal(local.length, 1);
+    assert.equal(local[0].provider, "llamarack");
+    assert.equal(local[0].model, "AUTODETECT");
+    assert.equal(local[0].apiBase, "http://llamarack:8000/v1");
+    assert.ok(local[0].legacyModelIds.includes("Local-OpenAI"));
+    const importedOnly = parseYaml(appConfigYaml([], store, undefined, {
+      importedModels: [{ name: "Local-OpenAI", provider: "openai", model: "example-1-2b-ctx32768-p1-cuda0-r1", apiBase: "http://127.0.0.1:8888/v1", contextLength: 32768 }],
+    })).models;
+    assert.equal(importedOnly.length, 1);
+    assert.equal(importedOnly[0].provider, "llamarack");
+    assert.equal(importedOnly[0].origin, "local");
+    assert.equal(importedOnly[0].apiBase, "http://llamarack:8000/v1");
+    assert.notEqual(importedOnly[0].name, "Local-OpenAI");
+    assert.ok(importedOnly[0].legacyModelIds.includes("Local-OpenAI"));
+  } finally {
+    if (prevUrl === undefined) delete process.env.AKHO_LLAMARACK_URL;
+    else process.env.AKHO_LLAMARACK_URL = prevUrl;
+  }
 });

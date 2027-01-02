@@ -901,10 +901,7 @@ export class Core {
 
     on("config/testCustomProvider", async (msg) => {
       // Never log msg.data: it may contain a plaintext token.
-      return testCustomProviderConnection({
-        apiBase: msg.data.apiBase,
-        apiKey: msg.data.apiKey,
-      });
+      return testCustomProviderConnection(msg.data);
     });
 
     on("config/addCustomProviderModel", async (msg) => {
@@ -2442,9 +2439,6 @@ export class Core {
       } else {
         if (msg.data.title === "LlamaRack") {
           const models = await new LlamaRack({ model: "" }).listModels();
-          return models;
-        } else if (msg.data.title === "Ollama") {
-          const models = await new Ollama({ model: "" }).listModels();
           return models;
         } else if (msg.data.title === "Lemonade") {
           const models = await new Lemonade({ model: "" }).listModels();

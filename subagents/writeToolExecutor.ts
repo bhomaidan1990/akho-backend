@@ -300,6 +300,13 @@ export function createWriteWorkerToolExecutor(
       }
     }
     if (
+      filepath &&
+      ["write_file", "edit_file", "delete_file"].includes(toolName) &&
+      /(^|\/)\.continue\/plans(\/|$)/.test(filepath.replace(/\\/g, "/"))
+    ) {
+      return `Blocked: "${filepath}" is a managed PLAN.md path, read-only for agents. Use create_plan or update_plan.`;
+    }
+    if (
       options.allowedPaths?.length &&
       ["write_file", "edit_file", "delete_file"].includes(toolName) &&
       (!filepath || !isPathWithinClaimedScope(filepath, options.allowedPaths))

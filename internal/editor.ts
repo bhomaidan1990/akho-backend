@@ -5,9 +5,7 @@ import type {
 } from "./contracts/autocomplete";
 
 export type WorkbenchQuery =
-  | { kind: "current" }
-  | { kind: "open" }
-  | { kind: "terminal" };
+  { kind: "current" } | { kind: "open" } | { kind: "terminal" };
 
 export interface WorkbenchContext {
   current?: Awaited<ReturnType<IDE["getCurrentFile"]>>;
@@ -138,7 +136,6 @@ export interface PlaintextSecretInfo {
 }
 
 export interface SettingsInfo {
-  ollamaUrl: string;
   configPath: string;
   canStoreKeys: boolean;
   providers: ProviderInfo[];
@@ -150,7 +147,7 @@ export interface ChatModel {
   title: string;
   provider: string;
   apiBase?: string;
-  origin?: "ssh";
+  origin?: "local" | "ssh" | "remote" | "cloud";
   originName?: string;
 }
 
@@ -305,10 +302,8 @@ export interface Desktop {
   openRecent(path: string): Promise<void>;
   recent(): Promise<{ path: string; name: string; exists: boolean }[]>;
   forgetRecent(path: string): Promise<void>;
-  ollamaStatus(url?: string): Promise<{ url: string; models: string[] | null }>;
   settings(): Promise<SettingsInfo>;
   toggleTheme(): Promise<void>;
-  setOllama(url: string): Promise<void>;
   saveProvider(
     provider: unknown,
   ): Promise<{ hasKey: boolean; persisted: boolean; warning?: string }>;

@@ -271,6 +271,21 @@ describe("WorkerJournal review fixes", () => {
     expect(done?.classification).toBe("historical");
     expect(mid?.settled).toBe(false);
     expect(mid?.workers[0].status).toBe("running");
+    journal.append({
+      runId: "mid",
+      type: "run_completed",
+      payload: {
+        status: "completed",
+        workersStarted: 1,
+        workers: [{ workerId: "w1", status: "running" }],
+      },
+    });
+    const again = reconcileJournal(new WorkerJournal(dir));
+    const midAgain = again.find((r) => r.runId === "mid");
+    expect(midAgain?.settled).toBe(false);
+    expect(midAgain?.workers[0].status).toBe("running");
+    expect(midAgain?.completion?.status).toBe("blocked");
+    expect(reconcileJournal(new WorkerJournal(dir))).toEqual(again);
   });
 
   test("reconcile unresolved non-idempotent op is manual review, never rerun", async () => {

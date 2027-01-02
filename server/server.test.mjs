@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -49,16 +49,21 @@ function mockOllama() {
             done: false,
           }) + "\n",
         );
-        return res.end(
-          JSON.stringify({
-            model: "mock-model",
-            message: { role: "assistant", content: "reply" },
-            done: true,
-            done_reason: "stop",
-            prompt_eval_count: 3,
-            eval_count: 2,
-          }) + "\n",
-        );
+        const finish = () =>
+          res.end(
+            JSON.stringify({
+              model: "mock-model",
+              message: { role: "assistant", content: "reply" },
+              done: true,
+              done_reason: "stop",
+              prompt_eval_count: 3,
+              eval_count: 2,
+            }) + "\n",
+          );
+        if (body.includes("slow-ssh-restart")) {
+          return setTimeout(finish, 1500);
+        }
+        return finish();
       }
       res.statusCode = 404;
       res.end("{}");
@@ -112,6 +117,7 @@ test("backend server health, auth, workspace files, websocket streamChat", async
     join(dataDir, "ssh-machines.json"),
     JSON.stringify([
       { host: "legacy-box", user: "legacy-user", sshPort: 22, remotePort: 11434 },
+      { host: "gpu-box", user: "gpu-user", sshPort: 22, provider: "openai", remotePort: 8888 },
     ]),
   );
   const fakeBin = join(root, "bin");
@@ -130,7 +136,7 @@ test("backend server health, auth, workspace files, websocket streamChat", async
       "  require('node:http').createServer((req, res) => {",
       "    res.setHeader('content-type', 'application/json');",
       "    if (req.headers.authorization !== 'Bearer test-remote-key') { res.statusCode = 401; return res.end(JSON.stringify({ error: { code: 'invalid_api_key' } })); }",
-      "    res.end(JSON.stringify({ data: [{ id: 'fleet-x' }] }));",
+      "    res.end(JSON.stringify({ data: [{ id: 'example-1-2b-instruct-q4-k-m-ctx32768-p1-cuda0-r1' }, { id: 'example-1-2b-instruct-q4-k-m-ctx32768-p1-cuda0-r2' }] }));",
       "  }).listen(port, '127.0.0.1');",
       "} else {",
       "  console.error('ssh: connect to host gpu-box port 2222: Connection timed out');",
@@ -159,6 +165,8 @@ test("backend server health, auth, workspace files, websocket streamChat", async
       AKHO_SSH_CONFIG: join(root, "ssh-config"),
       AKHO_DATA_DIR: dataDir,
       OLLAMA_URL: `http://127.0.0.1:${ollama.port}`,
+      AKHO_LLAMARACK_URL: "http://llamarack:8000/v1",
+      LLAMARACK_INFERENCE_API_KEY: "test-local-secret",
       PATH: `${fakeBin}:${process.env.PATH}`,
       AKHO_GH_CONFIG_DIR: join(root, "gh"),
       GITHUB_MCP_TOKEN: "",
@@ -237,6 +245,20 @@ test("backend server health, auth, workspace files, websocket streamChat", async
     assert.equal(ollamaBody.ok, true);
     assert.deepEqual(ollamaBody.models, ["mock-model"]);
     assert.ok(ollamaBody.url.startsWith("http://127.0.0.1:"));
+    assert.equal(ollamaBody.configured, true);
+    const capabilitiesBody = await (
+      await fetch(`${base}/api/capabilities`, { headers: auth })
+    ).json();
+    assert.deepEqual(capabilitiesBody.localInference, {
+      provider: "llamarack",
+      apiBase: "http://llamarack:8000/v1",
+      inferenceUrl: "http://llamarack:8000/v1",
+      configured: true,
+      hasKey: true,
+      secretName: "LLAMARACK_INFERENCE_API_KEY",
+      secretRef: "${{ secrets.LLAMARACK_INFERENCE_API_KEY }}",
+    });
+    assert.ok(!JSON.stringify(capabilitiesBody).includes("test-local-secret"));
     let toolsStatus;
     for (let i = 0; i < 50; i++) {
       toolsStatus = await (
@@ -250,13 +272,15 @@ test("backend server health, auth, workspace files, websocket streamChat", async
     assert.equal(toolsStatus.github.state, "error");
     assert.match(toolsStatus.github.detail, /gh auth login/);
     mkdirSync(join(dataDir, "global", "logs"), { recursive: true });
+    const dispatchLine = JSON.stringify({
+      ts: new Date(Date.now() - 60000).toISOString(),
+      event: "decomposition.plan.dispatch",
+      sessionId: "server-test",
+      detail: { contextTokens: [32768] },
+    });
     writeFileSync(
       join(dataDir, "global", "logs", "session-debug.log"),
-      JSON.stringify({
-        event: "decomposition.plan.dispatch",
-        sessionId: "server-test",
-        detail: { budgets: [{ contextTokens: 32768 }] },
-      }) + "\n",
+      dispatchLine + "\n" + dispatchLine + "\n",
     );
     const logsBody = await (
       await fetch(`${base}/api/logs`, { headers: auth })
@@ -265,6 +289,16 @@ test("backend server health, auth, workspace files, websocket streamChat", async
     assert.match(logsBody.logs, /github MCP error/);
     assert.match(logsBody.logs, /decomposition\.plan\.dispatch/);
     assert.match(logsBody.logs, /32768/);
+    assert.equal(
+      logsBody.logs.match(/decomposition\.plan\.dispatch/g).length,
+      1,
+    );
+    assert.match(logsBody.logs, /"repeatCount":2/);
+    assert.ok(
+      logsBody.logs.indexOf("decomposition.plan.dispatch") <
+        logsBody.logs.indexOf("code-review-graph ready"),
+    );
+    assert.ok(logsBody.logs.length <= 262144);
     const workspaces = await (
       await fetch(`${base}/api/workspaces`, { headers: auth })
     ).json();
@@ -372,22 +406,37 @@ test("backend server health, auth, workspace files, websocket streamChat", async
     assert.deepEqual(sshStatus.hosts, [
       {
         host: "gpu-box",
+        id: "gpu-box",
+        label: "gpu-box",
+        displayName: "gpu-box",
+        detail: "Disconnected, 0 models",
+        user: "gpu-user",
         sshPort: 22,
         remotePort: 8888,
         provider: "llamarack",
-        source: "ssh-config",
+        source: "saved",
         connected: false,
+        state: "disconnected",
         models: [],
+        modelIdentities: [],
+        modelInfo: {},
       },
       {
         host: "legacy-box",
+        id: "legacy-box",
+        label: "legacy-box",
+        displayName: "legacy-box",
+        detail: "Disconnected, 0 models",
         user: "legacy-user",
         sshPort: 22,
         remotePort: 8888,
         provider: "llamarack",
         source: "saved",
         connected: false,
+        state: "disconnected",
         models: [],
+        modelIdentities: [],
+        modelInfo: {},
       },
     ]);
     const badMachine = await fetch(`${base}/api/ssh/connect`, {
@@ -523,13 +572,170 @@ test("backend server health, auth, workspace files, websocket streamChat", async
     const keyConnectedBody = await keyConnected.json();
     assert.equal(keyConnectedBody.ok, true);
     assert.equal(keyConnectedBody.connected, true);
-    assert.deepEqual(keyConnectedBody.models, ["fleet-x"]);
+    assert.deepEqual(keyConnectedBody.models, ["example-1-2b-instruct-q4-k-m-ctx32768-p1-cuda0-r1", "example-1-2b-instruct-q4-k-m-ctx32768-p1-cuda0-r2"]);
+    assert.equal(keyConnectedBody.state, "connected");
+    assert.deepEqual(keyConnectedBody.modelIdentities.map((m) => m.displayName), ["Example 1.2B Instruct Q4_K_M CUDA0 32K parallel 1 replica 1", "Example 1.2B Instruct Q4_K_M CUDA0 32K parallel 1 replica 2"]);
+    const keyAgain = await (await fetch(`${base}/api/ssh/connect`, { method: "POST", headers: auth, body: JSON.stringify(keyBox) })).json();
+    assert.equal(keyAgain.connected, true);
+    assert.deepEqual(keyAgain.models, keyConnectedBody.models);
     const keyDisconnected = await fetch(`${base}/api/ssh/connect`, {
       method: "POST",
       headers: auth,
       body: JSON.stringify({ ...keyBox, disconnect: true }),
     });
     assert.equal((await keyDisconnected.json()).connected, false);
+    const openaiAlias = await (await fetch(`${base}/api/ssh/connect`, { method: "POST", headers: auth, body: JSON.stringify({ ...keyBox, provider: "openai", save: true }) })).json();
+    assert.equal(openaiAlias.ok, true);
+    assert.equal(openaiAlias.provider, "llamarack");
+    assert.deepEqual(openaiAlias.models, keyConnectedBody.models);
+    const sshAfterAlias = await (await fetch(`${base}/api/ssh/status`, { headers: auth })).json();
+    const keyHosts = sshAfterAlias.hosts.filter((entry) => entry.host === "key-box");
+    assert.equal(keyHosts.length, 1);
+    assert.equal(keyHosts[0].connected, true);
+    assert.equal(keyHosts[0].state, "connected");
+    assert.deepEqual(keyHosts[0].models, keyConnectedBody.models);
+    assert.equal(keyHosts[0].modelIdentities.length, 2);
+    await fetch(`${base}/api/ssh/connect`, { method: "POST", headers: auth, body: JSON.stringify({ ...keyBox, provider: "openai", disconnect: true }) });
+    assert.equal((await fetch(`${base}/api/ssh/connect`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(keyBox) })).status, 401);
+    const sshLogs = await (
+      await fetch(`${base}/api/logs`, { headers: auth })
+    ).json();
+    assert.ok(
+      sshLogs.logs.includes(
+        "ssh connect requested host=key-box user=key-user provider=llamarack remotePort=8888",
+      ),
+    );
+    assert.ok(
+      sshLogs.logs.includes(
+        "ssh connect succeeded host=key-box provider=llamarack models=example-1-2b-instruct-q4-k-m-ctx32768-p1-cuda0-r1,example-1-2b-instruct-q4-k-m-ctx32768-p1-cuda0-r2",
+      ),
+    );
+    assert.ok(
+      sshLogs.logs.includes("ssh disconnect requested host=key-box"),
+    );
+    assert.ok(sshLogs.logs.includes("ssh connect already-connected host=key-box"));
+    assert.ok(sshLogs.logs.includes("ssh connect rejected state=invalid"));
+    assert.ok(sshLogs.logs.includes("ssh connect rejected state=unauthorized"));
+    assert.ok(!sshLogs.logs.includes("rm -rf"));
+    const gatewayOrigin = { ...auth, origin: "http://localhost:8090" };
+    const slashConnect = await fetch(`${base}/api/ssh/connect/`, {
+      method: "POST",
+      headers: gatewayOrigin,
+      body: JSON.stringify({ ...keyBox, save: true }),
+    });
+    assert.equal(slashConnect.status, 200);
+    const slashBody = await slashConnect.json();
+    assert.equal(slashBody.connected, true);
+    assert.equal(slashBody.id, "key-box");
+    assert.equal(slashBody.label, "key-box");
+    assert.ok(slashBody.detail.includes("replica 1"));
+    assert.ok(slashBody.detail.includes("replica 2"));
+    assert.deepEqual(
+      Object.keys(slashBody.modelInfo).sort(),
+      [...keyConnectedBody.models].sort(),
+    );
+    assert.equal(
+      slashBody.modelInfo[keyConnectedBody.models[0]].displayName,
+      keyConnectedBody.modelIdentities[0].displayName,
+    );
+    assert.ok(
+      slashBody.hosts.some(
+        (entry) =>
+          entry.host === "key-box" &&
+          entry.connected === true &&
+          entry.detail.includes("replica 2"),
+      ),
+    );
+    const slashStatus = await (
+      await fetch(`${base}/api/ssh/status/`, { headers: gatewayOrigin })
+    ).json();
+    const slashHost = slashStatus.hosts.find(
+      (entry) => entry.host === "key-box",
+    );
+    assert.equal(slashHost.id, "key-box");
+    assert.equal(slashHost.displayName, "key-box");
+    assert.ok(slashHost.detail.includes("replica 1"));
+    assert.equal(
+      slashHost.modelInfo[keyConnectedBody.models[1]].displayName,
+      keyConnectedBody.modelIdentities[1].displayName,
+    );
+    const preflight = await fetch(`${base}/api/ssh/connect`, {
+      method: "OPTIONS",
+      headers: {
+        origin: "http://localhost:8090",
+        "access-control-request-method": "POST",
+        "access-control-request-headers": "content-type",
+      },
+    });
+    assert.equal(preflight.status, 204);
+    assert.equal(
+      preflight.headers.get("access-control-allow-origin"),
+      "http://localhost:8090",
+    );
+    assert.ok(
+      (preflight.headers.get("access-control-allow-methods") ?? "").includes(
+        "POST",
+      ),
+    );
+    const unknownSsh = await fetch(`${base}/api/ssh/nope`, {
+      method: "POST",
+      headers: gatewayOrigin,
+      body: "{}",
+    });
+    assert.equal(unknownSsh.status, 404);
+    assert.equal((await unknownSsh.json()).state, "unknown-route");
+    assert.equal(
+      (
+        await fetch(`${base}/api/ssh/connect`, {
+          headers: { "content-type": "application/json" },
+        })
+      ).status,
+      401,
+    );
+    assert.equal(
+      (
+        await fetch(`${base}/api/ssh/connect`, {
+          method: "POST",
+          headers: { ...auth, origin: "https://evil.example" },
+          body: JSON.stringify(keyBox),
+        })
+      ).status,
+      403,
+    );
+    await fetch(`${base}/api/ssh/connect`, {
+      method: "POST",
+      headers: gatewayOrigin,
+      body: JSON.stringify({ ...keyBox, disconnect: true }),
+    });
+    await fetch(`${base}/api/ssh/status`, { headers: gatewayOrigin });
+    const servedBefore =
+      readFileSync(join(dataDir, "ssh-journal.log"), "utf8").match(
+        /ssh status served/g,
+      )?.length ?? 0;
+    await fetch(`${base}/api/ssh/status`, { headers: gatewayOrigin });
+    await fetch(`${base}/api/ssh/status`, { headers: gatewayOrigin });
+    const servedAfter =
+      readFileSync(join(dataDir, "ssh-journal.log"), "utf8").match(
+        /ssh status served/g,
+      )?.length ?? 0;
+    assert.equal(servedAfter, servedBefore);
+    const journal = readFileSync(join(dataDir, "ssh-journal.log"), "utf8");
+    assert.ok(!journal.includes("preflight state=allowed"));
+    assert.ok(journal.includes("ssh connect requested host=key-box"));
+    assert.ok(journal.includes("ssh connect succeeded host=key-box"));
+    assert.ok(journal.includes("ssh connect rejected state=unknown-route"));
+    assert.ok(journal.includes("ssh connect rejected state=unauthorized"));
+    assert.ok(journal.includes("ssh connect rejected state=untrusted-origin"));
+    assert.ok(journal.includes("ssh status served"));
+    const logsAfter = await (
+      await fetch(`${base}/api/logs`, { headers: auth })
+    ).json();
+    assert.ok(logsAfter.logs.includes("ssh connect rejected state=unknown-route"));
+    assert.equal(
+      logsAfter.logs.match(/ssh connect rejected state=unknown-route/g)
+        .length,
+      1,
+    );
     const missingFolder = await fetch(
       `${base}/api/folders?path=${encodeURIComponent(join(root, "no-such-folder"))}`,
       { headers: auth },
@@ -794,6 +1000,128 @@ test("backend server health, auth, workspace files, websocket streamChat", async
     }
     assert.equal(dangerousPoll.ok, false);
     assert.equal(readFileSync(join(workspace, "a.txt"), "utf8"), "hello\n");
+    const planPath = ".continue/plans/plan-done/PLAN.md";
+    const planPut = await fetch(
+      `${base}/api/workspaces/${id}/file?path=${encodeURIComponent(planPath)}`,
+      {
+        method: "PUT",
+        headers: auth,
+        body: JSON.stringify({
+          content:
+            '# Done plan\n\n<!-- continue-plan: {"id":"plan-done","status":"completed"} -->\n',
+        }),
+      },
+    );
+    assert.equal(planPut.status, 200);
+    assert.equal(
+      readFileSync(join(workspace, ".continue/plans/.gitignore"), "utf8"),
+      "*\n",
+    );
+    mkdirSync(join(workspace, ".continue/plans/plan-active"), {
+      recursive: true,
+    });
+    writeFileSync(
+      join(workspace, ".continue/plans/plan-active/PLAN.md"),
+      '# Active plan\n\n<!-- continue-plan: {"id":"plan-active","status":"in_progress"} -->\n',
+    );
+    symlinkSync(
+      join(workspace, "a.txt"),
+      join(workspace, ".continue/plans/plan-link"),
+    );
+    mkdirSync(join(workspace, ".continue/plans/plan-symlink"), {
+      recursive: true,
+    });
+    symlinkSync(
+      join(workspace, "a.txt"),
+      join(workspace, ".continue/plans/plan-symlink/PLAN.md"),
+    );
+    const plans = await (
+      await fetch(`${base}/api/workspaces/${id}/plans`, { headers: auth })
+    ).json();
+    assert.deepEqual(
+      plans.plans.map((plan) => [plan.id, plan.status, plan.terminal]),
+      [
+        ["plan-active", "in_progress", false],
+        ["plan-done", "completed", true],
+      ],
+    );
+    const gitAfterPlan = await (await git({ action: "state" })).json();
+    assert.equal(
+      gitAfterPlan.state.files.some((file) =>
+        file.path.startsWith(".continue/plans/"),
+      ),
+      false,
+    );
+    assert.equal(
+      (
+        await fetch(`${base}/api/workspaces/${id}/plans/plan-active`, {
+          method: "DELETE",
+          headers: auth,
+        })
+      ).status,
+      409,
+    );
+    assert.equal(
+      existsSync(join(workspace, ".continue/plans/plan-active/PLAN.md")),
+      true,
+    );
+    assert.equal(
+      (
+        await fetch(
+          `${base}/api/workspaces/${id}/plans/${encodeURIComponent("../a.txt")}`,
+          { method: "DELETE", headers: auth },
+        )
+      ).status,
+      400,
+    );
+    assert.equal(
+      (
+        await fetch(`${base}/api/workspaces/${id}/plans/plan-symlink`, {
+          method: "DELETE",
+          headers: auth,
+        })
+      ).status,
+      400,
+    );
+    assert.equal(readFileSync(join(workspace, "a.txt"), "utf8"), "hello\n");
+    assert.equal(
+      (
+        await fetch(
+          `${base}/api/workspaces/${id}/file?path=${encodeURIComponent(".continue/plans/plan-symlink/PLAN.md")}`,
+          { method: "DELETE", headers: auth },
+        )
+      ).status,
+      400,
+    );
+    assert.equal(readFileSync(join(workspace, "a.txt"), "utf8"), "hello\n");
+    assert.equal(
+      (
+        await fetch(
+          `${base}/api/workspaces/${id}/file?path=${encodeURIComponent(".continue/plans/.gitignore")}`,
+          { method: "DELETE", headers: auth },
+        )
+      ).status,
+      400,
+    );
+    const planDelete = await fetch(
+      `${base}/api/workspaces/${id}/file?path=${encodeURIComponent(planPath)}`,
+      { method: "DELETE", headers: auth },
+    );
+    assert.equal(planDelete.status, 200);
+    assert.equal(existsSync(join(workspace, planPath)), false);
+    assert.equal(
+      existsSync(join(workspace, ".continue/plans/plan-done")),
+      false,
+    );
+    assert.equal(
+      (
+        await fetch(
+          `${base}/api/workspaces/${id}/plans/plan-active?confirm=1`,
+          { method: "DELETE", headers: auth },
+        )
+      ).status,
+      200,
+    );
     assert.equal(
       (
         await fetch(`${base}/api/workspaces/${id}/file?path=c.txt`, {
@@ -869,10 +1197,180 @@ test("backend server health, auth, workspace files, websocket streamChat", async
       0,
       "stream chunks must go only to the requesting client",
     );
+    const generationBefore = Math.max(
+      0,
+      ...messages
+        .filter((m) => m.messageType === "akho/engineState")
+        .map((m) => m.data?.generation ?? 0),
+    );
+    const waitForMessage = async (predicate, label) => {
+      for (let i = 0; i < 150; i++) {
+        const found = messages.find(predicate);
+        if (found) return found;
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      throw new Error(
+        `${label} timeout; messages: ${JSON.stringify(messages).slice(-2000)} log: ${log.slice(-2000)}`,
+      );
+    };
+    ws.send(
+      JSON.stringify({
+        messageType: "llm/streamChat",
+        messageId: "req-slow",
+        data: {
+          messages: [{ role: "user", content: "slow-ssh-restart" }],
+          completionOptions: {},
+          title: "Mock Model",
+        },
+        schemaVersion: 1,
+        workspaceId: id,
+      }),
+    );
+    await waitForMessage(
+      (m) => m.messageId === "req-slow" && m.data?.done === false,
+      "slow stream chunk",
+    );
+    const disconnectDuring = await fetch(`${base}/api/ssh/connect`, {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({
+        host: "key-box",
+        user: "key-user",
+        provider: "llamarack",
+        remotePort: 8888,
+        disconnect: true,
+      }),
+    });
+    assert.equal(disconnectDuring.status, 200);
+    const secretDuring = await fetch(`${base}/api/secrets`, {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({ name: "CUSTOM_TEST_API_KEY", value: "rotated" }),
+    });
+    assert.equal(secretDuring.status, 201);
+    const slowFinal = await waitForMessage(
+      (m) => m.messageId === "req-slow" && m.data?.done,
+      "slow stream final",
+    );
+    assert.equal(
+      slowFinal.data.status,
+      "success",
+      JSON.stringify(messages).slice(-2000) + " log: " + log.slice(-2000),
+    );
+    assert.ok(
+      !messages.some(
+        (m) =>
+          m.messageId === "req-slow" &&
+          /Engine (stopped|restarting)/.test(m.data?.error ?? ""),
+      ),
+      "SSH disconnect and secrets save must not reject a pending request",
+    );
+    await waitForMessage(
+      (m) =>
+        m.messageType === "akho/engineState" &&
+        m.data?.state === "ready" &&
+        (m.data?.generation ?? 0) > generationBefore,
+      "engine restart after settle",
+    );
+    ws.send(
+      JSON.stringify({
+        messageType: "llm/streamChat",
+        messageId: "req-after-restart",
+        data: {
+          messages: [{ role: "user", content: "hello again" }],
+          completionOptions: {},
+          title: "Mock Model",
+        },
+        schemaVersion: 1,
+        workspaceId: id,
+      }),
+    );
+    const afterFinal = await waitForMessage(
+      (m) => m.messageId === "req-after-restart" && m.data?.done,
+      "post-restart stream final",
+    );
+    assert.equal(afterFinal.data.status, "success");
     ws.close();
     otherWs.close();
   } finally {
     child.kill("SIGTERM");
     ollama.server.close();
+  }
+});
+
+test("unconfigured Ollama is legacy explicit only with no default probe", async () => {
+  const root = mkdtempSync(join(tmpdir(), "akho-backend-legacy-"));
+  const workspace = join(root, "ws");
+  const dataDir = join(root, "data");
+  mkdirSync(workspace, { recursive: true });
+  writeFileSync(join(root, "ssh-config"), "Host gpu-box\n");
+  const port = 18083;
+  const child = spawn(process.execPath, [join(repoDir, "out", "server.cjs")], {
+    env: {
+      ...process.env,
+      AKHO_TOKEN: "test-token",
+      AKHO_PORT: String(port),
+      AKHO_PAIRING_CODE: "test-pairing-code",
+      AKHO_WORKSPACES: workspace,
+      AKHO_WORKSPACE_ROOT: root,
+      AKHO_HOST_ROOT: root,
+      AKHO_HOST_PATH: root,
+      AKHO_SSH_CONFIG: join(root, "ssh-config"),
+      AKHO_DATA_DIR: dataDir,
+      OLLAMA_URL: "",
+      OLLAMA_HOST: "",
+      AKHO_LLAMARACK_URL: "http://llamarack:8000/v1",
+      LLAMARACK_INFERENCE_API_KEY: "test-local-secret",
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let log = "";
+  child.stderr.on("data", (chunk) => (log += chunk));
+  child.stdout.on("data", (chunk) => (log += chunk));
+  try {
+    const base = `http://127.0.0.1:${port}`;
+    for (let i = 0; i < 50; i++) {
+      try {
+        const health = await fetch(`${base}/healthz`);
+        if (health.ok) break;
+      } catch {}
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    const auth = { authorization: "Bearer test-token" };
+    const health = await fetch(`${base}/api/ollama/health`, { headers: auth });
+    assert.equal(health.status, 200);
+    const healthBody = await health.json();
+    assert.equal(healthBody.ok, false);
+    assert.equal(healthBody.configured, false);
+    assert.equal(healthBody.legacy, true);
+    assert.deepEqual(healthBody.models, []);
+    const parallel = await (
+      await fetch(`${base}/api/ollama/parallel?scope=local`, { headers: auth })
+    ).json();
+    assert.equal(parallel.health.ok, false);
+    assert.equal(parallel.health.configured, false);
+    assert.match(parallel.health.error, /legacy explicit only/);
+    const sshParallel = await (
+      await fetch(`${base}/api/ollama/parallel?scope=gpu-box`, { headers: auth })
+    ).json();
+    assert.equal(sshParallel.health.configured, false);
+    assert.match(sshParallel.health.error, /legacy explicit only/);
+    const urlParallel = await (
+      await fetch(
+        `${base}/api/ollama/parallel?scope=${encodeURIComponent("http://127.0.0.1:9")}`,
+        { headers: auth },
+      )
+    ).json();
+    assert.equal(urlParallel.health.configured, false);
+    assert.match(urlParallel.health.error, /legacy explicit only/);
+    const urlPost = await fetch(`${base}/api/ollama/parallel`, {
+      method: "POST",
+      headers: { ...auth, "content-type": "application/json", origin: "http://127.0.0.1:8090" },
+      body: JSON.stringify({ scope: "http://127.0.0.1:9", parallelSlots: 2 }),
+    });
+    assert.equal(urlPost.status, 400);
+    assert.ok(!log.includes("test-local-secret"));
+  } finally {
+    child.kill();
   }
 });
