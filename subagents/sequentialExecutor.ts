@@ -1323,6 +1323,7 @@ export class PlanExecutionService implements PlanActCaller {
       const promise = executeSequentialPlan({ enabled: true, planInput: args.planInput, runSubtask: args.runSubtask, admission: args.admission, limits: args.limits, validationOptions: args.validationOptions, parentSignal: args.parentSignal, runId: args.runId, planVersion, onRepairHistory: args.onRepairHistory, onState: args.onState });
       return { runId: args.runId, duplicate: false, promise };
     }
+    if (!this.deps.journal) throw new Error("Plan execution requires a durable journal; refusing dispatch without crash-safe claim.");
     const blockingClaim = (events: ReturnType<WorkerJournal["readAll"]>) => events.find((event) => {
       if (event.type !== "dispatch_claim" || event.payload.idempotencyKey !== args.idempotencyKey || event.payload.planExecution !== true) return false;
       const runEvents = events.filter((e) => e.runId === event.runId);

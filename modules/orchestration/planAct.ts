@@ -153,6 +153,7 @@ function restoredRecord(
     objective: record.objective,
     status: record.status,
     attempt: typeof record.attempt === "number" ? record.attempt : 1,
+    attemptId: typeof record.attemptId === "string" ? record.attemptId : undefined,
     waitingReason: record.waitingReason,
     result: record.result,
     usage: record.usage ?? { ...ZERO_USAGE },
@@ -214,6 +215,7 @@ export class PlanExecutionService implements PlanActCaller {
       });
       return { runId: input.runId, duplicate: false, promise };
     }
+    if (!this.deps.journal) throw new Error("Plan execution requires a durable journal; refusing dispatch without crash-safe claim.");
     let journalError: string | undefined;
     let journalEvents: WorkerEvent[] = [];
     if (this.deps.journal) {
@@ -302,6 +304,10 @@ export class PlanExecutionService implements PlanActCaller {
         journalError = error instanceof Error ? error.message : String(error);
       }
     }
+    if (journalError) {
+      try { this.deps.journal.append({ runId: input.runId, attempt: 1, type: "dispatch_claim_resolved", payload: { idempotencyKey: input.idempotencyKey, planExecution: true, resolution: "journal-failed-before-dispatch" } }); } catch { /* claim-only recovery */ }
+      throw new Error(`Plan execution journal unavailable before dispatch: ${journalError}`);
+    }
     const persistedTransitions = new Map<string, string>();
     const persistTransitions = (records: SubtaskExecutionRecord[]) => {
       if (!this.deps.journal || journalError) return;
@@ -365,6 +371,13 @@ export class PlanExecutionService implements PlanActCaller {
                 workerId: record.id,
                 status: record.status,
                 attempt: record.attempt,
+                attemptId: record.attemptId,
+                objective: record.objective,
+                result: record.result,
+                usage: record.usage,
+                repairTurns: record.repairTurns,
+                waitingReason: record.waitingReason,
+                decisionReason: record.decisionReason,
               })),
             },
           });
@@ -378,6 +391,18 @@ export class PlanExecutionService implements PlanActCaller {
             notice: `${result.notice} Plan execution journal degraded: ${journalError}`,
           }
         : result;
+    }).catch((error) => {
+      const message = error instanceof Error ? error.message : String(error);
+      const records = validation.plan.subtasks.map((task) => ({
+        id: task.id, objective: task.objective, status: "blocked" as const, attempt: 0,
+        waitingReason: `Plan execution failed before worker completion: ${message}`,
+        usage: { ...ZERO_USAGE }, repairTurns: 0,
+      }));
+      try {
+        this.deps.journal?.append({ runId: input.runId, attempt: 1, type: "worker_state", payload: { planExecution: true, planExecutionSettled: true, status: "settled", executionError: message, workers: records.map((r) => ({ workerId: r.id, status: r.status, attempt: r.attempt, objective: r.objective, repairTurns: 0 })) } });
+        this.deps.journal?.append({ runId: input.runId, attempt: 1, type: "dispatch_claim_resolved", payload: { idempotencyKey: input.idempotencyKey, planExecution: true, resolution: "execution-failed" } });
+      } catch { /* best effort */ }
+      return { mode: "decomposed" as const, notice: `Plan execution failed, claim resolved without redispatch: ${message}`, workersStarted: 0, records, repairHistory: [], planHash: validation.planHash };
     });
     this.runs.set(input.idempotencyKey, { runId: input.runId, promise });
     return { runId: input.runId, duplicate: false, promise };
