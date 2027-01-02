@@ -425,6 +425,16 @@ export function decidePermission(input: PermissionInput): PermissionDecision {
   if (matching.some((rule) => rule.decision === "deny")) {
     return decide("disabled", "remembered-deny");
   }
+  const explicitApprovalFlags =
+    toolSetting(input.toolName)?.explicitApprovalWhenArgs ?? [];
+  if (
+    explicitApprovalFlags.some((flag) => {
+      const value = input.args?.[flag];
+      return value === true;
+    })
+  ) {
+    return decide("allowedWithPermission", "explicit-tool-ask");
+  }
   const askOutsideAutonomous =
     toolSetting(input.toolName)?.askOutsideAutonomous === true;
   // Selecting Autonomous is the opt-in; authorization is the selected
