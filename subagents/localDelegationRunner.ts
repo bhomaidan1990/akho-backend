@@ -150,10 +150,20 @@ function localSwarmConnections(workspaceDirs: string[] = []) {
         instanceId: inference?.instanceId ?? endpointId,
         capabilities: DELEGATION_CAPABILITIES,
         parallelSlots: inference?.parallelSlots ?? inference?.capacity,
+        ...(() => {
+          const record = globalInferenceRegistry.qualificationRecordFor(inference?.instanceId ?? endpointId, inference?.modelId ?? "local-swarm");
+          return {
+            qualification: record?.qualification ?? "unknown" as const,
+            supervisedOnly: record?.supervisedOnly ?? false,
+            qualificationExpiresAt: record?.expiresAt,
+            qualificationScore: record?.score,
+            qualificationRepeats: record?.repeats,
+          };
+        })(),
         deviceIds: inference?.deviceId ? [inference.deviceId] : inference?.devices?.map((device) => device.id),
       }],
       capacity: inference?.capacity, active: 0, devices,
-      observedAt: Date.now(), providerId: "local-swarm-mcp",
+      observedAt: Date.now(), lastHeartbeat: Date.now(), providerId: "local-swarm-mcp",
     };
   }));
   return unique;
@@ -168,17 +178,9 @@ export function findLocalSwarmEndpoint(
   const route = globalInferenceRegistry.route({
     priority: "background", idempotent: true, kind: "local-swarm",
     capability: kind, endpointId,
+    selectionOnly: true,
   });
-  const registered = globalInferenceRegistry.list()
-    .filter((endpoint) => endpoint.kind === "local-swarm" &&
-      connections.some((connection) => connection.endpointId === endpoint.id) &&
-      (!endpointId || endpoint.id === endpointId) &&
-      (!kind || endpoint.models.some((model) => (model.capabilities ?? []).includes(kind))))
-    .sort((a, b) =>
-      (a.active / Math.max(1, a.capacity ?? 1)) - (b.active / Math.max(1, b.capacity ?? 1)) ||
-      (a.latencyMs ?? 1000) - (b.latencyMs ?? 1000) ||
-      a.id.localeCompare(b.id));
-  const selectedId = endpointId ?? route?.endpoint.id ?? registered[0]?.id;
+  const selectedId = route?.endpoint.id;
   if (!selectedId || !connections.some((c) => c.endpointId === selectedId)) return undefined;
   const callTool: McpToolCaller = async (tool, args) => {
     const current = localSwarmConnections(workspaceDirs).find((c) => c.endpointId === selectedId);

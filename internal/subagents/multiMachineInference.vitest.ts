@@ -5,6 +5,7 @@ import {
   MultiMachineInferenceRegistry,
   providerEndpointId,
   routeKeyParts,
+  parseQualificationArtifact,
   snapshotProviderModels,
 } from "./multiMachineInference";
 import { ReservationManager } from "./admission";
@@ -21,6 +22,79 @@ const ep = (id: string, active: number, latencyMs: number, ctx = 4096) => ({
   models: [{ id: "m", contextTokens: ctx, capabilities: ["summarization"] }],
 });
 describe("MultiMachineInferenceRegistry", () => {
+  it("qualification and heartbeat gate background routing gap-E", () => {
+    const r = new MultiMachineInferenceRegistry();
+    r.upsert({ ...ep("unqualified", 0, 1), models: [{ id: "m", contextTokens: 32768, qualification: "unqualified", supervisedOnly: true }] } as never);
+    r.upsert({ ...ep("qualified", 0, 900), models: [{ id: "m", contextTokens: 32768, qualification: "qualified", qualificationExpiresAt: now + 60000 }] } as never);
+    r.upsert({ ...ep("stale-heartbeat", 0, 1), lastHeartbeat: now - 120000, models: [{ id: "m", contextTokens: 32768, qualification: "qualified" }] } as never);
+    const route = r.route({ priority: "background", idempotent: true }, now);
+    expect(route?.endpoint.id).toBe("qualified");
+    expect(route?.reason).toContain("qualification qualified");
+    expect(r.route({ priority: "interactive", idempotent: true, endpointId: "unqualified" }, now)?.endpoint.id).toBe("unqualified");
+    const unknown = new MultiMachineInferenceRegistry();
+    unknown.setQualificationArtifact({ generatedAt: now, results: [] });
+    unknown.upsert({ ...ep("unknown", 0, 1), models: [{ id: "m", contextTokens: 32768 }] } as never);
+    expect(unknown.route({ priority: "background", idempotent: true }, now)).toBeUndefined();
+    expect(unknown.route({ priority: "background", idempotent: true, allowUnknownQualification: true }, now)?.endpoint.id).toBe("unknown");
+    expect(unknown.route({ priority: "background", idempotent: true, endpointId: "unknown" }, now)).toBeUndefined();
+    expect(unknown.route({ priority: "background", idempotent: true, endpointId: "unknown", explicitQualificationOverride: true }, now)?.endpoint.id).toBe("unknown");
+    unknown.setAllowUnknownQualification(true);
+    expect(unknown.route({ priority: "background", idempotent: true }, now)?.endpoint.id).toBe("unknown");
+    const snap = unknown.snapshot(now);
+    expect(snap.endpoints[0].models[0].qualification).toBe("unknown");
+    unknown.touch("unknown", now + 1000);
+    expect(unknown.snapshot(now + 1000).endpoints[0].lastHeartbeat).toBe(now + 1000);
+    const isolated = new MultiMachineInferenceRegistry();
+    isolated.upsert({ ...ep("unknown", 0, 1), models: [{ id: "m", contextTokens: 32768 }] } as never);
+    expect(isolated.route({ priority: "background", idempotent: true }, now)?.endpoint.id).toBe("unknown");
+    const reset = new MultiMachineInferenceRegistry();
+    reset.setQualificationArtifact({ generatedAt: now, results: [] });
+    reset.upsert({ ...ep("unknown", 0, 1), models: [{ id: "m", contextTokens: 32768 }] } as never);
+    expect(reset.route({ priority: "background", idempotent: true }, now)).toBeUndefined();
+    reset.setQualificationArtifact(undefined);
+    expect(reset.route({ priority: "background", idempotent: true }, now)?.endpoint.id).toBe("unknown");
+    const scoped = new MultiMachineInferenceRegistry();
+    scoped.setQualificationArtifact({ generatedAt: now, results: [] });
+    scoped.upsert({ ...ep("unknown", 0, 1), models: [{ id: "m", contextTokens: 32768 }] } as never);
+    expect(scoped.route({ priority: "background", idempotent: true, endpointId: "unknown", explicitQualificationOverride: true }, now)?.endpoint.id).toBe("unknown");
+    expect(scoped.route({ priority: "background", idempotent: true, endpointId: "unknown" }, now)).toBeUndefined();
+    const expiredRestart = new MultiMachineInferenceRegistry();
+    expiredRestart.upsert({ ...ep("expired", 0, 1), models: [{ id: "m", contextTokens: 32768, qualification: "qualified", qualificationExpiresAt: now - 1 }] } as never);
+    expect(expiredRestart.route({ priority: "background", idempotent: true }, now)).toBeUndefined();
+    const nan = new MultiMachineInferenceRegistry();
+    nan.upsert({ ...ep("nan", 0, 1), lastHeartbeat: Number.NaN, models: [{ id: "m", contextTokens: 32768, qualification: "qualified" }] } as never);
+    expect(nan.route({ priority: "background", idempotent: true }, now)).toBeUndefined();
+  });
+
+  it("qualification artifact producer format, stale fail-closed gap-E", () => {
+    const fresh = parseQualificationArtifact({ generatedAt: now, results: [
+      { model: "good", status: "PASS", score: 0.9, repeats: 3 },
+      { model: "weak", status: "PASS", score: 0.5, repeats: 3 },
+      { instanceId: "few", status: "qualified", score: 0.95, repeats: 1 },
+    ] }, now);
+    expect(fresh.get("model:good")).toMatchObject({ qualification: "qualified", supervisedOnly: false, score: 0.9, repeats: 3 });
+    expect(fresh.get("model:weak")?.qualification).toBe("unqualified");
+    expect(fresh.get("instance:few")?.supervisedOnly).toBe(true);
+    const stale = parseQualificationArtifact({ generatedAt: new Date(now).toISOString(), expiresAt: new Date(now - 1).toISOString(), results: [{ model: "good", status: "qualified", score: 0.9, repeats: 3 }] }, now);
+    expect(stale.get("model:good")).toMatchObject({ qualification: "unknown", supervisedOnly: true });
+    const strict = parseQualificationArtifact({ schemaVersion: 1, generatedAt: now, results: [
+      { model: "noscore", status: "qualified", repeats: 3 },
+      { model: "frac", status: "qualified", score: 0.9, repeats: 3.5 },
+      { model: "unk", status: "unknown", score: 0.9, repeats: 3 },
+      { model: "conflict", status: "qualified", score: 0.9, repeats: 3 },
+      { model: "conflict", status: "unqualified", score: 0.1, repeats: 3 },
+    ] }, now);
+    expect(strict.get("model:noscore")?.qualification).toBe("unqualified");
+    expect(strict.get("model:frac")?.qualification).toBe("unqualified");
+    expect(strict.get("model:unk")?.qualification).toBe("unknown");
+    expect(strict.get("model:conflict")?.qualification).toBe("unknown");
+    expect(parseQualificationArtifact({ schemaVersion: 2, generatedAt: now, results: [{ model: "x", status: "qualified", score: 1, repeats: 3 }] }, now).size).toBe(0);
+    expect(parseQualificationArtifact({ results: [{ model: "x", status: "qualified", score: 1, repeats: 3 }] }, now).get("model:x")?.qualification).toBe("unknown");
+    const r = new MultiMachineInferenceRegistry();
+    snapshotProviderModels([{ model: "good", providerName: "llamarack", knownContextLength: 32768 } as never], r, now, undefined, { generatedAt: now, results: [{ model: "good", status: "qualified", score: 0.9, repeats: 3 }] });
+    expect(r.route({ priority: "background", idempotent: true }, now)?.reason).toContain("qualification qualified");
+  });
+
   it("routes interactive to lowest latency available endpoint", () => {
     const r = new MultiMachineInferenceRegistry();
     r.upsert(ep("slow", 0, 900));

@@ -139,7 +139,7 @@ describe("local delegation plan runner", () => {
     for (const current of [[false], [true, true, false]]) {
       const events: any[] = [];
       const callTool = vi.fn(async (tool: string) =>
-        tool === "spawn_task" ? { task_id: "ext-stale" } : { state: "completed", result: "Short summary" },
+        tool === "list_backends" ? { backends: [{ name: "test" }] } : tool === "spawn_task" ? { task_id: "ext-stale" } : { state: "completed", result: "Short summary" },
       );
       let checks = 0;
       const release: any = () => true;
@@ -153,7 +153,7 @@ describe("local delegation plan runner", () => {
         scheduler: { acquire: async () => release } as any,
       });
       const outcome = await runner({
-        subtask: subtask(),
+        subtask: subtask({ localDelegation: { kind: "summarization", backend: "test" } as never }),
         prompt: "prompt",
         attempt: 1,
         signal: new AbortController().signal,

@@ -161,6 +161,8 @@ export const experimentalConfigYamlSchema = z.object({
       maxTelemetryAgeMs: z.number().int().min(0).optional(),
       minContextTokens: z.number().int().min(1024).max(1048576).optional(),
       leaseMs: z.number().int().min(1000).max(3600000).optional(),
+      qualificationArtifactPath: z.string().max(1024).optional(),
+      allowUnknownQualification: z.boolean().optional(),
     })
     .optional(),
   toolOutputCompression: z

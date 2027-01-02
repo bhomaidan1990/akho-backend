@@ -59,7 +59,7 @@ import {
   serializePromptTemplates,
 } from "./util";
 import { validateConfig } from "./validation.js";
-import { snapshotProviderModels } from "../internal/subagents/multiMachineInference";
+import { globalInferenceRegistry, readQualificationArtifact, snapshotProviderModels } from "../internal/subagents/multiMachineInference";
 import { modelSelectionKey } from "../internal/llm/modelSelection";
 
 export function resolveSerializedConfig(
@@ -418,6 +418,12 @@ async function intermediateToFinalConfig({
     undefined,
     Date.now(),
     (model) => modelSelectionKey(model as never),
+    (() => {
+      const artifact = readQualificationArtifact(config.experimental?.workerCapacity?.qualificationArtifactPath);
+      globalInferenceRegistry.setQualificationArtifact(artifact);
+      globalInferenceRegistry.setAllowUnknownQualification(config.experimental?.workerCapacity?.allowUnknownQualification === true);
+      return artifact;
+    })(),
   );
 
   // Trigger MCP server refreshes (Config is reloaded again once connected!)

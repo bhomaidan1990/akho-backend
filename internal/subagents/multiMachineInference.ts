@@ -1,3 +1,4 @@
+import * as fs from "node:fs";
 import { globalAdmissionManager, ReservationManager } from "./admission";
 import { measuredContextSlots } from "./workerResult";
 
@@ -40,6 +41,11 @@ export interface InferenceModel {
   contextPerSlot?: number;
   modelWeightsMiB?: number;
   kvCacheBytesPerToken?: number;
+  qualification?: "qualified" | "unqualified" | "unknown";
+  supervisedOnly?: boolean;
+  qualificationExpiresAt?: number;
+  qualificationScore?: number;
+  qualificationRepeats?: number;
 }
 export interface InferenceProvenance {
   endpointId: string;
@@ -61,6 +67,7 @@ export interface InferenceEndpoint {
   vramFreeMiB?: number;
   vramTotalMiB?: number;
   observedAt: number;
+  lastHeartbeat?: number;
   source?: string;
   sources?: string[];
   identityConflict?: boolean;
@@ -82,6 +89,9 @@ export interface InferenceRouteRequest {
   endpointId?: string;
   instanceId?: string;
   allowLegacyFallback?: boolean;
+  allowUnknownQualification?: boolean;
+  explicitQualificationOverride?: boolean;
+  selectionOnly?: boolean;
   affinityDeviceId?: string;
   sessionId?: string;
   wait?: boolean;
@@ -196,7 +206,9 @@ function valid(e: InferenceEndpoint, now: number): boolean {
     e.connected &&
     e.healthy &&
     Number.isFinite(e.observedAt) &&
-    now - e.observedAt <= MAX_AGE_MS &&
+    (e.lastHeartbeat === undefined || Number.isFinite(e.lastHeartbeat)) &&
+    now - (e.lastHeartbeat ?? e.observedAt) <= MAX_AGE_MS &&
+    now >= (e.lastHeartbeat ?? e.observedAt) &&
     now >= e.observedAt &&
     !e.identityConflict &&
     (e.capacity === undefined || validCapacity(e.capacity) !== undefined) &&
@@ -220,7 +232,10 @@ function normalizeDevice(
     parallelSlots: validCapacity(device.parallelSlots ?? device.capacity),
     active: bounded(device.active, 0),
     queueDepth: bounded(device.queueDepth, 0),
-    observedAt: device.observedAt ?? endpoint.observedAt,
+    observedAt: Number.isFinite(device.observedAt) ? device.observedAt : endpoint.observedAt,
+    lastHeartbeat: Number.isFinite(device.lastHeartbeat) ? device.lastHeartbeat : endpoint.lastHeartbeat,
+    vramFreeMiB: Number.isFinite(device.vramFreeMiB) ? device.vramFreeMiB : undefined,
+    vramTotalMiB: Number.isFinite(device.vramTotalMiB) ? device.vramTotalMiB : undefined,
   };
 }
 function cloneEndpoint(e: InferenceEndpoint): InferenceEndpoint {
@@ -246,6 +261,15 @@ export class MultiMachineInferenceRegistry {
     at: number;
   }> = [];
   private listeners = new Set<() => void>();
+  private allowUnknownDefault = false;
+  private qualificationArtifact: unknown;
+  private qualificationConfigured = false;
+  setAllowUnknownQualification(value: boolean): void { this.allowUnknownDefault = value === true; }
+  setQualificationArtifact(artifact: unknown): void { this.qualificationArtifact = artifact; this.qualificationConfigured = artifact !== undefined; }
+  qualificationRecordFor(instanceId: string | undefined, modelId: string, now = Date.now()): QualificationRecord | undefined {
+    const records = parseQualificationArtifact(this.qualificationArtifact, now);
+    return (instanceId ? records.get(`instance:${instanceId}`) : undefined) ?? records.get(`model:${modelId}`);
+  }
   private activity = new Map<string, { observed: number; local: number }>();
   private modelActivityAliases = new Map<string, string>();
   private activityFor(key: string): { observed: number; local: number } {
@@ -533,6 +557,9 @@ export class MultiMachineInferenceRegistry {
           )
           .map((m) => ({
             ...m,
+            qualification: (["qualified", "unqualified", "unknown"] as const).includes(m.qualification as never) ? m.qualification : "unknown" as const,
+            supervisedOnly: m.supervisedOnly === true,
+            qualificationExpiresAt: Number.isFinite(m.qualificationExpiresAt) ? m.qualificationExpiresAt : undefined,
             deviceIds: m.deviceIds ? [...new Set(m.deviceIds)] : undefined,
             active: bounded(m.active, 0),
             idleSince:
@@ -620,13 +647,16 @@ export class MultiMachineInferenceRegistry {
     const endpoint = this.endpoints.get(id);
     if (!endpoint || !valid(endpoint, now)) return;
     endpoint.observedAt = now;
+    endpoint.lastHeartbeat = now;
     for (const device of endpoint.devices ?? []) {
       if (
         device.observedAt !== undefined &&
         now - device.observedAt <= MAX_AGE_MS &&
         now >= device.observedAt
-      )
+      ) {
         device.observedAt = now;
+        device.lastHeartbeat = now;
+      }
     }
     this.notify();
   }
@@ -703,6 +733,7 @@ export class MultiMachineInferenceRegistry {
         vramFreeMiB: e.vramFreeMiB,
         vramTotalMiB: e.vramTotalMiB,
         observedAt: e.observedAt,
+        lastHeartbeat: e.lastHeartbeat,
         models: e.models.map((m) => ({
           id: m.id,
           selectionId: m.selectionId,
@@ -718,9 +749,15 @@ export class MultiMachineInferenceRegistry {
           kvCacheBytesPerToken: m.kvCacheBytesPerToken,
           deviceIds: m.deviceIds,
           parallelSlots: m.parallelSlots,
+          qualification: m.qualification ?? "unknown",
+          supervisedOnly: m.supervisedOnly ?? false,
+          qualificationExpiresAt: m.qualificationExpiresAt,
+          qualificationScore: m.qualificationScore,
+          qualificationRepeats: m.qualificationRepeats,
+          identityId: m.identityId,
           active: m.active ?? 0,
         })),
-        devices: (e.devices ?? []).map((d) => ({ ...d })),
+        devices: (e.devices ?? []).map((d) => normalizeDevice(d, e)),
       })),
       lastRoutes: [...this.lastRoutes],
     };
@@ -758,8 +795,9 @@ export class MultiMachineInferenceRegistry {
     const e = this.endpoints.get(endpointId);
     if (!e) return;
     e.observedAt = now;
+    e.lastHeartbeat = now;
     const device = e.devices?.find((d) => d.id === deviceId);
-    if (device) device.observedAt = e.observedAt;
+    if (device) { device.observedAt = e.observedAt; device.lastHeartbeat = now; }
     this.reconcileActivity(e);
   }
   recordEnd(
@@ -793,6 +831,7 @@ export class MultiMachineInferenceRegistry {
     if (e.connected) {
       e.healthy = healthy;
       e.observedAt = now;
+      e.lastHeartbeat = now;
     }
     const device = e.devices?.find((d) => d.id === deviceId);
     if (device) {
@@ -800,6 +839,7 @@ export class MultiMachineInferenceRegistry {
       if (e.connected) {
         device.healthy = healthy;
         device.observedAt = e.observedAt;
+        device.lastHeartbeat = now;
       }
     }
     this.reconcileActivity(e);
@@ -894,6 +934,7 @@ export class MultiMachineInferenceRegistry {
     request: InferenceRouteRequest,
     now = Date.now(),
     exclude = new Set<string>(),
+    explicitChoiceOverride?: boolean,
   ): InferenceRoute | undefined {
     const routes: InferenceRoute[] = [];
     const preferredPresent = [...this.endpoints.values()].some(
@@ -926,6 +967,24 @@ export class MultiMachineInferenceRegistry {
         if (
           request.capability &&
           !(model.capabilities ?? []).includes(request.capability)
+        )
+          continue;
+        const explicitChoice =
+          explicitChoiceOverride ?? request.explicitQualificationOverride === true;
+        const qualification = model.qualification ?? "unknown";
+        const qualificationExpired =
+          qualification === "qualified" &&
+          (model.qualificationExpiresAt === undefined || model.qualificationExpiresAt <= now);
+        if (
+          request.priority === "background" &&
+          !explicitChoice &&
+          (model.supervisedOnly ||
+            qualification === "unqualified" ||
+            qualificationExpired ||
+            (qualification === "unknown" &&
+              this.qualificationConfigured &&
+              endpoint.kind !== "cloud" &&
+              !(request.allowUnknownQualification ?? this.allowUnknownDefault)))
         )
           continue;
         const fixedContext =
@@ -979,9 +1038,12 @@ export class MultiMachineInferenceRegistry {
             (device.connected === false || device.healthy === false)
           )
             continue;
+          const deviceHeartbeat = device?.lastHeartbeat ?? device?.observedAt;
           if (
-            device?.observedAt !== undefined &&
-            (now - device.observedAt > MAX_AGE_MS || now < device.observedAt)
+            deviceHeartbeat !== undefined &&
+            (!Number.isFinite(deviceHeartbeat) ||
+              now - deviceHeartbeat > MAX_AGE_MS ||
+              now < deviceHeartbeat)
           )
             continue;
           const free = device?.vramFreeMiB ?? endpoint.vramFreeMiB;
@@ -1031,6 +1093,7 @@ export class MultiMachineInferenceRegistry {
             [model.active ?? 0, instanceCapacity],
           ];
           if (
+            !request.selectionOnly &&
             scopes.some(
               ([active, capacity]) =>
                 capacity !== undefined && active >= capacity,
@@ -1038,6 +1101,7 @@ export class MultiMachineInferenceRegistry {
           )
             continue;
           if (
+            !request.selectionOnly &&
             !scopes.some(([, capacity]) => capacity !== undefined) &&
             LOCAL_KINDS.has(endpoint.kind) &&
             endpoint.active >= 1
@@ -1100,7 +1164,7 @@ export class MultiMachineInferenceRegistry {
               modelId: model.id,
               selectionId: model.selectionId,
             },
-            reason: `endpoint ${endpoint.id} kind ${endpoint.kind}${device ? ` device ${device.id}` : ""}${model.instanceId ? ` instance ${model.instanceId}` : ""} model ${model.id} load endpoint ${endpoint.active}/${endpoint.capacity ?? "unknown"} device ${device?.active ?? 0}/${device?.capacity ?? "unknown"} model ${model.active ?? 0}/${instanceCapacity ?? "unknown"} measuredSlots ${measured?.measuredSlots ?? "unknown"} requestedContext ${requestedContext || "unknown"} weights ${model.modelWeightsMiB ?? "unknown"} MiB KV ${model.kvCacheBytesPerToken ?? "unknown"} bytes/token VRAM free ${free ?? "unknown"}/${device?.vramTotalMiB ?? endpoint.vramTotalMiB ?? "unknown"} MiB queue ${queue} latency ${latency}ms`,
+            reason: `endpoint ${endpoint.id} kind ${endpoint.kind}${device ? ` device ${device.id}` : ""}${model.instanceId ? ` instance ${model.instanceId}` : ""} model ${model.id} load endpoint ${endpoint.active}/${endpoint.capacity ?? "unknown"} device ${device?.active ?? 0}/${device?.capacity ?? "unknown"} model ${model.active ?? 0}/${instanceCapacity ?? "unknown"} measuredSlots ${measured?.measuredSlots ?? "unknown"} requestedContext ${requestedContext || "unknown"} weights ${model.modelWeightsMiB ?? "unknown"} MiB KV ${model.kvCacheBytesPerToken ?? "unknown"} bytes/token VRAM free ${free ?? "unknown"}/${device?.vramTotalMiB ?? endpoint.vramTotalMiB ?? "unknown"} MiB queue ${queue} latency ${latency}ms qualification ${model.qualification ?? "unknown"}${model.supervisedOnly ? " supervisedOnly" : ""} heartbeat ${endpoint.lastHeartbeat ?? endpoint.observedAt}`,
           });
         }
       }
@@ -1130,7 +1194,7 @@ export class MultiMachineInferenceRegistry {
   async execute<T>(
     request: InferenceRouteRequest,
     holderId: string,
-    run: (route: InferenceRoute) => Promise<T>,
+    run: (route: InferenceRoute, leaseSignal?: AbortSignal) => Promise<T>,
     admission: ReservationManager = globalAdmissionManager,
   ): Promise<{ result: T; route: InferenceRoute; attempts: string[] }> {
     const scheduler = new FleetScheduler(this, admission);
@@ -1250,7 +1314,11 @@ export class ConversationAffinityStore {
         device.connected !== false &&
         device.healthy !== false &&
         (device.observedAt === undefined ||
-          (now - device.observedAt <= MAX_AGE_MS && now >= device.observedAt)));
+          (now - device.observedAt <= MAX_AGE_MS && now >= device.observedAt)) &&
+        ((device.lastHeartbeat ?? device.observedAt) === undefined ||
+          (Number.isFinite(device.lastHeartbeat ?? device.observedAt) &&
+            now - (device.lastHeartbeat ?? device.observedAt)! <= MAX_AGE_MS &&
+            now >= (device.lastHeartbeat ?? device.observedAt)!)));
     if (!model || !deviceOk) {
       this.invalidate(sessionId, "disconnected", scope);
       return undefined;
@@ -1630,7 +1698,7 @@ export class FleetScheduler {
             pin.selectionId !== undefined &&
             request.selectionId !== pin.selectionId));
       if (pin && !explicitConflict) {
-        return this.registry.route(
+        const pinned = this.registry.route(
           {
             ...request,
             endpointId: pin.endpointId,
@@ -1640,7 +1708,17 @@ export class FleetScheduler {
           },
           this.now(),
           entry.exclude,
+          request.explicitQualificationOverride === true,
         );
+        if (pinned || request.explicitQualificationOverride) return pinned;
+        const pinnedModel = this.registry.list(this.now())
+          .find((e) => e.id === pin.endpointId)?.models
+          .find((m) => m.id === pin.modelId && (pin.instanceId === undefined || m.instanceId === pin.instanceId));
+        const qualificationBlocked = !!pinnedModel && request.priority === "background" &&
+          (pinnedModel.supervisedOnly || pinnedModel.qualification === "unqualified" ||
+            (pinnedModel.qualificationExpiresAt !== undefined && pinnedModel.qualificationExpiresAt <= this.now()));
+        if (!qualificationBlocked) return pinned;
+        this.affinity.expireSession(request.sessionId, scope);
       }
       if (
         existing?.state === "pinned" &&
@@ -1675,10 +1753,7 @@ export class FleetScheduler {
           ? this.admission.tryAcquire(entry.holderId, pools, {
               priority: entry.request.priority,
               leaseMs: entry.request.priority === "interactive" ? 0 : undefined,
-              onExpire: () => {
-                leaseExpired = true;
-                leaseController.abort();
-              },
+              onExpire: () => { leaseExpired = true; leaseController.abort(); },
             })
           : { ok: true as const, reservation: { id: "none", holderId: entry.holderId, pools: [], generation: 0, expired: false, isCurrent: () => true, checkGeneration: (generation: number) => generation === 0, release: () => true, renew: () => false } };
         if (!acquired.ok) {
@@ -1747,9 +1822,7 @@ export class FleetScheduler {
             throw new Error("Worker lease expired without heartbeat; outcome unknown, never completed.");
           }
           const result = await entry.run(route, leaseController.signal, fence);
-          if (!fence.isCurrent()) {
-            throw new Error("Worker lease expired without heartbeat; outcome unknown, never completed.");
-          }
+          if (!fence.isCurrent()) throw new Error("Worker lease expired without heartbeat; outcome unknown, never completed.");
           this.registry.recordEnd(
             route.endpoint.id,
             Date.now() - started,
@@ -1901,7 +1974,105 @@ export interface ProviderModelSnapshotInput {
   kvCacheBytesPerToken?: number;
   vramFreeMiB?: number;
   vramTotalMiB?: number;
+  qualification?: "qualified" | "unqualified" | "unknown";
+  supervisedOnly?: boolean;
+  qualificationExpiresAt?: number;
+  qualificationScore?: number;
+  qualificationRepeats?: number;
+  lastHeartbeat?: number;
 }
+export interface QualificationRecord {
+  qualification: "qualified" | "unqualified" | "unknown";
+  supervisedOnly: boolean;
+  expiresAt?: number;
+  score?: number;
+  repeats?: number;
+}
+
+function artifactTime(value: unknown): number | undefined {
+  if (typeof value === "number") return Number.isFinite(value) ? value : undefined;
+  if (typeof value === "string") {
+    const parsed = Date.parse(value);
+    return Number.isFinite(parsed) ? parsed : undefined;
+  }
+  return undefined;
+}
+
+export function parseQualificationArtifact(
+  input: unknown,
+  now = Date.now(),
+): Map<string, QualificationRecord> {
+  const out = new Map<string, QualificationRecord>();
+  if (!input || typeof input !== "object") return out;
+  const artifact = input as Record<string, unknown>;
+  const schemaVersion = artifact.schemaVersion ?? artifact.schema_version;
+  if (schemaVersion !== undefined && schemaVersion !== 1) return out;
+  const generatedAt = artifactTime(artifact.generatedAt ?? artifact.generated_at);
+  const expiresAt = artifactTime(artifact.expiresAt ?? artifact.expires_at) ??
+    (generatedAt !== undefined ? generatedAt + 30 * 24 * 3600_000 : undefined);
+  const stale =
+    generatedAt === undefined ||
+    generatedAt > now ||
+    now - generatedAt > 30 * 24 * 3600_000 ||
+    (expiresAt !== undefined && expiresAt <= now);
+  const rows = Array.isArray(artifact.results) ? artifact.results : Array.isArray(artifact.models) ? artifact.models : [];
+  for (const row of rows) {
+    if (!row || typeof row !== "object") continue;
+    const r = row as Record<string, unknown>;
+    const keys = [
+      typeof r.instanceId === "string" && r.instanceId ? `instance:${r.instanceId}` : undefined,
+      typeof r.identityId === "string" && r.identityId ? `identity:${r.identityId}` : undefined,
+      typeof (r.modelId ?? r.model) === "string" && (r.modelId ?? r.model) ? `model:${r.modelId ?? r.model}` : undefined,
+    ].filter((v): v is string => !!v);
+    if (!keys.length) continue;
+    const status = String(r.qualification ?? r.status ?? r.verdict ?? "").toLowerCase();
+    const score = typeof r.score === "number" ? r.score : typeof r.correctness === "number" ? r.correctness : undefined;
+    const repeats = typeof r.repeats === "number" ? r.repeats : undefined;
+    const qualified = !stale && (status === "qualified" || status === "pass" || status === "passed") &&
+      score !== undefined && Number.isFinite(score) && score >= 0.8 && score <= 1 &&
+      repeats !== undefined && Number.isInteger(repeats) && repeats >= 3;
+    const record: QualificationRecord = stale || status === "unknown"
+      ? { qualification: "unknown", supervisedOnly: true, expiresAt, score, repeats }
+      : qualified
+        ? { qualification: "qualified", supervisedOnly: r.supervisedOnly === true, expiresAt, score, repeats }
+        : { qualification: "unqualified", supervisedOnly: true, expiresAt, score, repeats };
+    for (const key of keys) {
+      const prior = out.get(key);
+      out.set(key, prior && prior.qualification !== record.qualification
+        ? { qualification: "unknown", supervisedOnly: true, expiresAt, score, repeats }
+        : record);
+    }
+  }
+  return out;
+}
+
+export function applyQualificationArtifact(
+  models: ProviderModelSnapshotInput[],
+  artifact: unknown,
+  now = Date.now(),
+): ProviderModelSnapshotInput[] {
+  const records = parseQualificationArtifact(artifact, now);
+  if (!records.size) return models;
+  return models.map((model) => {
+    const record =
+      (model.instanceId ? records.get(`instance:${model.instanceId}`) : undefined) ??
+      (model.modelIdentity?.id ? records.get(`identity:${model.modelIdentity.id}`) : undefined) ??
+      records.get(`model:${model.model}`);
+    return record
+      ? { ...model, qualification: record.qualification, supervisedOnly: record.supervisedOnly, qualificationExpiresAt: record.expiresAt, qualificationScore: record.score, qualificationRepeats: record.repeats }
+      : model;
+  });
+}
+
+export function readQualificationArtifact(path: string | undefined): unknown {
+  if (!path) return undefined;
+  try {
+    return JSON.parse(fs.readFileSync(path, "utf8"));
+  } catch {
+    return { results: [] };
+  }
+}
+
 export function providerEndpointId(model: ProviderModelSnapshotInput): string {
   let endpoint = model.providerName;
   if (model.apiBase) {
@@ -1924,7 +2095,9 @@ export function snapshotProviderModels(
   now = Date.now(),
   selectionIdFor: (model: ProviderModelSnapshotInput) => string = (m) =>
     m.title ?? m.model,
+  qualificationArtifact?: unknown,
 ): void {
+  models = applyQualificationArtifact(models, qualificationArtifact, now);
   const grouped = new Map<string, InferenceEndpoint>();
   for (const model of models) {
     if (!model.model) continue;
@@ -1954,6 +2127,7 @@ export function snapshotProviderModels(
       vramFreeMiB: model.vramFreeMiB,
       vramTotalMiB: model.vramTotalMiB,
       observedAt: now,
+      lastHeartbeat: model.lastHeartbeat ?? now,
       source: "provider-discovery",
       providerId: model.providerName,
       origin:
@@ -2010,6 +2184,11 @@ export function snapshotProviderModels(
           model.modelWeightsMiB ?? model.routing?.modelWeightsMiB,
         kvCacheBytesPerToken:
           model.kvCacheBytesPerToken ?? model.routing?.kvCacheBytesPerToken,
+        qualification: model.qualification,
+        supervisedOnly: model.supervisedOnly,
+        qualificationExpiresAt: model.qualificationExpiresAt,
+        qualificationScore: model.qualificationScore,
+        qualificationRepeats: model.qualificationRepeats,
       });
     }
     grouped.set(id, endpoint);
