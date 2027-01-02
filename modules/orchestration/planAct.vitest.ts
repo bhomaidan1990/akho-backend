@@ -1,9 +1,10 @@
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { describe, expect, it, vi } from "vitest";
 
+import { executeProductionPlanAct } from "./adapter";
 import { executePlanAct, parsePlanMarkdown } from "./planAct";
 import type { AgentExecutor } from "./types";
 
@@ -354,5 +355,108 @@ describe("plan act critical correctness", () => {
     };
     await Promise.all([executePlanAct(input), executePlanAct(input)]);
     expect(calls).toBe(2);
+  });
+
+  it("production path persists transitions and scopes context to dependencies", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "plan-act-"));
+    const prompts = new Map<string, string>();
+    const runner = vi.fn(async ({ subtask, prompt }: never) => {
+      const task = subtask as { id: string };
+      prompts.set(task.id, prompt as string);
+      const state = JSON.parse(readFileSync(join(dir, "prod-1.json"), "utf8"));
+      expect(state.tasks[task.id].status).toBe("running");
+      return {
+        result: {
+          schemaVersion: 1 as const,
+          status: "completed" as const,
+          summary: "done",
+          findings: [
+            {
+              claim: "x",
+              evidence: [
+                { path: `${task.id}.ts`, line: 1, observation: "seen" },
+              ],
+            },
+          ],
+          filesRead: [`${task.id}.ts`],
+          blockers: [],
+        },
+        usage: { inputTokens: 1, outputTokens: 1 },
+      };
+    });
+    const plan = `# Prod\n\n- [ ] a: First\n- [ ] c: Unrelated\n- [ ] b: Second (depends: a)\n`;
+    const input = {
+      markdown: plan,
+      runId: "prod-1",
+      planVersion: 1,
+      stateDir: dir,
+      runner: runner as never,
+    };
+    const [first, second] = await Promise.all([
+      executeProductionPlanAct(input),
+      executeProductionPlanAct(input),
+    ]);
+    expect(first.status).toBe("completed");
+    expect(second.status).toBe("completed");
+    expect(runner).toHaveBeenCalledTimes(3);
+    expect(prompts.get("b")).toContain("a.ts:1");
+    expect(prompts.get("b")).not.toContain("c.ts:1");
+    const state = JSON.parse(readFileSync(join(dir, "prod-1.json"), "utf8"));
+    expect(
+      Object.values(state.tasks).map(
+        (task) => (task as { status: string }).status,
+      ),
+    ).toEqual(["completed", "completed", "completed"]);
+  });
+
+  it("restart does not redispatch completed tasks, pending still run", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "plan-act-"));
+    const plan = `# Restart\n\n- [ ] a: First\n- [ ] b: Second (depends: a)\n`;
+    const { createHash } = await import("node:crypto");
+    const done = {
+      taskId: "a",
+      attemptId: "restart-1:a:1",
+      status: "completed",
+      evidence: ["a.ts:1"],
+      blockers: [],
+    };
+    writeFileSync(
+      join(dir, "restart-1.json"),
+      JSON.stringify({
+        runId: "restart-1",
+        planVersion: 1,
+        planHash: createHash("sha256").update(plan).digest("hex"),
+        tasks: {
+          a: {
+            status: "completed",
+            attemptId: "restart-1:a:1",
+            updatedAt: new Date().toISOString(),
+            result: done,
+          },
+          b: {
+            status: "pending",
+            attemptId: "restart-1:b:1",
+            updatedAt: new Date().toISOString(),
+          },
+        },
+        results: { a: done },
+      }),
+    );
+    const exec = executor();
+    const result = await executePlanAct({
+      markdown: plan,
+      runId: "restart-1",
+      planVersion: 1,
+      stateDir: dir,
+      executor: exec,
+    });
+    expect(result.status).toBe("completed");
+    expect(exec.execute).toHaveBeenCalledOnce();
+    expect((exec.execute as ReturnType<typeof vi.fn>).mock.calls[0][0].id).toBe(
+      "b",
+    );
+    expect(
+      (exec.execute as ReturnType<typeof vi.fn>).mock.calls[0][0].prompt,
+    ).toContain("a.ts:1");
   });
 });

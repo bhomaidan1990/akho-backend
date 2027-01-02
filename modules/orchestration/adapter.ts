@@ -5,6 +5,7 @@ import {
 } from "../../internal/subagents/decompositionPlan";
 import type { SubtaskRunner } from "../../subagents/sequentialExecutor";
 import { assertValidTaskGraph } from "./graph";
+import { executePlanAct, type PlanActResult } from "./planAct";
 import type {
   AgentExecutor,
   AgentResult,
@@ -145,4 +146,26 @@ export function productionAgentExecutor(runner: SubtaskRunner): AgentExecutor {
       return statuses.get(executionId) ?? "unknown";
     },
   };
+}
+
+export interface ProductionPlanActInput {
+  markdown: string;
+  runId: string;
+  planVersion: number;
+  stateDir: string;
+  runner: SubtaskRunner;
+  maxParallel?: number;
+}
+
+export function executeProductionPlanAct(
+  input: ProductionPlanActInput,
+): Promise<PlanActResult> {
+  return executePlanAct({
+    markdown: input.markdown,
+    runId: input.runId,
+    planVersion: input.planVersion,
+    stateDir: input.stateDir,
+    executor: productionAgentExecutor(input.runner),
+    maxParallel: input.maxParallel,
+  });
 }
