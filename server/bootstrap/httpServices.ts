@@ -255,6 +255,19 @@ export function createHttpHandler(ctx: HttpContext) {
         return sendJson(res, 403, { error: "missing request origin" });
       }
       if (url.pathname === "/api/ollama/health" && req.method === "GET") {
+        if (!options.ollamaUrl) {
+          return sendJson(res, 200, {
+            ok: false,
+            configured: false,
+            legacy: true,
+            provider: "ollama",
+            url: null,
+            models: [],
+            modelCount: 0,
+            error:
+              "Ollama is legacy explicit only: set OLLAMA_URL or configure an Ollama provider explicitly. No default Ollama endpoint is probed.",
+          });
+        }
         try {
           const response = await fetch(
             new URL("api/tags", `${options.ollamaUrl}/`),
@@ -263,6 +276,9 @@ export function createHttpHandler(ctx: HttpContext) {
           if (!response.ok) {
             return sendJson(res, 503, {
               ok: false,
+              configured: true,
+              legacy: true,
+              provider: "ollama",
               url: options.ollamaUrl,
               models: [],
               status: response.status,
@@ -276,6 +292,9 @@ export function createHttpHandler(ctx: HttpContext) {
             .filter((name): name is string => Boolean(name));
           return sendJson(res, 200, {
             ok: true,
+            configured: true,
+            legacy: true,
+            provider: "ollama",
             url: options.ollamaUrl,
             models,
             modelCount: models.length,
@@ -283,6 +302,9 @@ export function createHttpHandler(ctx: HttpContext) {
         } catch (error) {
           return sendJson(res, 503, {
             ok: false,
+            configured: true,
+            legacy: true,
+            provider: "ollama",
             url: options.ollamaUrl,
             models: [],
             error: String((error as Error)?.message ?? error),
@@ -310,6 +332,15 @@ export function createHttpHandler(ctx: HttpContext) {
         try {
           const body = JSON.parse(await readBody(req));
           const settings = validateOllamaParallel(body);
+          if (
+            /^https?:\/\//i.test(settings.scope) &&
+            settings.scope.replace(/\/+$/, "") !== options.ollamaUrl
+          ) {
+            return sendJson(res, 400, {
+              error:
+                "Ollama is legacy explicit only: a URL scope must match the explicitly configured OLLAMA_URL.",
+            });
+          }
           const all = ollamaParallelSettings();
           all[settings.scope] = settings;
           writeFileSync(
