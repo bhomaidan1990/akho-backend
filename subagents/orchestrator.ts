@@ -26,7 +26,6 @@ import type { CapacitySnapshot } from "../internal/subagents/capacityTelemetry";
 import { resolveModelOrigin } from "../internal/llm/modelOrigin";
 import { redactSecrets } from "../internal/util/errorReport";
 import { inferenceRequestContext } from "../internal/llm/localInference";
-import { deriveAttemptId } from "../internal/subagents/workerResult";
 
 import {
   globalInferenceRegistry,
