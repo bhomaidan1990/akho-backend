@@ -8,6 +8,7 @@ import {
   capTotalResults,
   clampMaxWorkers,
   deriveAttemptId,
+  stampWorkerAttempt,
   emptyWorkerResult,
   extractJsonObject,
   normalizeProseWorkerResult,
@@ -1131,17 +1132,31 @@ export class SubagentOrchestrator {
 
   private emit(snapshot: WorkerRunSnapshot): void {
     for (const worker of snapshot.workers) {
-      worker.attempt = this.deps.attempt ?? worker.attempt ?? 1;
-      worker.attemptId = this.deps.attemptId ?? worker.attemptId ?? deriveAttemptId(snapshot.runId, worker.workerId, worker.attempt);
-      worker.runId = snapshot.runId;
-      if (worker.result) {
-        Object.assign(worker.result, { taskId: (worker.result as { taskId?: string }).taskId ?? worker.workerId, attemptId: worker.attemptId });
+      stampWorkerAttempt(worker, snapshot.runId, this.deps.attempt ?? worker.attempt ?? 1, this.deps.attemptId);
+    }
+    const fenceExpired = !!this.deps.fence && !this.deps.fence();
+    const published: WorkerRunSnapshot = structuredClone(snapshot);
+    if (fenceExpired) {
+      for (const worker of published.workers) {
+        if (worker.status === "cancelled" || worker.status === "timed_out") continue;
+        worker.status = "unknown";
+        worker.result = emptyWorkerResult("blocked", "Worker lease expired without heartbeat; outcome unknown, never completed.", ["Worker lease expired without heartbeat; outcome unknown, never completed."]);
+        stampWorkerAttempt(worker, published.runId, worker.attempt ?? 1, worker.attemptId);
       }
     }
-    for (const worker of snapshot.workers) {
+    if (this.deps.fence && !fenceExpired) {
+      for (const worker of published.workers) {
+        if (worker.status === "completed") {
+          worker.status = "verifying";
+          worker.result = undefined;
+        }
+      }
+    }
+    for (const worker of published.workers) {
       if (!worker.fleet) continue;
       worker.fleet = workerFleetProvenance({
         agentId: worker.fleet.agentId,
+        attemptId: worker.attemptId,
         task: worker.fleet.task,
         status: worker.status,
         machine: worker.fleet.machine,
@@ -1155,76 +1170,69 @@ export class SubagentOrchestrator {
         result: worker.result,
         waitingReason: worker.waitingReason,
         error: worker.error,
-        context: worker.fleet.context
-          ? {
-              ...worker.fleet.context,
-              usedTokens: worker.contextTokens,
-            }
-          : undefined,
+        context: worker.fleet.context ? { ...worker.fleet.context, usedTokens: worker.contextTokens } : undefined,
       });
     }
-    this.persist({ ...snapshot, blockers: undefined });
-    snapshot.blockers = readFleetBlockers();
-    // Persist durable journal before notify (issue #443). Compact
-    // lifecycle summary only: no token deltas, no tool output.
-    // A journal failure does not fail the run, but it is never
-    // silent: snapshot.persistence reports degraded, non-durable
-    // state until an append succeeds again.
+    for (const worker of snapshot.workers) {
+      const pub = published.workers.find((w) => w.workerId === worker.workerId);
+      if (pub?.fleet && worker.fleet) worker.fleet = { ...pub.fleet, status: worker.status };
+    }
+    this.persist({ ...published, blockers: undefined });
+    published.blockers = readFleetBlockers();
+    snapshot.blockers = published.blockers;
     if (this.deps.journal) {
       try {
+        const single = published.workers.length === 1 ? published.workers[0] : undefined;
         const event = this.deps.journal.append({
-          runId: snapshot.runId,
+          runId: published.runId,
+          workerId: single?.workerId,
+          attemptId: single?.attemptId,
           attempt: this.deps.attempt ?? 1,
           type: "worker_state",
           payload: {
-            workers: snapshot.workers.map((worker) => ({
+            attemptIds: Object.fromEntries(published.workers.map((w) => [w.workerId, w.attemptId])),
+            workers: published.workers.map((worker) => ({
               workerId: worker.workerId,
               attemptId: worker.attemptId,
               attempt: worker.attempt,
               title: worker.title,
               status: worker.status,
               applyState: worker.applyState,
+              result: worker.result,
+              fleet: worker.fleet,
             })),
           },
         });
-        if (
-          snapshot.workers.every((worker) =>
-            TERMINAL_WORKER_STATUSES.has(worker.status),
-          )
-        ) {
+        if (published.workers.every((worker) => TERMINAL_WORKER_STATUSES.has(worker.status))) {
           this.deps.journal.append({
-            runId: snapshot.runId,
+            runId: published.runId,
+            workerId: single?.workerId,
+            attemptId: single?.attemptId,
             attempt: this.deps.attempt ?? 1,
             type: "checkpoint",
             payload: {
+              attemptIds: Object.fromEntries(published.workers.map((w) => [w.workerId, w.attemptId])),
               checkpoint: makeCheckpoint({
-                runId: snapshot.runId,
-                workerId: snapshot.workers[0]?.workerId ?? "w1",
+                runId: published.runId,
+                workerId: published.workers[0]?.workerId ?? "w1",
                 attempt: this.deps.attempt ?? 1,
                 boundary: "worker_settled",
                 journalSeq: event.seq,
-                pendingApproval: snapshot.workers.some(
-                  (worker) => worker.applyState === "pending",
-                ),
-                unresolvedOperationIds: this.deps.journal
-                  .unresolvedOperations()
-                  .filter((op) => op.runId === snapshot.runId)
-                  .map((op) => op.operationId),
+                pendingApproval: published.workers.some((worker) => worker.applyState === "pending"),
+                unresolvedOperationIds: this.deps.journal.unresolvedOperations().filter((op) => op.runId === published.runId).map((op) => op.operationId),
               }),
             },
           });
         }
         snapshot.persistence = { durable: true, degraded: false };
+        published.persistence = snapshot.persistence;
       } catch (error) {
-        snapshot.persistence = {
-          durable: false,
-          degraded: true,
-          error: error instanceof Error ? error.message : String(error),
-        };
+        snapshot.persistence = { durable: false, degraded: true, error: error instanceof Error ? error.message : String(error) };
+        published.persistence = snapshot.persistence;
       }
     }
     try {
-      this.deps.onSnapshot?.(structuredClone(snapshot));
+      this.deps.onSnapshot?.(structuredClone(published));
     } catch {
       // UI notification failure must not fail the run.
     }
@@ -1586,6 +1594,14 @@ export class SubagentOrchestrator {
       worker.result = results[index];
     });
     this.emit(snapshot);
+    if (this.deps.fence && !this.deps.fence()) {
+      for (const worker of snapshot.workers) {
+        if (worker.status === "cancelled" || worker.status === "timed_out") continue;
+        worker.status = "unknown";
+        worker.result = emptyWorkerResult("blocked", "Worker lease expired without heartbeat; outcome unknown, never completed.", ["Worker lease expired without heartbeat; outcome unknown, never completed."]);
+        stampWorkerAttempt(worker, snapshot.runId, worker.attempt ?? 1, worker.attemptId);
+      }
+    }
     return snapshot;
   }
 

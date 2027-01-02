@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import type { WorkerRunSnapshot } from "../internal/subagents/workerResult";
 import {
   deriveAttemptId,
+  stampWorkerAttempt,
   emptyWorkerResult,
   TERMINAL_WORKER_STATUSES,
 } from "../internal/subagents/workerResult";
@@ -271,7 +272,7 @@ export class AsyncRunRegistry {
         const before = previous.get(worker.workerId);
         return before && TERMINAL_WORKER_STATUSES.has(before.status)
           ? before
-          : { ...worker, attempt: entry.ref.attempt, attemptId: worker.attemptId ?? deriveAttemptId(snapshot.runId, worker.workerId, entry.ref.attempt) };
+          : stampWorkerAttempt(structuredClone(worker), snapshot.runId, entry.ref.attempt, worker.attemptId);
       });
     for (const workerId of entry.ref.workerIds) {
       const before = previous.get(workerId);
@@ -480,7 +481,7 @@ export class AsyncRunRegistry {
             ? before
             : worker;
         });
-        existing.snapshot = structuredClone({ ...input.snapshot, workers });
+        existing.snapshot = structuredClone({ ...input.snapshot, workers: workers.map((w) => stampWorkerAttempt(structuredClone(w), input.runId, input.attempt, w.attemptId)) });
         existing.ref.workerIds = workers.map((worker) => worker.workerId);
         existing.ref.attemptIds = Object.fromEntries(workers.map((w) => [w.workerId, w.attemptId ?? deriveAttemptId(input.runId, w.workerId, input.attempt)]));
         existing.settled = true;
@@ -499,11 +500,11 @@ export class AsyncRunRegistry {
     };
     const entry: RegistryEntry = {
       ref,
-      snapshot: structuredClone(input.snapshot),
+      snapshot: structuredClone({ ...input.snapshot, workers: input.snapshot.workers.map((w) => stampWorkerAttempt(structuredClone(w), input.runId, input.attempt, w.attemptId)) }),
       settled: true,
       settledAt: Date.now(),
       cancelWorker: () => false,
-      promise: Promise.resolve(structuredClone(input.snapshot)),
+      promise: Promise.resolve(structuredClone({ ...input.snapshot, workers: input.snapshot.workers.map((w) => stampWorkerAttempt(structuredClone(w), input.runId, input.attempt, w.attemptId)) })),
     };
     this.byRef.set(ref.runRef, entry);
     this.byRunId.set(input.runId, entry);
