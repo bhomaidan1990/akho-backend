@@ -432,14 +432,18 @@ export class LanceDbIndex implements CodebaseIndex {
     }
 
     const table = await db.openTable(tableName);
-    let query = table.vectorSearch(vector);
-    if (directory) {
-      // Match a literal directory boundary before top-k, including URI
-      // escapes and underscores that LIKE would treat as wildcards.
-      const prefix = directory.replace(/\/?$/, "/").replace(/'/g, "''");
-      query = query.where(`starts_with(path, '${prefix}')`);
+    try {
+      let query = table.vectorSearch(vector);
+      if (directory) {
+        // Match a literal directory boundary before top-k, including URI
+        // escapes and underscores that LIKE would treat as wildcards.
+        const prefix = directory.replace(/\/?$/, "/").replace(/'/g, "''");
+        query = query.where(`starts_with(path, '${prefix}')`);
+      }
+      return await query.limit(Math.ceil(n)).toArray();
+    } finally {
+      table.close();
     }
-    return query.limit(Math.ceil(n)).toArray();
   }
 
   async retrieve(
