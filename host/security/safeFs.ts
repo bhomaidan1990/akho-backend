@@ -42,12 +42,14 @@ import {
   open,
   readdir,
   rename,
+  rmdir,
   unlink,
   type FileHandle,
 } from "node:fs/promises";
-import { dirname } from "node:path";
+import { dirname, join, relative, sep } from "node:path";
 
 import {
+  isManagedPlanFileRelativePath,
   WorkspaceFsPolicyError,
   type AuthorizedPath,
   type WorkspaceFsPolicy,
@@ -361,5 +363,250 @@ export async function createAuthorizedText(
   } catch (error) {
     await deleteAuthorized(policy, temporary).catch(() => undefined);
     throw error;
+  }
+}
+
+const MANAGED_PLAN_GITIGNORE = ".continue/plans/.gitignore";
+const MANAGED_PLAN_MAX_CHARS = 4 * 1024 * 1024;
+
+function managedPlanMetaId(contents: string): string | undefined {
+  const lines = contents.split("\n");
+  const objectiveIndex = lines.findIndex(
+    (line) => line.trim() === "## Objective",
+  );
+  const header = lines
+    .slice(0, objectiveIndex === -1 ? lines.length : objectiveIndex)
+    .join("\n");
+  const marker = "<!-- continue-plan:";
+  const start = header.lastIndexOf(marker);
+  if (start === -1) return undefined;
+  let index = start + marker.length;
+  while (index < header.length && /\s/.test(header[index])) index++;
+  if (header[index] !== "{") {
+    throw new WorkspaceFsPolicyError("managed PLAN.md metadata is malformed");
+  }
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (; index < header.length; index++) {
+    const char = header[index];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (char === "\\") escaped = true;
+      else if (char === '"') inString = false;
+      continue;
+    }
+    if (char === '"') inString = true;
+    else if (char === "{") depth++;
+    else if (char === "}") {
+      depth--;
+      if (depth === 0) break;
+    }
+  }
+  if (depth !== 0) {
+    throw new WorkspaceFsPolicyError("managed PLAN.md metadata is malformed");
+  }
+  const jsonEnd = index + 1;
+  const close = header.indexOf("-->", jsonEnd);
+  if (close === -1 || header.slice(jsonEnd, close).trim() !== "") {
+    throw new WorkspaceFsPolicyError("managed PLAN.md metadata is malformed");
+  }
+  let meta: unknown;
+  try {
+    meta = JSON.parse(header.slice(start + marker.length, jsonEnd).trim());
+  } catch {
+    throw new WorkspaceFsPolicyError("managed PLAN.md metadata is malformed");
+  }
+  if (!meta || typeof meta !== "object" || Array.isArray(meta)) {
+    throw new WorkspaceFsPolicyError("managed PLAN.md metadata is malformed");
+  }
+  const id = (meta as { id?: unknown }).id;
+  return typeof id === "string" ? id : undefined;
+}
+
+function exactManagedPolicy(
+  policy: WorkspaceFsPolicy,
+  expected: string,
+): WorkspaceFsPolicy {
+  return {
+    authorize(target, intent) {
+      const authorized = policy.authorize(target, intent);
+      if (authorized !== expected) {
+        throw new WorkspaceFsPolicyError(
+          "managed plan path is not the exact canonical plan file",
+        );
+      }
+      return authorized;
+    },
+    lexicalPath: (target) => policy.lexicalPath(target),
+    isHiddenEntryName: (name) => policy.isHiddenEntryName(name),
+  };
+}
+
+async function assertManagedTarget(
+  policy: WorkspaceFsPolicy,
+  target: string,
+  segments: string[],
+  expected: string,
+  intent: "write" | "delete" = "write",
+): Promise<boolean> {
+  const lexicalRoot = policy.lexicalPath(".");
+  for (let count = 1; count < segments.length; count++) {
+    const ancestor = join(lexicalRoot, ...segments.slice(0, count));
+    const stat = await lstat(ancestor).catch((error: unknown) => {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (code === "ENOENT" || code === "ENOTDIR") return undefined;
+      throw error;
+    });
+    if (stat && (stat.isSymbolicLink() || !stat.isDirectory())) {
+      throw new WorkspaceFsPolicyError(
+        "managed plan parent is not a regular directory",
+      );
+    }
+  }
+  const existing = await lstat(policy.lexicalPath(target)).catch(
+    (error: unknown) => {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (code === "ENOENT" || code === "ENOTDIR") return undefined;
+      throw error;
+    },
+  );
+  if (existing && (existing.isSymbolicLink() || !existing.isFile())) {
+    throw new WorkspaceFsPolicyError(
+      "managed plan target is not a regular file",
+    );
+  }
+  if (policy.authorize(target, intent) !== expected) {
+    throw new WorkspaceFsPolicyError(
+      "managed plan path is not the exact canonical plan file",
+    );
+  }
+  return existing !== undefined;
+}
+
+function classifyManagedPlanTarget(
+  policy: WorkspaceFsPolicy,
+  target: string,
+): { segments: string[]; isGitignore: boolean } {
+  if (
+    typeof target !== "string" ||
+    target.length === 0 ||
+    target.includes("\0") ||
+    /[\\/]$/.test(target)
+  ) {
+    throw new WorkspaceFsPolicyError("managed plan path is malformed");
+  }
+  const rawSegments = target.split(/[\\/]/).map((segment) => {
+    try {
+      return decodeURIComponent(segment);
+    } catch {
+      return segment;
+    }
+  });
+  if (rawSegments.includes("..")) {
+    throw new WorkspaceFsPolicyError(
+      "managed plan path must not contain traversal",
+    );
+  }
+  const lexicalRoot = policy.lexicalPath(".");
+  const rel = relative(lexicalRoot, policy.lexicalPath(target));
+  const segments = rel.split(sep);
+  const relPosix = segments.join("/");
+  const isGitignore = relPosix === MANAGED_PLAN_GITIGNORE;
+  if (!isGitignore && !isManagedPlanFileRelativePath(relPosix)) {
+    throw new WorkspaceFsPolicyError(
+      "managed plan access is limited to .continue/plans/<id>/PLAN.md and .continue/plans/.gitignore",
+    );
+  }
+  return { segments, isGitignore };
+}
+
+export async function writeManagedPlanAuthorized(
+  policy: WorkspaceFsPolicy,
+  target: string,
+  contents: string,
+): Promise<void> {
+  const { segments, isGitignore } = classifyManagedPlanTarget(policy, target);
+  if (
+    typeof contents !== "string" ||
+    contents.length === 0 ||
+    contents.length > MANAGED_PLAN_MAX_CHARS ||
+    contents.includes("\0")
+  ) {
+    throw new WorkspaceFsPolicyError("managed plan contents are malformed");
+  }
+  let normalized = contents;
+  if (isGitignore) {
+    if (contents !== "*" && contents !== "*\n") {
+      throw new WorkspaceFsPolicyError(
+        "managed plan .gitignore contents must be exactly *",
+      );
+    }
+    normalized = "*\n";
+  } else if (managedPlanMetaId(contents) !== segments[2]) {
+    throw new WorkspaceFsPolicyError(
+      "managed PLAN.md metadata id must match the plan path",
+    );
+  }
+  const canonicalRoot = policy.authorize(".", "list");
+  const expected = join(canonicalRoot, ...segments);
+  await assertManagedTarget(policy, target, segments, expected);
+  if (!isGitignore) {
+    const gitignoreSegments = MANAGED_PLAN_GITIGNORE.split("/");
+    const gitignoreExpected = join(canonicalRoot, ...gitignoreSegments);
+    const gitignoreExists = await assertManagedTarget(
+      policy,
+      MANAGED_PLAN_GITIGNORE,
+      gitignoreSegments,
+      gitignoreExpected,
+    );
+    if (!gitignoreExists) {
+      await writeAuthorizedText(
+        exactManagedPolicy(policy, gitignoreExpected),
+        MANAGED_PLAN_GITIGNORE,
+        "*\n",
+      );
+    }
+  }
+  await writeAuthorizedText(
+    exactManagedPolicy(policy, expected),
+    target,
+    normalized,
+  );
+}
+
+export async function deleteManagedPlanAuthorized(
+  policy: WorkspaceFsPolicy,
+  target: string,
+): Promise<void> {
+  const { segments, isGitignore } = classifyManagedPlanTarget(policy, target);
+  if (isGitignore) {
+    throw new WorkspaceFsPolicyError(
+      "managed plan delete is limited to .continue/plans/<id>/PLAN.md",
+    );
+  }
+  const canonicalRoot = policy.authorize(".", "list");
+  const expected = join(canonicalRoot, ...segments);
+  await assertManagedTarget(policy, target, segments, expected, "delete");
+  const parent = dirname(policy.lexicalPath(target));
+  const parentBefore = await lstat(parent).catch(() => undefined);
+  await deleteAuthorized(exactManagedPolicy(policy, expected), target);
+  if (
+    parentBefore &&
+    !parentBefore.isSymbolicLink() &&
+    parentBefore.isDirectory()
+  ) {
+    const parentNow = await lstat(parent).catch(() => undefined);
+    const parentRel = segments.slice(0, 3).join("/");
+    if (
+      parentNow &&
+      !parentNow.isSymbolicLink() &&
+      parentNow.dev === parentBefore.dev &&
+      parentNow.ino === parentBefore.ino &&
+      policy.authorize(parentRel, "list") ===
+        join(canonicalRoot, ...segments.slice(0, 3))
+    ) {
+      await rmdir(parent).catch(() => undefined);
+    }
   }
 }

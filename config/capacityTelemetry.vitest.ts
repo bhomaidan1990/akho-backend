@@ -193,6 +193,16 @@ describe("capacitySnapshotForModel", () => {
     expect(local.status).toBe("trusted");
   });
 
+  it("ollama parallel settings never raise non-Ollama capacity", () => {
+    const local = capacitySnapshotForModel(
+      llm({ providerName: "llamarack", apiBase: "http://127.0.0.1:8888/v1" }),
+      config(),
+      { now: NOW, ollamaParallelSettings: { local: { parallelSlots: 3 } } },
+    );
+    expect(local.capacity).toBe(1);
+    expect(local.source).not.toContain("ollama");
+  });
+
   it("fresh supplied telemetry supersedes, stale supplied stays one", () => {
     const freshSignal = {
       kind: "model-host" as const,
