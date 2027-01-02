@@ -3,10 +3,7 @@ import { isAbsolute, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import type { ContextItem } from "../../index.js";
-import {
-  retrieveContextItemsFromEmbeddings,
-  type CodebaseRetrievalExtras,
-} from "./retrieval.js";
+import type { CodebaseRetrievalExtras } from "./retrieval.js";
 
 const SEARCH_TIMEOUT_MS = 1_500;
 const MAX_RESULTS_PER_REPOSITORY = 4;
@@ -37,11 +34,17 @@ interface RepositoryEvidence {
   hashes: Map<string, string>;
 }
 
-type ContextRetriever = (
+export type ContextRetriever = (
   extras: CodebaseRetrievalExtras,
   options: { nFinal: number },
   filterDirectory: string | undefined,
 ) => Promise<ContextItem[]>;
+
+let registeredRetriever: ContextRetriever | undefined;
+
+export function registerTaskEvidenceRetriever(retrieve: ContextRetriever): void {
+  registeredRetriever = retrieve;
+}
 
 function withTimeout<T>(
   operation: Promise<T>,
@@ -239,7 +242,7 @@ async function repositoryEvidence(
   extras: CodebaseRetrievalExtras,
   directory: string,
   query: string,
-  retrieve: ContextRetriever,
+  retrieve: ContextRetriever | undefined = registeredRetriever,
 ): Promise<RepositoryEvidence | undefined> {
   const [branchValue, repositoryValue, revisionValue, items] = await Promise.all([
     withTimeout(extras.ide.getBranch(directory), SEARCH_TIMEOUT_MS, "").catch(() => ""),
@@ -304,7 +307,7 @@ export async function prefetchTaskEvidence(
   extras: Omit<CodebaseRetrievalExtras, "fullInput">,
   prompt: string,
   contextTokens: number,
-  retrieve: ContextRetriever = retrieveContextItemsFromEmbeddings,
+  retrieve: ContextRetriever | undefined = registeredRetriever,
   querySource: string = prompt,
 ): Promise<string> {
   const availableChars = Math.min(
@@ -313,6 +316,8 @@ export async function prefetchTaskEvidence(
   );
   if (availableChars < 500) return prompt;
 
+  if (!retrieve) return prompt;
+  const retriever = retrieve;
   const query = buildTaskEvidenceQuery(querySource);
   if (!query) return prompt;
 
@@ -325,7 +330,7 @@ export async function prefetchTaskEvidence(
 
   const results = await Promise.all(
     [...new Set(directories)].slice(0, 8).map((directory) =>
-      repositoryEvidence(extras as CodebaseRetrievalExtras, directory, query, retrieve).catch(
+      repositoryEvidence(extras as CodebaseRetrievalExtras, directory, query, retriever).catch(
         () => undefined,
       ),
     ),

@@ -4,6 +4,7 @@ import type { ContextItem, IDE } from "../../index.js";
 import {
   buildTaskEvidenceQuery,
   prefetchTaskEvidence,
+  registerTaskEvidenceRetriever,
 } from "./taskEvidence";
 
 const commit = "a".repeat(40);
@@ -327,5 +328,13 @@ describe("task-scoped evidence prefetch", () => {
     const result = await prefetchTaskEvidence(createExtras(ide), prompt, 1_000, retrieve);
     expect(result).toContain("````text");
     expect(result.length).toBeLessThanOrEqual(1_000 * 4 - 256);
+  });
+
+  it("uses the registered production retriever when none is injected", async () => {
+    registerTaskEvidenceRetriever(retrieverFor({
+      "/work/akho-backend": [contextItem("file:///work/akho-backend/src/worker.ts", "worker.ts (1-1)", "1: export const dispatch = () => true;")],
+    }) as any);
+    const result = await prefetchTaskEvidence(createExtras(), "Inspect worker dispatch evidence.", 8_000);
+    expect(result).toContain("akho-backend@devel");
   });
 });
