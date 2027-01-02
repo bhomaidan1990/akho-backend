@@ -50,7 +50,6 @@ export interface MemoryWriteMetadata {
   evidenceStatus?: MemoryEvidenceStatus;
   confidence?: number;
   provenance?: MemoryProvenance;
-  validFrom?: number;
 }
 
 export interface MemoryRecallOptions {
