@@ -1855,6 +1855,21 @@ export interface QuickActionConfig {
   sendToChat: boolean;
 }
 
+export interface PinnedReferenceCorpusConfig {
+  /** Human-readable name shown with retrieval provenance. */
+  name: string;
+  /** Canonical HTTPS clone URL; must match the local origin remote. */
+  repositoryUrl: string;
+  /** Absolute path to a clean local checkout at exactly this commit. */
+  localPath: string;
+  /** Immutable 40-character Git commit SHA. */
+  commit: string;
+  /** SPDX identifier or human-readable license label for attribution. */
+  license: string;
+  /** Remote refresh is deliberately not automatic. */
+  refreshPolicy?: "manual";
+}
+
 export interface ExperimentalConfig {
   contextMenuPrompts?: ContextMenuConfig;
   modelRoles?: ExperimentalModelRoles;
@@ -1976,6 +1991,13 @@ export interface ExperimentalConfig {
   /** Send MCP tools directly, without search_mcp_tools, while their
    * definitions fit this many tokens. Defaults to 3000. */
   directMcpToolsMaxTokens?: number;
+
+  /**
+   * Explicitly authorized local repositories for read-only cross-repository
+   * retrieval. Each checkout must be clean and match the pinned commit and
+   * HTTPS origin exactly. Akho never clones, fetches, pulls, or updates them.
+   */
+  referenceCorpora?: PinnedReferenceCorpusConfig[];
 }
 
 export interface ToolOutputCompressionConfig {
