@@ -5,7 +5,7 @@ import type {
 } from "../../internal/llm/modelRouter";
 import { modelSelectionKey } from "../../internal/llm/modelSelection";
 import {
-  repairDecompositionPlan,
+  prepareDecompositionPlan,
   validateDecompositionPlan,
 } from "../../internal/subagents/decompositionPlan";
 import { appendSessionLog } from "../../util/sessionLog";
@@ -1474,6 +1474,74 @@ async function delegatePlanImpl(
   }
 }
 
+
+function mergeContinuationItems(
+  batches: ContextItem[][],
+  rejected: { id: string; reason: string }[],
+  toolCallId: string | undefined,
+): ContextItem[] {
+  const snapshots = batches.map(parseSnapshotItems).filter(Boolean) as Record<string, unknown>[];
+  if (snapshots.length === 0) return batches[0] ?? [];
+  const workers = snapshots.flatMap((snap) =>
+    Array.isArray(snap.workers) ? snap.workers : [],
+  ) as Record<string, unknown>[];
+  for (const item of rejected) {
+    workers.push({
+      workerId: item.id,
+      subtaskId: item.id,
+      attempt: 1,
+      runId: snapshots[0].runId,
+      title: item.id,
+      status: "blocked",
+      modelTitle: "Not assigned",
+      modelLocation: "Not assigned",
+      elapsedMs: 0,
+      tokensUsed: 0,
+      contextTokens: 0,
+      toolsAllowed: [],
+      toolsCalled: [],
+      validationFailures: 0,
+      waitingReason: item.reason,
+      decisionReason: item.reason,
+      result: emptyWorkerResult("blocked", item.reason, [item.reason]),
+      mode: "read",
+    });
+  }
+  const completed = workers.filter((w) => w.status === "completed").length;
+  const status =
+    workers.length > 0 && completed === workers.length
+      ? "completed"
+      : completed > 0
+        ? "partial"
+        : workers.some((w) => w.status === "blocked")
+          ? "blocked"
+          : "failed";
+  const notice = [
+    ...snapshots.map((snap) => (typeof snap.notice === "string" ? snap.notice : "")),
+    rejected.length
+      ? `Rejected isolated subtasks: ${rejected.map((t) => `${t.id} (${t.reason})`).join("; ")}`
+      : "",
+  ].filter(Boolean).join(" ");
+  return [
+    {
+      ...batches[0][0],
+      content: JSON.stringify({
+        ...snapshots[0],
+        toolCallId: toolCallId ?? snapshots[0].toolCallId,
+        workers,
+        status,
+        notice,
+        workersStarted: snapshots.reduce(
+          (sum, snap) => sum + (typeof snap.workersStarted === "number" ? snap.workersStarted : 0),
+          0,
+        ),
+        continuationBatches: snapshots.length,
+        rejectedSubtasks: rejected,
+      }),
+    },
+  ];
+}
+
 async function delegatePlanImplInner(
   planInput: unknown,
   extras: Parameters<ToolImpl>[1],
@@ -1487,13 +1555,33 @@ async function delegatePlanImplInner(
     extras.sessionId,
     extras.config.tools?.map((tool) => tool.function.name),
   );
-  const repairedPlan = enabled
-    ? repairDecompositionPlan(planInput, {
+  const preparedPlan = enabled
+    ? prepareDecompositionPlan(planInput, {
         activeToolNames,
         minContextTokens: workerMinContextTokens(extras.config),
         allowSingleReadTask: options.resume === true,
       })
-    : planInput;
+    : undefined;
+  if (
+    preparedPlan &&
+    (preparedPlan.plans.length > 1 || preparedPlan.rejectedSubtasks.length > 0)
+  ) {
+    const batches: ContextItem[][] = [];
+    for (const [index, batch] of preparedPlan.plans.entries()) {
+      batches.push(
+        await delegatePlanImplInner(batch, extras, {
+          ...options,
+          runId: options.runId ? `${options.runId}-batch-${index + 1}` : undefined,
+        }),
+      );
+    }
+    return mergeContinuationItems(
+      batches,
+      preparedPlan.rejectedSubtasks,
+      extras.toolCallId,
+    );
+  }
+  const repairedPlan = preparedPlan ? preparedPlan.plans[0] : planInput;
   const repairedCount =
     repairedPlan &&
     typeof repairedPlan === "object" &&

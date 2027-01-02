@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { buildReadOnlyWorkerPrompt } from "./workerPrompt";
+import { buildReadOnlyWorkerPrompt, workerPromptBudget } from "./workerPrompt";
 
 const base = {
   overallObjective: "Trace the routing path",
@@ -78,5 +78,23 @@ describe("buildReadOnlyWorkerPrompt", () => {
       maxChars: 500,
     });
     expect(result.ok).toBe(false);
+  });
+});
+
+describe("workerPromptBudget", () => {
+  it("subtracts output and boilerplate reserves from declared context", () => {
+    const budget = workerPromptBudget(32768);
+    expect(budget.contextTokens).toBe(32768);
+    expect(budget.outputReserveTokens).toBe(4096);
+    expect(budget.boilerplateReserveTokens).toBe(4096);
+    expect(budget.promptTokens).toBe(24576);
+    expect(budget.maxChars).toBe(98304);
+    const result = buildReadOnlyWorkerPrompt({ ...base, context: "x".repeat(2000), maxChars: 900 });
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.budget.mandatoryChars).toBeGreaterThan(0);
+      expect(result.budget.remainingChars).toBe(900 - result.promptChars);
+      expect(result.prompt).not.toContain("(2000 source characters)");
+    }
   });
 });

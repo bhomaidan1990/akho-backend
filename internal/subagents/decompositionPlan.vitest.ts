@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   assessDecomposition,
   decompositionToPlanDocument,
+  prepareDecompositionPlan,
   repairDecompositionPlan,
   validateDecompositionPlan,
 } from "./decompositionPlan";
@@ -301,7 +302,7 @@ describe("validateDecompositionPlan", () => {
   });
 
   it("rejects over-limit task counts and string limits", () => {
-    const many = Array.from({ length: 9 }, (_, i) => task(`t${i}`));
+    const many = Array.from({ length: 25 }, (_, i) => task(`t${i}`));
     expect(validateDecompositionPlan(plan(many)).ok).toBe(false);
     const long = task("a", [], { objective: "x".repeat(601) });
     expect(validateDecompositionPlan(plan([long, task("b")])).ok).toBe(false);
@@ -577,5 +578,32 @@ describe("repairDecompositionPlan deterministic split", () => {
     );
     expect(escalatedCycle.subtasks[1].dependencies).toEqual(["a"]);
     expect(validateDecompositionPlan(escalatedCycle).ok).toBe(false);
+  });
+});
+
+describe("prepareDecompositionPlan queue continuation", () => {
+  it("repairs soft tasks, isolates accidental write, and queues over cap", () => {
+    const subtasks = [
+      { title: "Check routing", prompt: "Trace routing" },
+      { id: "write-it", objective: "Implement routing", kind: "write", mode: "write", writeCapabilities: ["edit_file"] },
+      { id: "after-write", objective: "Verify implementation", dependencies: ["write-it"] },
+      ...Array.from({ length: 9 }, (_, i) => task(`area-${i}`)),
+    ];
+    const prepared = prepareDecompositionPlan({ schemaVersion: 1, objective: "Understand routing", subtasks });
+    expect(prepared.rejectedSubtasks.map((t) => t.id)).toEqual(expect.arrayContaining(["write-it", "after-write"]));
+    expect(prepared.plans).toHaveLength(1);
+    const all = prepared.plans.flatMap((p: any) => p.subtasks);
+    expect(all).toHaveLength(10);
+    expect(all[0].objective).toContain("Understand routing");
+    for (const batch of prepared.plans) {
+      expect(validateDecompositionPlan(batch, { maxContextTokens: 1000000, maxToolCalls: 500, maxTimeSeconds: 10000 }).ok).toBe(true);
+    }
+  });
+});
+
+describe("prepareDecompositionPlan continuation batches", () => {
+  it("queues tasks beyond the plan cap instead of dropping them", () => {
+    const prepared = prepareDecompositionPlan(plan(Array.from({length:30},(_,i)=>task(`t-${i}`))));
+    expect(prepared.plans.map((p:any)=>p.subtasks.length)).toEqual([24,6]);
   });
 });

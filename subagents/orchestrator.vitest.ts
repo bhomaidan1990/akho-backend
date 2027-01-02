@@ -1814,7 +1814,7 @@ describe("SubagentOrchestrator", () => {
     expect(stale.workers[0].status).toBe("interrupted");
   });
 
-  it("caps tasks at the configured maximum of 3", async () => {
+  it("queues tasks beyond the configured concurrency of 3", async () => {
     const { orchestrator } = makeOrchestrator([submitTurn]);
     const snapshot = await orchestrator.startRun([
       { title: "1", prompt: "1" },
@@ -1822,7 +1822,7 @@ describe("SubagentOrchestrator", () => {
       { title: "3", prompt: "3" },
       { title: "4", prompt: "4" },
     ]);
-    expect(snapshot.workers).toHaveLength(3);
+    expect(snapshot.workers).toHaveLength(4);
   });
 });
 

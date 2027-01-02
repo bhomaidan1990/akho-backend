@@ -18,7 +18,8 @@ import type { PlanDocument } from "../index";
 export const DECOMPOSITION_PLAN_SCHEMA_VERSION = 1;
 
 export const DECOMPOSITION_CAPS = {
-  maxTasks: 8,
+  maxTasks: 24,
+  maxConcurrentTasks: 8,
   minTasks: 2,
   maxDependenciesPerTask: 4,
   maxDependencyDepth: 4,
@@ -27,7 +28,7 @@ export const DECOMPOSITION_CAPS = {
   maxTaskContextChars: 12000,
   acceptanceChars: 300,
   idChars: 64,
-  maxPlannerOutputChars: 32000,
+  maxPlannerOutputChars: 96000,
 } as const;
 
 /** Read capabilities a subtask may request. Mirrors the Phase A allowlist. */
@@ -351,6 +352,140 @@ export function repairDecompositionPlan(
   };
 }
 
+
+
+export interface PreparedDecompositionPlan {
+  plans: unknown[];
+  rejectedSubtasks: { id: string; reason: string }[];
+  repairs: string[];
+}
+
+const CAPABILITY_ALIASES: Record<string, ReadCapability> = {
+  read: "read_file",
+  search: "grep_search",
+  grep: "grep_search",
+  list: "ls",
+  glob: "file_glob_search",
+};
+
+export function prepareDecompositionPlan(
+  input: unknown,
+  options: {
+    activeToolNames?: readonly string[];
+    minContextTokens?: number;
+    objective?: string;
+    allowSingleReadTask?: boolean;
+    allowDeterministicSplit?: boolean;
+    allowWriteTasks?: boolean;
+  } = {},
+): PreparedDecompositionPlan {
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    return { plans: [input], rejectedSubtasks: [], repairs: [] };
+  }
+  const record = input as Record<string, unknown>;
+  const objective =
+    boundedText(record.objective, DECOMPOSITION_CAPS.objectiveChars) ??
+    boundedText(options.objective, DECOMPOSITION_CAPS.objectiveChars) ??
+    "Investigate the request";
+  const raw = Array.isArray(record.subtasks) ? record.subtasks : [];
+  const repairs: string[] = [];
+  const normalized: Record<string, unknown>[] = [];
+  for (const [index, item] of raw.entries()) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const task = { ...(item as Record<string, unknown>) };
+    const softObjective =
+      boundedText(task.objective, DECOMPOSITION_CAPS.objectiveChars) ??
+      boundedText(task.title, DECOMPOSITION_CAPS.objectiveChars) ??
+      boundedText(task.prompt, DECOMPOSITION_CAPS.objectiveChars) ??
+      boundedText(task.description, DECOMPOSITION_CAPS.objectiveChars) ??
+      boundedText(task.name, DECOMPOSITION_CAPS.objectiveChars);
+    if (!softObjective) continue;
+    if (task.objective === undefined) repairs.push(`subtask ${index + 1}: objective repaired from soft planner fields`);
+    task.objective =
+      softObjective.length < 32
+        ? boundedText(`${softObjective} for: ${objective}. Return exact file evidence.`, DECOMPOSITION_CAPS.objectiveChars)
+        : softObjective;
+    if (typeof task.id !== "string" || !task.id) {
+      task.id = slugId(softObjective, `subtask-${index + 1}`, new Set(normalized.map((t) => String(t.id))));
+      repairs.push(`subtask ${index + 1}: id repaired as ${task.id}`);
+    }
+    if (Array.isArray(task.requiredReadCapabilities)) {
+      task.requiredReadCapabilities = task.requiredReadCapabilities.map((name) =>
+        typeof name === "string" ? (CAPABILITY_ALIASES[name] ?? name) : name,
+      );
+    }
+    delete task.title;
+    delete task.prompt;
+    delete task.description;
+    delete task.name;
+    normalized.push(task);
+  }
+  const rejected = new Map<string, string>();
+  const isWrite = (task: Record<string, unknown>) =>
+    task.kind === "write" ||
+    task.mode === "write" ||
+    (Array.isArray(task.writeCapabilities) && task.writeCapabilities.length > 0);
+  const isEscalated = (task: Record<string, unknown>) =>
+    Array.isArray(task.requiredReadCapabilities) &&
+    task.requiredReadCapabilities.some(
+      (name) => typeof name !== "string" || !(READ_CAPABILITIES as readonly string[]).includes(name),
+    );
+  for (const task of normalized) {
+    if (!options.allowWriteTasks && isWrite(task)) {
+      rejected.set(String(task.id), "write subtask isolated: explicit write plan approval required, read-only plan continues");
+    } else if (isEscalated(task)) {
+      rejected.set(String(task.id), "escalated capability isolated: subtask rejected, read-only plan continues");
+    }
+  }
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const task of normalized) {
+      const id = String(task.id);
+      if (rejected.has(id)) continue;
+      const deps = Array.isArray(task.dependencies) ? task.dependencies : [];
+      const blockedDep = deps.find((dep) => typeof dep === "string" && rejected.has(dep));
+      if (blockedDep) {
+        rejected.set(id, `depends on rejected subtask ${String(blockedDep)}`);
+        changed = true;
+      }
+    }
+  }
+  const kept = normalized.filter((task) => !rejected.has(String(task.id)));
+  if (kept.length === 0) {
+    return {
+      plans: [repairDecompositionPlan({ ...record, objective, subtasks: [] }, options)],
+      rejectedSubtasks: [...rejected].map(([id, reason]) => ({ id, reason })),
+      repairs,
+    };
+  }
+  const plans: unknown[] = [];
+  for (let start = 0; start < kept.length; start += DECOMPOSITION_CAPS.maxTasks) {
+    const batch = kept.slice(start, start + DECOMPOSITION_CAPS.maxTasks).map((task) => {
+      const deps = Array.isArray(task.dependencies) ? task.dependencies : [];
+      const earlier = deps.filter((dep) => kept.slice(0, start).some((t) => t.id === dep));
+      return {
+        ...task,
+        dependencies: deps.filter((dep) => kept.slice(start, start + DECOMPOSITION_CAPS.maxTasks).some((t) => t.id === dep)),
+        ...(earlier.length
+          ? { context: `${typeof task.context === "string" ? `${task.context}\n` : ""}Continuation batch: use accumulated evidence from earlier subtasks ${earlier.join(", ")}.` }
+          : {}),
+      };
+    });
+    plans.push(
+      repairDecompositionPlan(
+        { schemaVersion: DECOMPOSITION_PLAN_SCHEMA_VERSION, objective, subtasks: batch },
+        { ...options, allowDeterministicSplit: batch.length === 1 ? options.allowDeterministicSplit : false },
+      ),
+    );
+  }
+  if (plans.length > 1) repairs.push(`queued ${kept.length} subtasks in ${plans.length} continuation batches`);
+  return {
+    plans,
+    rejectedSubtasks: [...rejected].map(([id, reason]) => ({ id, reason })),
+    repairs,
+  };
+}
 
 /** Write capabilities a write subtask may request. Phase B allowlist subset. */
 export const WRITE_CAPABILITIES = [
