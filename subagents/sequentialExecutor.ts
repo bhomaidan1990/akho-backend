@@ -1279,6 +1279,31 @@ export function createPhaseASubtaskRunner(deps: {
   };
 }
 
+// Tool callers depend on this boundary, not a stack-specific plan state machine.
+export interface PlanActCallerInput {
+  planInput: unknown;
+  runSubtask: SubtaskRunner;
+  idempotencyKey: string;
+  runId: string;
+  planVersion?: number;
+  admission?: AdmissionOptions;
+  limits?: DecompositionBudgetLimits;
+  validationOptions?: DecompositionValidationOptions;
+  parentSignal?: AbortSignal;
+  onRepairHistory?: (entry: RepairHistoryEntry) => void;
+  onState?: (records: SubtaskExecutionRecord[]) => void;
+}
+
+export interface PlanActCallerSubmission {
+  runId: string;
+  duplicate: boolean;
+  promise: Promise<SequentialExecutionResult>;
+}
+
+export interface PlanActCaller {
+  submit(input: PlanActCallerInput): PlanActCallerSubmission;
+}
+
 export interface PlanExecutionSnapshot {
   runId: string;
   planVersion: number;
@@ -1289,25 +1314,13 @@ export interface PlanExecutionSnapshot {
   timeline: Array<{ seq: number; type: string; workerId?: string; attemptId?: string; ts: number }>;
 }
 
-export class PlanExecutionService {
+export class PlanExecutionService implements PlanActCaller {
   private readonly runs = new Map<string, { snapshot: PlanExecutionSnapshot; promise: Promise<SequentialExecutionResult> }>();
   private readonly byKey = new Map<string, string>();
 
   constructor(private readonly deps: { journal?: WorkerJournal } = {}) {}
 
-  submit(args: {
-    planInput: unknown;
-    runSubtask: SubtaskRunner;
-    idempotencyKey: string;
-    runId: string;
-    planVersion?: number;
-    admission?: AdmissionOptions;
-    limits?: DecompositionBudgetLimits;
-    validationOptions?: DecompositionValidationOptions;
-    parentSignal?: AbortSignal;
-    onRepairHistory?: (entry: RepairHistoryEntry) => void;
-    onState?: (records: SubtaskExecutionRecord[]) => void;
-  }): { runId: string; duplicate: boolean; promise: Promise<SequentialExecutionResult> } {
+  submit(args: PlanActCallerInput): PlanActCallerSubmission {
     const planVersion = args.planVersion ?? 1;
     const existingRunId = this.byKey.get(args.idempotencyKey);
     if (existingRunId && this.runs.has(existingRunId)) {
@@ -1481,3 +1494,11 @@ export class PlanExecutionService {
 }
 
 export const planExecutionService = new PlanExecutionService({ journal: new WorkerJournal() });
+
+export function createPlanActCaller(
+  service: PlanExecutionService = planExecutionService,
+): PlanActCaller {
+  return service;
+}
+
+export const planActCaller = createPlanActCaller();

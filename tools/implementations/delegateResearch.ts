@@ -63,7 +63,7 @@ import {
   buildSubtaskPrompt,
   createPhaseASubtaskRunner,
   executeSequentialPlan,
-  planExecutionService,
+  planActCaller,
   PhaseASubtaskModelAssignment,
 } from "../../subagents/sequentialExecutor";
 import { reconcileJournal, WorkerJournal } from "../../subagents/journal";
@@ -2402,7 +2402,7 @@ async function delegatePlanImplInner(
   let result: Awaited<ReturnType<typeof executeSequentialPlan>>;
   let executionError: string | undefined;
   try {
-    result = await planExecutionService.submit({
+    result = await planActCaller.submit({
     planInput: validation.plan,
     limits: planLimits,
     validationOptions,
