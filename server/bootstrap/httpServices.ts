@@ -1100,7 +1100,12 @@ export function createHttpHandler(ctx: HttpContext) {
           return sendJson(res, 405, { error: "method not allowed" });
         }
         if (fileMatch[2] === "file" && req.method === "DELETE") {
-          await deleteAuthorized(policy, relPath);
+          if (relPath.startsWith(".continue/plans/")) {
+            await deleteManagedPlanAuthorized(createWorkspaceFsPolicy({ actor: "human", workspaceRoot: entry.path } as any), relPath);
+            try { rmdirSync(join(entry.path, ...relPath.split("/").slice(0, 3))); } catch {}
+          } else {
+            await deleteAuthorized(policy, relPath);
+          }
           return sendJson(res, 200, { path: relPath, deleted: true });
         }
         if (req.method === "PUT") {
