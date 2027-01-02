@@ -121,3 +121,13 @@ npm run test:host
 ## Full Akho stack
 
 The multi-component deployment, component pins, browser gateway, and full-stack smoke tests are owned by [`akho`](https://github.com/bhomaidan1990/akho), branch `test`. This repository's `docker-compose.yml` intentionally runs only the backend; it does not duplicate frontend, editor, or gateway version pins.
+
+## Architecture
+
+Modular monolith, phased migration tracked in umbrella issue #65.
+Bootstrap and transport live in `server/`, agent, capability, context,
+orchestration, and workspace modules in `modules/`, engine runtime in
+`runtime/`, infrastructure in `infrastructure/`. Dependency boundaries
+and ownership are in AGENTS.md. `npm run check:architecture` enforces
+the mechanical rules in CI. Legacy Continue areas stay until an audit
+proves removal safe, see issue #80.

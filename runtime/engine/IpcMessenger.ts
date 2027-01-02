@@ -155,9 +155,11 @@ export class IPCMessengerBase<
         }
       };
       if (isContextGrowthSource(msg)) {
-        this.requestId.run(msg.messageId, () => listeners?.forEach(invoke));
+        this.requestId.run(msg.messageId, () => {
+          listeners?.forEach((listener) => void invoke(listener));
+        });
       } else {
-        listeners?.forEach(invoke);
+        listeners?.forEach((listener) => void invoke(listener));
       }
     } catch (e) {
       let truncatedLine = line;

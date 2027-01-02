@@ -26,7 +26,9 @@ export function blockedTaskIds(
     for (const task of tasks) {
       if (failed.has(task.id) || terminal.has(task.id) || blocked.has(task.id))
         continue;
-      if (task.dependencies.some((dep) => failed.has(dep) || blocked.has(dep))) {
+      if (
+        task.dependencies.some((dep) => failed.has(dep) || blocked.has(dep))
+      ) {
         blocked.add(task.id);
         changed = true;
       }
