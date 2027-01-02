@@ -195,6 +195,7 @@ interface OllamaTool {
 export function ollamaApiBaseFromEnv(
   env: Record<string, string | undefined> = process.env,
 ): string | undefined {
+  if (env.AKHO_LEGACY_OLLAMA !== "1") return undefined;
   const host = (env.OLLAMA_URL ?? env.OLLAMA_HOST ?? "").trim();
   if (!host) return undefined;
   return `${/^https?:\/\//.test(host) ? "" : "http://"}${host.replace(/\/+$/, "")}/`;
@@ -999,7 +1000,7 @@ class Ollama extends BaseLLM implements ModelInstaller {
     let base = this.apiBase;
     if (!base) {
       throw new Error(
-        "Ollama is legacy explicit only: set apiBase in config or OLLAMA_URL in the environment. No default Ollama endpoint is assumed.",
+        "Ollama is legacy explicit only: set apiBase in config, or AKHO_LEGACY_OLLAMA=1 with OLLAMA_URL in the environment. No default Ollama endpoint is assumed.",
       );
     }
     if (process.env.IS_BINARY) {

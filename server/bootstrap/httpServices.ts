@@ -289,7 +289,7 @@ export function createHttpHandler(ctx: HttpContext) {
             models: [],
             modelCount: 0,
             error:
-              "Ollama is legacy explicit only: set OLLAMA_URL or configure an Ollama provider explicitly. No default Ollama endpoint is probed.",
+              "Ollama legacy disabled: set AKHO_LEGACY_OLLAMA=1 with OLLAMA_URL, or configure an Ollama provider explicitly. No default Ollama endpoint is probed.",
           });
         }
         try {

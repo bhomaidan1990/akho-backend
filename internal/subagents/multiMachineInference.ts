@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import { globalAdmissionManager, ReservationManager } from "./admission";
 import { measuredContextSlots } from "./workerResult";
+import { stableRecordKey } from "../llm/modelSelection";
 
 export type InferenceEndpointKind =
   "llamarack" | "llama.cpp" | "ollama" | "cloud" | "local-swarm" | "other";
@@ -53,6 +54,7 @@ export interface InferenceProvenance {
   instanceId?: string;
   modelId: string;
   selectionId?: string;
+  stableId?: string;
 }
 export interface InferenceEndpoint {
   id: string;
@@ -124,7 +126,7 @@ export function routeKeyParts(
   instanceId?: string,
   modelId?: string,
 ): string {
-  return `route:${enc(endpointId)}/${enc(deviceId)}/${enc(instanceId)}/${enc(modelId)}`;
+  return `route:${enc(endpointId)}/${enc(deviceId)}/${enc(instanceId)}/${enc(instanceId ? undefined : modelId)}`;
 }
 export function routeKey(
   route: Pick<InferenceRoute, "endpoint" | "device" | "model" | "instanceId">,
@@ -257,6 +259,7 @@ export class MultiMachineInferenceRegistry {
     deviceId?: string;
     instanceId?: string;
     modelId: string;
+    stableId?: string;
     reason: string;
     at: number;
   }> = [];
@@ -288,12 +291,14 @@ export class MultiMachineInferenceRegistry {
     instanceId: string | undefined,
     modelId: string,
   ): string {
+    if (instanceId) return stableRecordKey(endpointId, instanceId);
     return `model:${enc(endpointId)}/${enc(instanceId)}/${enc(modelId)}`;
   }
   private clearObserved(endpointId: string, keep = new Set<string>()): void {
     const prefixes = [
       `device:${enc(endpointId)}/`,
       `model:${enc(endpointId)}/`,
+      `model:v2:${enc(endpointId)}:`,
     ];
     for (const [key, entry] of this.activity) {
       if (
@@ -429,7 +434,9 @@ export class MultiMachineInferenceRegistry {
         d.endpointId === endpointId &&
         (d.deviceId === undefined || d.deviceId === deviceId) &&
         (d.instanceId === undefined || d.instanceId === instanceId) &&
-        (d.modelId === undefined || d.modelId === modelId),
+        (d.instanceId !== undefined && d.instanceId === instanceId
+          ? true
+          : d.modelId === undefined || d.modelId === modelId),
     );
   }
   private recordObserved(
@@ -533,11 +540,12 @@ export class MultiMachineInferenceRegistry {
                 queueDepth: 0,
               };
         });
+    const priorModelKey = (m: InferenceModel) =>
+      m.instanceId
+        ? stableRecordKey(endpoint.id, m.instanceId)
+        : `${enc(m.instanceId)}/${enc(m.id)}/${enc(m.selectionId)}`;
     const priorModels = new Map(
-      (prior?.models ?? []).map((m) => [
-        `${enc(m.instanceId)}/${enc(m.id)}/${enc(m.selectionId)}`,
-        m,
-      ]),
+      (prior?.models ?? []).map((m) => [priorModelKey(m), m]),
     );
     const deviceCapacity =
       devices?.length && devices.every((d) => d.capacity !== undefined)
@@ -564,9 +572,7 @@ export class MultiMachineInferenceRegistry {
             active: bounded(m.active, 0),
             idleSince:
               m.idleSince ??
-              priorModels.get(
-                `${enc(m.instanceId)}/${enc(m.id)}/${enc(m.selectionId)}`,
-              )?.idleSince,
+              priorModels.get(priorModelKey(m))?.idleSince,
           }))
       : [];
     this.recordObserved(endpoint, devices ?? [], models, connected);
@@ -1163,6 +1169,9 @@ export class MultiMachineInferenceRegistry {
               instanceId: model.instanceId,
               modelId: model.id,
               selectionId: model.selectionId,
+              stableId: model.instanceId
+                ? stableRecordKey(endpoint.id, model.instanceId)
+                : undefined,
             },
             reason: `endpoint ${endpoint.id} kind ${endpoint.kind}${device ? ` device ${device.id}` : ""}${model.instanceId ? ` instance ${model.instanceId}` : ""} model ${model.id} load endpoint ${endpoint.active}/${endpoint.capacity ?? "unknown"} device ${device?.active ?? 0}/${device?.capacity ?? "unknown"} model ${model.active ?? 0}/${instanceCapacity ?? "unknown"} measuredSlots ${measured?.measuredSlots ?? "unknown"} requestedContext ${requestedContext || "unknown"} weights ${model.modelWeightsMiB ?? "unknown"} MiB KV ${model.kvCacheBytesPerToken ?? "unknown"} bytes/token VRAM free ${free ?? "unknown"}/${device?.vramTotalMiB ?? endpoint.vramTotalMiB ?? "unknown"} MiB queue ${queue} latency ${latency}ms qualification ${model.qualification ?? "unknown"}${model.supervisedOnly ? " supervisedOnly" : ""} heartbeat ${endpoint.lastHeartbeat ?? endpoint.observedAt}`,
           });
@@ -1184,6 +1193,7 @@ export class MultiMachineInferenceRegistry {
           deviceId: route.device?.id,
           instanceId: route.instanceId,
           modelId: route.model.id,
+          stableId: route.provenance.stableId,
           reason: route.reason,
           at: now,
         },
@@ -1290,20 +1300,25 @@ export class ConversationAffinityStore {
     now = Date.now(),
     scope?: string,
   ): AffinityRecord | undefined {
-    const record = this.get(sessionId, now, scope);
+    this.get(sessionId, now, scope);
+    const record = scope
+      ? this.records.get(this.key(sessionId, scope))
+      : (this.records.get(sessionId) ??
+        [...this.records.values()].find(
+          (item) => item.sessionId === sessionId,
+        ));
     if (!record || record.state !== "pinned") return undefined;
     const endpoint = registry.list(now).find((e) => e.id === record.endpointId);
     if (!endpoint) {
       this.invalidate(sessionId, "disconnected", scope);
       return undefined;
     }
-    const model = endpoint.models.find(
-      (m) =>
-        m.id === record.modelId &&
-        (record.instanceId === undefined ||
-          m.instanceId === record.instanceId) &&
-        (record.selectionId === undefined ||
-          m.selectionId === record.selectionId),
+    const model = endpoint.models.find((m) =>
+      record.instanceId
+        ? m.instanceId === record.instanceId
+        : m.id === record.modelId &&
+          (record.selectionId === undefined ||
+            m.selectionId === record.selectionId),
     );
     const device = record.deviceId
       ? (endpoint.devices ?? []).find((d) => d.id === record.deviceId)
@@ -1323,7 +1338,15 @@ export class ConversationAffinityStore {
       this.invalidate(sessionId, "disconnected", scope);
       return undefined;
     }
-    return record;
+    if (!record.instanceId && model.instanceId) {
+      record.instanceId = model.instanceId;
+    }
+    if (record.instanceId) {
+      record.modelId = model.id;
+      record.selectionId = model.selectionId;
+      record.stableId = stableRecordKey(record.endpointId, record.instanceId);
+    }
+    return { ...record, scratch: { ...record.scratch } };
   }
   private invalidate(
     sessionId: string,

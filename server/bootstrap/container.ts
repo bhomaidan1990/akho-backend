@@ -545,6 +545,8 @@ export function createBackendServer(options: ServerOptions) {
           ...process.env,
           ...secrets.env(),
           OLLAMA_URL: options.ollamaUrl,
+          OLLAMA_HOST: "",
+          AKHO_LEGACY_OLLAMA: options.ollamaUrl ? "1" : "",
           AKHO_LLAMARACK_URL: options.llamarackUrl,
           AKHO_TOKEN: undefined,
           CONTINUE_GLOBAL_DIR: join(options.dataDir, "global"),

@@ -29,10 +29,11 @@ function fixture(files) {
   return dir;
 }
 
-function run(dir) {
+function run(dir, env = {}) {
   return spawnSync("node", ["scripts/check-architecture.mjs"], {
     cwd: dir,
     encoding: "utf8",
+    env: { ...process.env, ...env },
   });
 }
 
@@ -204,6 +205,121 @@ test("checker rejects unresolved and legacy type-only imports", () => {
     assert.equal(result.status, 1);
     assert.match(result.stderr, /unresolved/);
     assert.match(result.stderr, /imports legacy area/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("legacy importer ratchet counts type-only imports and stale entries", () => {
+  const files = {
+    "core.ts":
+      'import type { X } from "./autocomplete/x";\nexport type Y = X;\n',
+    "autocomplete/x.ts": "export type X = 1;\n",
+  };
+  const untracked = fixture({
+    ...files,
+    "scripts/architecture-baseline.json": JSON.stringify({
+      legacyCycleGroups: [],
+      legacyImporters: [],
+      legacyFiles: ["autocomplete/x.ts"],
+    }),
+  });
+  try {
+    const result = run(untracked);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /NEW VIOLATION legacy importer core\.ts/);
+  } finally {
+    rmSync(untracked, { recursive: true, force: true });
+  }
+  const tracked = fixture({
+    ...files,
+    "scripts/architecture-baseline.json": JSON.stringify({
+      legacyCycleGroups: [],
+      legacyImporters: ["core.ts"],
+      legacyFiles: ["autocomplete/x.ts"],
+    }),
+  });
+  try {
+    assert.equal(run(tracked).status, 0, run(tracked).stderr);
+  } finally {
+    rmSync(tracked, { recursive: true, force: true });
+  }
+  const stale = fixture({
+    ...files,
+    "scripts/architecture-baseline.json": JSON.stringify({
+      legacyCycleGroups: [],
+      legacyImporters: ["core.ts", "gone.ts"],
+      legacyFiles: ["autocomplete/x.ts"],
+    }),
+  });
+  try {
+    const result = run(stale);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /STALE BASELINE legacy importer/);
+  } finally {
+    rmSync(stale, { recursive: true, force: true });
+  }
+});
+
+test("legacy file inventory ratchet rejects new Continue surface", () => {
+  const dir = fixture({
+    "autocomplete/x.ts": "export const x = 1;\n",
+    "autocomplete/new.ts": "export const y = 1;\n",
+    "scripts/architecture-baseline.json": JSON.stringify({
+      legacyCycleGroups: [],
+      legacyImporters: [],
+      legacyFiles: ["autocomplete/x.ts"],
+    }),
+  });
+  try {
+    const result = run(dir);
+    assert.equal(result.status, 1);
+    assert.match(
+      result.stderr,
+      /NEW VIOLATION legacy file autocomplete\/new\.ts/,
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("baseline growth against base ref is rejected, shrinking passes", () => {
+  const dir = fixture({
+    "autocomplete/x.ts": "export const x = 1;\n",
+    "scripts/architecture-baseline.json": JSON.stringify({
+      legacyCycleGroups: [],
+      legacyImporters: [],
+      legacyFiles: ["autocomplete/x.ts"],
+    }),
+  });
+  const git = (args) =>
+    execFileSync(
+      "git",
+      ["-c", "user.email=t@t", "-c", "user.name=t", ...args],
+      {
+        cwd: dir,
+        encoding: "utf8",
+      },
+    ).trim();
+  try {
+    git(["commit", "-q", "-m", "base"]);
+    const base = git(["rev-parse", "HEAD"]);
+    writeFileSync(join(dir, "core.ts"), 'import "./autocomplete/x";\n');
+    writeFileSync(
+      join(dir, "scripts/architecture-baseline.json"),
+      JSON.stringify({
+        legacyCycleGroups: [],
+        legacyImporters: ["core.ts"],
+        legacyFiles: ["autocomplete/x.ts"],
+      }),
+    );
+    git(["add", "-A"]);
+    git(["commit", "-q", "-m", "grow"]);
+    const grown = run(dir, { ARCH_CHECK_BASE_REF: base });
+    assert.equal(grown.status, 1);
+    assert.match(grown.stderr, /BASELINE GROWTH legacy importer core\.ts/);
+    const shrunk = run(dir, { ARCH_CHECK_BASE_REF: "HEAD" });
+    assert.equal(shrunk.status, 0, shrunk.stderr);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

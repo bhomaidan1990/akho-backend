@@ -337,7 +337,10 @@ export function assertExternalFenceCurrent(
   currentGeneration: number | undefined,
   phase: "submit" | "commit" | "side-effect",
 ): void {
-  if (!token || currentGeneration === undefined) return;
+  if (!token && currentGeneration === undefined) return;
+  if (!token || currentGeneration === undefined) {
+    throw new Error("External fencing is half-configured at " + phase + "; refused, outcome unknown, never completed.");
+  }
   if (!token.holderId || !Number.isSafeInteger(token.generation) || token.generation < 0) {
     throw new Error("External fencing token is malformed; " + phase + " refused, outcome unknown.");
   }
@@ -608,6 +611,13 @@ export class LocalDelegationAdapter {
       this.safeState(workerId, "interrupted", "Worker lease expired before spawn_task; outcome unknown, never completed.");
       throw new Error("Worker lease expired before spawn_task; outcome unknown, never completed.");
     }
+    try {
+      assertExternalFenceCurrent(this.options.fencingToken, this.options.currentGeneration?.(), "submit");
+    } catch (error) {
+      this.submissionOutcomes.set(key, { submission: "not-submitted" });
+      this.safeState(workerId, "interrupted", error instanceof Error ? error.message : String(error));
+      throw error;
+    }
     this.safeState(workerId, "pending", eligibilityReason);
     const listed = backendNamesFromToolResult(
       await this.callTool("list_backends", {}),
@@ -628,13 +638,17 @@ export class LocalDelegationAdapter {
       this.safeState(workerId, "interrupted", error instanceof Error ? error.message : String(error));
       throw error;
     }
-    const spawnPromise = this.callTool("spawn_task", {
+    const spawnPromise = runFencedSideEffect(
+      this.options.fencingToken,
+      () => this.options.currentGeneration?.(),
+      () => this.callTool("spawn_task", {
       prompt: request.prompt,
       backend: request.backend,
       max_tokens: request.maxTokens ?? 1024,
       temperature: request.temperature ?? 0.2,
-      ...(this.options.fencingToken ? { fencing_token: this.options.fencingToken } : {}),
-    });
+        ...(this.options.fencingToken ? { fencing_token: this.options.fencingToken } : {}),
+      }),
+    );
     let result: unknown;
     try {
       result = await Promise.race([
@@ -723,8 +737,10 @@ export class LocalDelegationAdapter {
           task_id: externalTaskId,
           ...(this.options.fencingToken ? { fencing_token: this.options.fencingToken } : {}),
         });
-        if (!this.options.fencingToken) return true;
-        const status = await this.callTool("task_status", { task_id: externalTaskId });
+        const status = await this.callTool("task_status", {
+          task_id: externalTaskId,
+          ...(this.options.fencingToken ? { fencing_token: this.options.fencingToken } : {}),
+        });
         const raw = fieldFromToolResult(status, "state") || fieldFromToolResult(status, "status");
         return raw ? mapExternalTaskState(raw) === "cancelled" : false;
       } catch {
@@ -749,6 +765,7 @@ export class LocalDelegationAdapter {
     try {
       const result = await this.callTool("task_status", {
         task_id: externalTaskId,
+        ...(this.options.fencingToken ? { fencing_token: this.options.fencingToken } : {}),
       });
       const rawState =
         fieldFromToolResult(result, "state") ||
@@ -986,6 +1003,7 @@ export class LocalDelegationAdapter {
       void this.callTool("wait_task", {
         task_id: externalTaskId,
         timeout_seconds: Math.max(1, Math.ceil(timeoutMs / 1000)),
+        ...(this.options.fencingToken ? { fencing_token: this.options.fencingToken } : {}),
       }).then(
         (value) => finish(() => resolve(value)),
         (error) => finish(() => reject(error)),
