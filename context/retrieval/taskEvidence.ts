@@ -614,19 +614,23 @@ export async function prefetchTaskEvidence(
     ).catch(() => [] as ContextItem[]),
   ]);
 
-  const sources: RepositoryEvidence[] = [];
-  for (const workspace of workspaceIdentities) {
-    if (!workspace) continue;
-    const evidence = await repositoryEvidence(
-      workspace,
-      items,
-      extras.ide,
-      workspaceIdentities.length === 1,
-    ).catch(
-      () => undefined,
-    );
-    if (evidence) sources.push(evidence);
-  }
+  const workspaceEvidence = await Promise.all(
+    workspaceIdentities.flatMap((workspace) =>
+      workspace
+        ? [
+            repositoryEvidence(
+              workspace,
+              items,
+              extras.ide,
+              workspaceIdentities.length === 1,
+            ).catch(() => undefined),
+          ]
+        : [],
+    ),
+  );
+  const sources: RepositoryEvidence[] = workspaceEvidence.flatMap((evidence) =>
+    evidence ? [evidence] : [],
+  );
 
   const pinnedFallback = items.find(
     (item) => item.name === "Pinned repository references (keyword fallback)",
