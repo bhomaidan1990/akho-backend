@@ -56,6 +56,14 @@ export interface MemoryWriteMetadata {
 export interface MemoryRecallOptions {
   scope?: MemoryScope;
   asOf?: number;
+  evidenceStatus?: MemoryEvidenceStatus | MemoryEvidenceStatus[];
+  source?: string;
+  sessionId?: string;
+  taskId?: string;
+  runId?: string;
+  repository?: string;
+  path?: string;
+  minConfidence?: number;
 }
 
 export interface MemorySuggestion {
