@@ -154,11 +154,11 @@ export const experimentalConfigYamlSchema = z.object({
               .min(1)
               .max(500)
               .refine((value) => {
-                const normalized = value.replace(/\\/g, "/");
+                const normalized = value.replace(/\\/g, "/").replace(/\/+$/, "");
                 return (
                   !normalized.startsWith("/") &&
                   !/^[A-Za-z]:/.test(normalized) &&
-                  !/[\\u0000-\\u001f\\u007f]/.test(normalized) &&
+                  !/[\u0000-\u001f\u007f]/.test(normalized) &&
                   normalized.split("/").every(
                     (part) => part.length > 0 && part !== "." && part !== "..",
                   )
