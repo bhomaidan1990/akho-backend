@@ -161,6 +161,7 @@ export interface OrchestratorDeps {
   /** Phase B: write mode with its own allowlist and system prompt. */
   mode?: "read" | "write";
   toolAllowlist?: readonly string[];
+  evidencePacketTools?: readonly string[];
   systemPrompt?: string;
   submitAfterToolSteps?: number;
   maxContextTokens?: number;
@@ -1869,6 +1870,7 @@ export class SubagentOrchestrator {
     const executeWorkerTool = async (
       name: string,
       args: Record<string, unknown>,
+      packet = false,
     ): Promise<string> => {
       const callSignature = `${name}:${JSON.stringify(args)}`;
       if (executedCalls.has(callSignature)) {
@@ -1877,7 +1879,11 @@ export class SubagentOrchestrator {
       executedCalls.add(callSignature);
       worker.toolsCalled.push(name);
       const allowlist = this.effectiveToolAllowlist();
-      if (!allowlist.includes(name)) {
+      const packetAllowed =
+        packet &&
+        (EVIDENCE_TOOL_NAMES as readonly string[]).includes(name) &&
+        (this.deps.evidencePacketTools ?? []).includes(name);
+      if (!allowlist.includes(name) && !packetAllowed) {
         return `Blocked: tool "${name}" is not available to this worker. Allowed tools: ${allowlist.join(", ")}, ${SUBMIT_RESULT_TOOL_NAME}. Record this as a blocker if it prevents the task.`;
       }
       if (this.deps.fence && !this.deps.fence()) {
@@ -2013,8 +2019,9 @@ export class SubagentOrchestrator {
       const available = new Set(
         EVIDENCE_TOOL_NAMES.filter(
           (name) =>
-            allowlist.includes(name) &&
-            (advertised.size === 0 || advertised.has(name)),
+            (allowlist.includes(name) &&
+              (advertised.size === 0 || advertised.has(name))) ||
+            (this.deps.evidencePacketTools ?? []).includes(name),
         ),
       );
       const reasons: string[] = [];
@@ -2055,7 +2062,7 @@ export class SubagentOrchestrator {
         }
         packetCalls++;
         toolSteps++;
-        const output = await executeWorkerTool(name, args);
+        const output = await executeWorkerTool(name, args, true);
         if (toolOutputFailed(output)) {
           reasons.push(
             `${name} ${JSON.stringify(args)}: ${redactSecrets(output).replace(/\s+/g, " ").slice(0, 180)}`,

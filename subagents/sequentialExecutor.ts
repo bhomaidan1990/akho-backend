@@ -1213,9 +1213,10 @@ export function createPhaseASubtaskRunner(deps: {
     let lastProgress = "";
     const assignment = deps.modelForSubtask?.(subtask);
     const workerLlm = assignment?.llm ?? deps.llm;
-    const tools: Tool[] = workerToolDefinitions(
+    const activeTools = workerToolDefinitions(
       activeWorkerToolNames(deps.sessionId),
-    ).filter((tool) =>
+    );
+    const tools: Tool[] = activeTools.filter((tool) =>
       subtask.requiredReadCapabilities.includes(
         tool.function.name as (typeof subtask.requiredReadCapabilities)[number],
       ),
@@ -1234,6 +1235,12 @@ export function createPhaseASubtaskRunner(deps: {
       toolAllowlist: subtask.requiredReadCapabilities.filter((name) =>
         tools.some((tool) => tool.function.name === name),
       ),
+      // Packet-only discovery: a plan listing only read_file still
+      // needs active read-only search to find evidence, without
+      // widening the tools offered to the model.
+      evidencePacketTools: subtask.requiredReadCapabilities.length
+        ? activeTools.map((tool) => tool.function.name)
+        : [],
       maxWorkers: 1,
       maxStepsPerWorker: Math.max(12, Math.min(16, subtask.budget.toolCalls) + 8),
       submitAfterToolSteps: Math.max(6, Math.min(16, subtask.budget.toolCalls)),

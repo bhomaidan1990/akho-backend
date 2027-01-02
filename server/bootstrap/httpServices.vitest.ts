@@ -10,6 +10,7 @@ const ORIGIN = "http://127.0.0.1:8090";
 async function withServer(
   run: (port: number) => Promise<void>,
   overrides: Record<string, unknown> = {},
+  depsOverrides: Record<string, unknown> = {},
 ) {
   const options = {
     host: "127.0.0.1",
@@ -50,6 +51,7 @@ async function withServer(
     ollamaParallelHealth: async () => ({}),
     ollamaParallelWarning: () => "",
     retireWorkspaces: async () => {},
+    ...depsOverrides,
   } as never);
   const server = createServer((req, res) => void handler(req, res));
   await new Promise<void>((resolve) =>
@@ -279,6 +281,98 @@ describe("http pipeline", () => {
         expect(mutation.status).toBe(403);
       },
       { allowedHosts: ["127.0.0.1:18080"] },
+    );
+  });
+});
+
+describe("SSH Connect journal and discovery proof #120", () => {
+  it("zero SSH models before connect, failed connect journals, connected discovery journals", async () => {
+    const logs: string[] = [];
+    const machine = {
+      host: "127.0.0.1",
+      user: "proof",
+      sshPort: 1,
+      remotePort: 8888,
+      provider: "llamarack",
+    };
+    const tunnels = new Map<string, unknown>();
+    await withServer(
+      async (port) => {
+        const headers = {
+          ...bearer,
+          origin: ORIGIN,
+          "content-type": "application/json",
+        };
+        const before = JSON.parse(
+          (await call(port, { path: "/api/ssh/status", headers })).text,
+        );
+        expect(before.hosts).toHaveLength(1);
+        expect(before.hosts[0].connected).toBe(false);
+        expect(before.hosts[0].models).toEqual([]);
+        expect(before.hosts[0].modelIdentities).toEqual([]);
+
+        const failed = JSON.parse(
+          (
+            await call(port, {
+              method: "POST",
+              path: "/api/ssh/connect",
+              headers,
+              body: JSON.stringify({ host: machine.host, user: machine.user }),
+            })
+          ).text,
+        );
+        expect(failed.connected).toBe(false);
+        expect(failed.models).toEqual([]);
+        expect(failed.provider).toBe("llamarack");
+        expect(
+          logs.some((line) =>
+            line.startsWith("ssh connect requested host=127.0.0.1"),
+          ),
+        ).toBe(true);
+        expect(
+          logs.some((line) =>
+            line.startsWith("ssh connect failed host=127.0.0.1"),
+          ),
+        ).toBe(true);
+
+        tunnels.set("proof@127.0.0.1:1/llamarack:8888", {
+          child: { kill: () => {} },
+          localPort: 18252,
+          models: ["proof-model-ctx32768"],
+          modelIdentities: [
+            {
+              upstreamId: "proof-model-ctx32768",
+              displayName: "Proof Model 32K",
+            },
+          ],
+          machine,
+        });
+        const connected = JSON.parse(
+          (
+            await call(port, {
+              method: "POST",
+              path: "/api/ssh/connect",
+              headers,
+              body: JSON.stringify({ host: machine.host, user: machine.user }),
+            })
+          ).text,
+        );
+        expect(connected.connected).toBe(true);
+        expect(connected.models).toEqual(["proof-model-ctx32768"]);
+        expect(logs).toContain("ssh connect already-connected host=127.0.0.1");
+        const after = JSON.parse(
+          (await call(port, { path: "/api/ssh/status", headers })).text,
+        );
+        expect(after.hosts[0].connected).toBe(true);
+        expect(after.hosts[0].models).toEqual(["proof-model-ctx32768"]);
+      },
+      { dataDir: "/tmp" },
+      {
+        secrets: { env: () => ({}), names: () => [] },
+        knownSshMachines: () => [machine],
+        sshTunnels: tunnels,
+        toolLog: (line: string) => logs.push(line),
+      },
     );
   });
 });
