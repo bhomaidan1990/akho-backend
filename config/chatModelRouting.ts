@@ -1,5 +1,12 @@
 import {
+  assertExecutorCapability,
   CloudApprovalRequest,
+  createRoleAccounting,
+  DEFAULT_EXECUTOR_MIN_CONTEXT_TOKENS,
+  PlannerExecutorRole,
+  RoleAccounting,
+  RoleModelIdentity,
+  RoleUsage,
   explainRoutingDecision,
   routeModel,
   RoutableModel,
@@ -59,8 +66,14 @@ function modelHealthy(model: ILLM): boolean | undefined {
 export function toRoutableModel(model: ILLM): RoutableModel {
   const id = modelSelectionKey(model);
   const snapshot = globalInferenceRegistry.snapshot();
-  const endpoint = snapshot.endpoints.find((e) => e.models.some((m) => m.selectionId === id));
-  const route = globalInferenceRegistry.route({ priority: "interactive", idempotent: true, selectionId: id });
+  const endpoint = snapshot.endpoints.find((e) =>
+    e.models.some((m) => m.selectionId === id),
+  );
+  const route = globalInferenceRegistry.route({
+    priority: "interactive",
+    idempotent: true,
+    selectionId: id,
+  });
   return {
     id,
     origin: modelOrigin(model),
@@ -80,13 +93,18 @@ export function toRoutableModel(model: ILLM): RoutableModel {
       (modelOrigin(model) === "ssh"
         ? Boolean(
             endpoint &&
-              endpoint.connected &&
-              endpoint.healthy &&
-              !endpoint.identityConflict,
+            endpoint.connected &&
+            endpoint.healthy &&
+            !endpoint.identityConflict,
           )
         : !endpoint || (endpoint.connected && endpoint.healthy)),
     inferenceScore: route?.score,
-    providerRank: providerPriorityRank(model.providerName, model.apiBase, model.origin, model.originName),
+    providerRank: providerPriorityRank(
+      model.providerName,
+      model.apiBase,
+      model.origin,
+      model.originName,
+    ),
   };
 }
 
@@ -354,4 +372,415 @@ export function cloudApprovalPrompt(request: CloudApprovalRequest): string {
     `(origin ${request.origin}, cost class ${request.costClass}). ` +
     `${request.reason}.${cost} Allow this remote or paid model for this request?`
   );
+}
+
+export interface PlannerExecutorRoutingInput {
+  plannerSessionId: string;
+  executorSessionId: string;
+  plannerPinnedModelKey?: string;
+  executorPinnedModelKey?: string;
+  plannerRequirements: RoutingRequirements;
+  executorRequirements: RoutingRequirements;
+  fallback?: "fail-closed" | "automatic";
+  minContextTokens?: number;
+  measuredCapacityTokens?: { planner?: number; executor?: number };
+  plannerUsage?: Partial<RoleUsage>;
+}
+
+export interface PlannerExecutorRouting {
+  planner: RoleModelIdentity;
+  executor: RoleModelIdentity;
+  plannerConfig: ContinueConfig;
+  executorConfig: ContinueConfig;
+  accounting: RoleAccounting;
+}
+
+function roleIdentity(
+  role: PlannerExecutorRole,
+  sessionId: string,
+  selection: RoutedChatSelection,
+  pinnedModelKey: string | undefined,
+  fallbackFromModelId: string | undefined,
+): RoleModelIdentity {
+  const model = selection.config.selectedModelByRole.chat;
+  if (!model) throw new Error(`Model routing: no ${role} model selected`);
+  const routable = toRoutableModel(model);
+  return {
+    role,
+    sessionId,
+    modelId: routable.id,
+    origin: routable.origin,
+    contextLength: routable.contextLength,
+    toolUse: routable.capabilities?.toolUse,
+    imageInput: routable.capabilities?.imageInput,
+    healthy: routable.healthy,
+    pricing: routable.pricing,
+    source:
+      selection.decision?.source ?? (pinnedModelKey ? "pinned" : "default"),
+    ...(fallbackFromModelId ? { fallbackFromModelId } : {}),
+  };
+}
+
+export function selectPlannerExecutorRouting(
+  config: ContinueConfig,
+  input: PlannerExecutorRoutingInput,
+): PlannerExecutorRouting {
+  if (
+    !input.plannerSessionId.trim() ||
+    !input.executorSessionId.trim() ||
+    input.plannerSessionId === input.executorSessionId
+  )
+    throw new Error("Planner and executor sessions must be distinct");
+  const floor = input.minContextTokens ?? DEFAULT_EXECUTOR_MIN_CONTEXT_TOKENS;
+  const executorRequired = Math.max(
+    floor,
+    input.executorRequirements.estimatedInputTokens +
+      input.executorRequirements.outputReserveTokens,
+  );
+  if (
+    input.measuredCapacityTokens?.executor !== undefined &&
+    input.measuredCapacityTokens.executor < executorRequired
+  )
+    throw new Error(
+      `Executor measured capacity ${input.measuredCapacityTokens.executor} is below required ${executorRequired}; queue visibly or choose another model, no dispatch`,
+    );
+  const requirementsFor = (role: PlannerExecutorRole): RoutingRequirements =>
+    role === "executor"
+      ? {
+          ...input.executorRequirements,
+          estimatedInputTokens: Math.max(
+            input.executorRequirements.estimatedInputTokens,
+            executorRequired - input.executorRequirements.outputReserveTokens,
+          ),
+        }
+      : input.plannerRequirements;
+  const selectRole = (
+    role: PlannerExecutorRole,
+    sessionId: string,
+    pinnedModelKey: string | undefined,
+  ): { identity: RoleModelIdentity; selection: RoutedChatSelection } => {
+    const requirements = requirementsFor(role);
+    const pinnedKnown =
+      !pinnedModelKey ||
+      config.modelsByRole.chat.some(
+        (model) => modelSelectionKey(model) === pinnedModelKey,
+      );
+    try {
+      if (!pinnedKnown)
+        throw new Error(
+          `Model routing: pinned model ${pinnedModelKey} is unavailable. Choose another model; no substitute was selected.`,
+        );
+      const selection = selectRoutedChatConfig(
+        config,
+        pinnedModelKey,
+        requirements,
+      );
+      return {
+        selection,
+        identity: roleIdentity(
+          role,
+          sessionId,
+          selection,
+          pinnedModelKey,
+          undefined,
+        ),
+      };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      const classifiedUnavailableOrIneligible =
+        (message.includes("is unavailable") ||
+          message.includes("is no longer configured") ||
+          message.includes("cannot meet requirements:")) &&
+        !/approval|malformed|invalid|cannot verify/i.test(message);
+      if (
+        input.fallback !== "automatic" ||
+        !pinnedModelKey ||
+        !classifiedUnavailableOrIneligible
+      )
+        throw error;
+      const selection = selectRoutedChatConfig(config, undefined, requirements);
+      const identity = roleIdentity(
+        role,
+        sessionId,
+        selection,
+        undefined,
+        pinnedModelKey,
+      );
+      if (identity.modelId === pinnedModelKey) throw error;
+      return { selection, identity };
+    }
+  };
+  const planner = selectRole(
+    "planner",
+    input.plannerSessionId,
+    input.plannerPinnedModelKey,
+  );
+  const executor = selectRole(
+    "executor",
+    input.executorSessionId,
+    input.executorPinnedModelKey,
+  );
+  assertExecutorCapability(executor.identity, {
+    requiresTools: input.executorRequirements.requiresTools,
+    requiresVision: input.executorRequirements.requiresVision,
+    estimatedInputTokens: input.executorRequirements.estimatedInputTokens,
+    outputReserveTokens: input.executorRequirements.outputReserveTokens,
+    minContextTokens: floor,
+    measuredCapacityTokens: input.measuredCapacityTokens?.executor,
+  });
+  if (
+    input.plannerRequirements.requiresTools &&
+    planner.identity.toolUse !== true
+  )
+    throw new Error(
+      `Planner model ${planner.identity.modelId} tool-use capability is missing or unknown, dispatch fails closed`,
+    );
+  if (planner.identity.healthy !== true)
+    throw new Error(
+      `Planner model ${planner.identity.modelId} health is not confirmed, dispatch fails closed`,
+    );
+  if (
+    input.plannerRequirements.requiresVision &&
+    planner.identity.imageInput !== true
+  )
+    throw new Error(
+      `Planner model ${planner.identity.modelId} image-input capability is missing or unknown, dispatch fails closed`,
+    );
+  return {
+    planner: planner.identity,
+    executor: executor.identity,
+    plannerConfig: planner.selection.config,
+    executorConfig: executor.selection.config,
+    accounting: createRoleAccounting(
+      planner.identity,
+      executor.identity,
+      input.plannerUsage,
+    ),
+  };
+}
+
+export async function selectPlannerExecutorRoutingWithApproval(
+  config: ContinueConfig,
+  input: PlannerExecutorRoutingInput,
+  requestApproval: CloudApprovalHandler,
+): Promise<PlannerExecutorRouting> {
+  if (
+    !input.plannerSessionId.trim() ||
+    !input.executorSessionId.trim() ||
+    input.plannerSessionId === input.executorSessionId
+  )
+    throw new Error("Planner and executor sessions must be distinct");
+  const floor = input.minContextTokens ?? DEFAULT_EXECUTOR_MIN_CONTEXT_TOKENS;
+  const executorRequired = Math.max(
+    floor,
+    input.executorRequirements.estimatedInputTokens +
+      input.executorRequirements.outputReserveTokens,
+  );
+  if (
+    input.measuredCapacityTokens?.executor !== undefined &&
+    input.measuredCapacityTokens.executor < executorRequired
+  )
+    throw new Error(
+      `Executor measured capacity ${input.measuredCapacityTokens.executor} is below required ${executorRequired}; queue visibly or choose another model, no dispatch`,
+    );
+  const selectRole = async (
+    role: PlannerExecutorRole,
+    sessionId: string,
+    pinnedModelKey: string | undefined,
+    requirements: RoutingRequirements,
+  ) => {
+    const pinnedKnown =
+      !pinnedModelKey ||
+      config.modelsByRole.chat.some(
+        (model) => modelSelectionKey(model) === pinnedModelKey,
+      );
+    try {
+      if (!pinnedKnown)
+        throw new Error(
+          `Model routing: pinned model ${pinnedModelKey} is unavailable. Choose another model; no substitute was selected.`,
+        );
+      const selection = await selectRoutedChatConfigWithApproval(
+        config,
+        pinnedModelKey,
+        requirements,
+        requestApproval,
+      );
+      return {
+        selection,
+        identity: roleIdentity(
+          role,
+          sessionId,
+          selection,
+          pinnedModelKey,
+          undefined,
+        ),
+      };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      const classified =
+        (message.includes("is unavailable") ||
+          message.includes("is no longer configured") ||
+          message.includes("cannot meet requirements:")) &&
+        !/approval|malformed|invalid|cannot verify/i.test(message);
+      if (input.fallback !== "automatic" || !pinnedModelKey || !classified)
+        throw error;
+      const selection = await selectRoutedChatConfigWithApproval(
+        config,
+        undefined,
+        requirements,
+        requestApproval,
+      );
+      const identity = roleIdentity(
+        role,
+        sessionId,
+        selection,
+        undefined,
+        pinnedModelKey,
+      );
+      if (identity.modelId === pinnedModelKey) throw error;
+      return { selection, identity };
+    }
+  };
+  const planner = await selectRole(
+    "planner",
+    input.plannerSessionId,
+    input.plannerPinnedModelKey,
+    input.plannerRequirements,
+  );
+  const executor = await selectRole(
+    "executor",
+    input.executorSessionId,
+    input.executorPinnedModelKey,
+    {
+      ...input.executorRequirements,
+      estimatedInputTokens: Math.max(
+        input.executorRequirements.estimatedInputTokens,
+        executorRequired - input.executorRequirements.outputReserveTokens,
+      ),
+    },
+  );
+  assertExecutorCapability(executor.identity, {
+    requiresTools: input.executorRequirements.requiresTools,
+    requiresVision: input.executorRequirements.requiresVision,
+    estimatedInputTokens: input.executorRequirements.estimatedInputTokens,
+    outputReserveTokens: input.executorRequirements.outputReserveTokens,
+    minContextTokens: floor,
+    measuredCapacityTokens: input.measuredCapacityTokens?.executor,
+  });
+  if (
+    input.plannerRequirements.requiresTools &&
+    planner.identity.toolUse !== true
+  )
+    throw new Error(
+      `Planner model ${planner.identity.modelId} tool-use capability is missing or unknown, dispatch fails closed`,
+    );
+  if (planner.identity.healthy !== true)
+    throw new Error(
+      `Planner model ${planner.identity.modelId} health is not confirmed, dispatch fails closed`,
+    );
+  if (
+    input.plannerRequirements.requiresVision &&
+    planner.identity.imageInput !== true
+  )
+    throw new Error(
+      `Planner model ${planner.identity.modelId} image-input capability is missing or unknown, dispatch fails closed`,
+    );
+  return {
+    planner: planner.identity,
+    executor: executor.identity,
+    plannerConfig: planner.selection.config,
+    executorConfig: executor.selection.config,
+    accounting: createRoleAccounting(
+      planner.identity,
+      executor.identity,
+      input.plannerUsage,
+    ),
+  };
+}
+
+export interface PlannerInvocationResult {
+  text: string;
+  architectureDecisions: string[];
+  constraints: string[];
+  usage: Partial<RoleUsage>;
+}
+
+function boundedStringList(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .filter(
+      (item): item is string =>
+        typeof item === "string" && item.trim().length > 0,
+    )
+    .slice(0, 16)
+    .map((item) => item.trim().slice(0, 512));
+}
+
+export async function invokePlannerConfig(
+  routing: PlannerExecutorRouting,
+  input: { prompt: string; signal?: AbortSignal; maxTokens?: number },
+): Promise<PlannerInvocationResult> {
+  const llm = routing.plannerConfig.selectedModelByRole.chat;
+  if (!llm)
+    throw new Error(
+      "Planner config has no selected chat model, dispatch fails closed",
+    );
+  const signal = input.signal ?? new AbortController().signal;
+  let text = "";
+  let inputTokens: number | undefined;
+  let outputTokens: number | undefined;
+  const stream = llm.streamChat(
+    [{ role: "user", content: input.prompt }],
+    signal,
+    {
+      tools: [],
+      affinitySessionId: routing.planner.sessionId,
+      maxTokens: Math.max(64, Math.min(4096, input.maxTokens ?? 1024)),
+    },
+  );
+  for await (const chunk of stream) {
+    if (signal.aborted) throw new Error("Planner invocation cancelled");
+    if (chunk.role === "assistant") text += messageText(chunk);
+    const usage = (
+      chunk as { usage?: { promptTokens?: number; completionTokens?: number } }
+    ).usage;
+    if (usage?.promptTokens !== undefined)
+      inputTokens = Math.max(inputTokens ?? 0, usage.promptTokens);
+    if (usage?.completionTokens !== undefined)
+      outputTokens = Math.max(outputTokens ?? 0, usage.completionTokens);
+    if (text.length > 65536)
+      throw new Error(
+        "Planner invocation output exceeds bound, dispatch fails closed",
+      );
+  }
+  if (!text.trim())
+    throw new Error(
+      "Planner invocation returned no output, dispatch fails closed",
+    );
+  let decisions: string[] = [];
+  let constraints: string[] = [];
+  const jsonStart = text.indexOf("{");
+  const jsonEnd = text.lastIndexOf("}");
+  if (jsonStart >= 0 && jsonEnd > jsonStart) {
+    try {
+      const parsed = JSON.parse(text.slice(jsonStart, jsonEnd + 1)) as Record<
+        string,
+        unknown
+      >;
+      decisions = boundedStringList(parsed.architectureDecisions);
+      constraints = boundedStringList(parsed.constraints);
+    } catch {
+      decisions = [];
+      constraints = [];
+    }
+  }
+  return {
+    text: text.slice(0, 65536),
+    architectureDecisions: decisions,
+    constraints,
+    usage: {
+      ...(inputTokens !== undefined ? { inputTokens } : {}),
+      ...(outputTokens !== undefined ? { outputTokens } : {}),
+    },
+  };
 }

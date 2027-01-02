@@ -11,6 +11,7 @@ import {
   reportRoutingSelection,
   routingRequirementsForChat,
   selectRoutedChatConfig,
+  selectPlannerExecutorRouting,
   selectRoutedChatConfigWithApproval,
   toRoutableModel,
 } from "./chatModelRouting";
@@ -598,5 +599,182 @@ describe("routing trace and explanation (issue #14)", () => {
     } finally {
       info.mockRestore();
     }
+  });
+});
+
+describe("planner executor routing", () => {
+  const plannerModel = () =>
+    fakeModel({
+      title: "Planner Model",
+      model: "planner",
+      contextLength: 65536,
+      routing: {
+        tier: "strong",
+        pricing: { inputPerMillion: 1, outputPerMillion: 2 },
+      },
+    });
+  const executorModel = () =>
+    fakeModel({
+      title: "Executor Model",
+      model: "executor",
+      contextLength: 65536,
+      routing: { tier: "fast" },
+    });
+  const roleInput = (overrides: Record<string, unknown> = {}) => ({
+    plannerSessionId: "planner-session",
+    executorSessionId: "executor-session",
+    plannerPinnedModelKey: "Planner Model",
+    executorPinnedModelKey: "Executor Model",
+    plannerRequirements: plainRequirements,
+    executorRequirements: toolRequirements,
+    plannerUsage: { inputTokens: 1000000, outputTokens: 0 },
+    ...overrides,
+  });
+
+  it("selects separate planner and executor identities through existing routing", () => {
+    const routing = selectPlannerExecutorRouting(
+      fakeConfig([plannerModel(), executorModel()], { routing: true }),
+      roleInput(),
+    );
+    expect(routing.planner).toMatchObject({
+      role: "planner",
+      sessionId: "planner-session",
+      modelId: "Planner Model",
+      source: "pinned",
+    });
+    expect(routing.executor).toMatchObject({
+      role: "executor",
+      sessionId: "executor-session",
+      modelId: "Executor Model",
+      source: "pinned",
+    });
+    expect(routing.accounting.planner.usage.costUsd).toBe(1);
+    expect(routing.accounting.executor.usage.inputTokens).toBe(0);
+    expect(routing.plannerConfig.selectedModelByRole.chat?.title).toBe(
+      "Planner Model",
+    );
+    expect(routing.executorConfig.selectedModelByRole.chat?.title).toBe(
+      "Executor Model",
+    );
+  });
+
+  it("user pinned executor wins, automatic fallback is explicit only", () => {
+    const config = fakeConfig([plannerModel(), executorModel()], {
+      routing: true,
+    });
+    expect(() =>
+      selectPlannerExecutorRouting(
+        config,
+        roleInput({ executorPinnedModelKey: "Missing Model" }),
+      ),
+    ).toThrow(/unavailable|no substitute/);
+    const fallback = selectPlannerExecutorRouting(
+      config,
+      roleInput({
+        executorPinnedModelKey: "Missing Model",
+        fallback: "automatic",
+      }),
+    );
+    expect(fallback.executor.fallbackFromModelId).toBe("Missing Model");
+    expect(fallback.executor.modelId).not.toBe("Missing Model");
+    expect(fallback.executor.source).toBe("automatic");
+  });
+
+  it("executor capability and measured capacity fail closed before dispatch", () => {
+    const small = fakeModel({
+      title: "Small Executor",
+      model: "small",
+      contextLength: 8192,
+    });
+    expect(() =>
+      selectPlannerExecutorRouting(
+        fakeConfig([plannerModel(), small], { routing: true }),
+        roleInput({ executorPinnedModelKey: "Small Executor" }),
+      ),
+    ).toThrow(/context|capability|requirements/);
+    expect(() =>
+      selectPlannerExecutorRouting(
+        fakeConfig([plannerModel(), executorModel()], { routing: true }),
+        roleInput({ measuredCapacityTokens: { executor: 16384 } }),
+      ),
+    ).toThrow(/measured capacity.*below required 32768/);
+    const textOnly = fakeModel({
+      title: "Text Executor",
+      model: "text",
+      contextLength: 65536,
+      capabilities: { tools: false },
+    });
+    expect(() =>
+      selectPlannerExecutorRouting(
+        fakeConfig([plannerModel(), textOnly], { routing: true }),
+        roleInput({ executorPinnedModelKey: "Text Executor" }),
+      ),
+    ).toThrow(/tool-use/);
+  });
+
+  it("same session for both roles is rejected", () => {
+    expect(() =>
+      selectPlannerExecutorRouting(
+        fakeConfig([plannerModel(), executorModel()], { routing: true }),
+        roleInput({ executorSessionId: "planner-session" }),
+      ),
+    ).toThrow(/distinct/);
+  });
+});
+
+describe("review fixes stage4 fallback classification", () => {
+  it("does not fall back on malformed pinned model metadata", () => {
+    const planner = fakeModel({ title: "Planner Model", model: "planner", contextLength: 65536, routing: { tier: "strong" } });
+    const malformed = fakeModel({ title: "Malformed Executor", model: "bad", contextLength: 65536, routing: { tier: "bogus" } });
+    const good = fakeModel({ title: "Executor Model", model: "executor", contextLength: 65536, routing: { tier: "fast" } });
+    expect(() => selectPlannerExecutorRouting(
+      fakeConfig([planner, malformed, good], { routing: true }),
+      {
+        plannerSessionId: "planner-session", executorSessionId: "executor-session",
+        plannerPinnedModelKey: "Planner Model", executorPinnedModelKey: "Malformed Executor",
+        plannerRequirements: plainRequirements, executorRequirements: toolRequirements,
+        fallback: "automatic",
+      },
+    )).toThrow(/malformed/);
+  });
+});
+
+describe("review2 production planner invocation", () => {
+  it("invokes planner config in its own session and keeps executor config separate", async () => {
+    const plannerCalls: unknown[] = [];
+    const executorCalls: unknown[] = [];
+    const planner = fakeModel({
+      title: "Planner Model", model: "planner", contextLength: 65536,
+      routing: { tier: "strong" },
+      streamChat: async function* (messages: unknown, _signal: unknown, options: unknown) {
+        plannerCalls.push({ messages, options });
+        yield { role: "assistant", content: '{"architectureDecisions":["keep scope"],"constraints":["read only"]}', usage: { promptTokens: 10, completionTokens: 5 } };
+      },
+    });
+    const executor = fakeModel({
+      title: "Executor Model", model: "executor", contextLength: 65536,
+      routing: { tier: "fast" },
+      streamChat: async function* () { executorCalls.push(1); yield { role: "assistant", content: "no" }; },
+    });
+    const { invokePlannerConfig, selectPlannerExecutorRoutingWithApproval } = await import("./chatModelRouting");
+    const routing = await selectPlannerExecutorRoutingWithApproval(
+      fakeConfig([planner, executor], { routing: true }),
+      {
+        plannerSessionId: "planner-session", executorSessionId: "executor-session",
+        plannerPinnedModelKey: "Planner Model", executorPinnedModelKey: "Executor Model",
+        plannerRequirements: plainRequirements, executorRequirements: toolRequirements,
+      },
+      async () => false,
+    );
+    expect(routing.plannerConfig).not.toBe(routing.executorConfig);
+    expect(routing.plannerConfig.selectedModelByRole.chat).toBe(planner);
+    expect(routing.executorConfig.selectedModelByRole.chat).toBe(executor);
+    const invoked = await invokePlannerConfig(routing, { prompt: "plan" });
+    expect(invoked.architectureDecisions).toEqual(["keep scope"]);
+    expect(invoked.constraints).toEqual(["read only"]);
+    expect(invoked.usage).toEqual({ inputTokens: 10, outputTokens: 5 });
+    expect(plannerCalls).toHaveLength(1);
+    expect((plannerCalls[0] as { options: { affinitySessionId: string } }).options.affinitySessionId).toBe("planner-session");
+    expect(executorCalls).toHaveLength(0);
   });
 });

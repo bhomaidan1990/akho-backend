@@ -45,6 +45,7 @@ import {
   DEFAULT_WORKER_LEASE_MS,
 } from "../internal/subagents/admission";
 import type { CapacitySnapshot } from "../internal/subagents/capacityTelemetry";
+import type { ExecutorPacket, RoleAccounting, RoleModelIdentity } from "../internal/llm/modelRouter";
 import { WorkerJournal } from "./journal";
 
 import {
@@ -81,6 +82,8 @@ export type SubtaskRunner = (args: {
   attemptId?: string;
   fence?: () => boolean;
   repair?: { errors: string[] };
+  executorConfig?: unknown;
+  executorSessionId?: string;
   signal: AbortSignal;
   envelope?: TaskEnvelope;
   onWorkerSnapshot?: (worker: WorkerSnapshot) => void;
@@ -119,6 +122,7 @@ export interface SequentialExecutionResult {
   repairHistory: RepairHistoryEntry[];
   synthesis?: SequentialSynthesis;
   planHash?: string;
+  plannerExecutor?: { planner: RoleModelIdentity; executor: RoleModelIdentity; packets: ExecutorPacket[]; accounting: RoleAccounting };
 }
 
 /** Bounded relevant context for one worker. No parent transcript. */

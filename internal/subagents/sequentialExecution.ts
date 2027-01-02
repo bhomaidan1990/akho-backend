@@ -56,6 +56,11 @@ export interface SubtaskExecutionRecord {
   /** Bounded repair provenance, issue #20. Never adaptive routing input. */
   repairHistory?: RepairHistoryEntry[];
   decisionReason?: string;
+  plannerModelId?: string;
+  executorModelId?: string;
+  plannerSessionId?: string;
+  executorSessionId?: string;
+  packetScopeHash?: string;
 }
 
 export function isTerminalSubtaskStatus(

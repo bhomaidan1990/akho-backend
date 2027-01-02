@@ -110,10 +110,10 @@ function decompositionPlan() {
 }
 
 function recordingRunner(journal?: WorkerJournal) {
-  const calls: Array<{ id: string; prompt: string }> = [];
+  const calls: Array<{ id: string; prompt: string; executorConfig?: unknown; executorSessionId?: string }> = [];
   const runningPersisted: boolean[] = [];
-  const runner: SubtaskRunner = async ({ subtask, prompt, attemptId }) => {
-    calls.push({ id: subtask.id, prompt });
+  const runner: SubtaskRunner = async ({ subtask, prompt, attemptId, executorConfig, executorSessionId }) => {
+    calls.push({ id: subtask.id, prompt, executorConfig, executorSessionId });
     if (journal) {
       runningPersisted.push(
         journal
@@ -344,5 +344,144 @@ describe("production PlanAct caller", () => {
     expect(corrected.duplicate).toBe(false);
     await corrected.promise;
     expect(calls.map((call) => call.id)).toEqual(["a", "b", "c"]);
+  });
+});
+
+describe("planner executor packet consumer", () => {
+  const identity = (role: "planner" | "executor", modelId: string) => ({
+    role,
+    sessionId: `${role}-session`,
+    modelId,
+    origin: "local" as const,
+    contextLength: 65536,
+    toolUse: true,
+    imageInput: true,
+    healthy: true,
+    pricing:
+      role === "planner"
+        ? { inputPerMillion: 1, outputPerMillion: 2 }
+        : undefined,
+  });
+  const routing = (executorModel = "executor-model") => ({
+    planner: identity("planner", "planner-model"),
+    executor: identity("executor", executorModel),
+    architectureDecisions: ["reuse existing routing"],
+    plannerUsage: { inputTokens: 1000000, outputTokens: 0 },
+    plannerConfig: { selectedModelByRole: { chat: "planner-config-model" } },
+    executorConfig: { selectedModelByRole: { chat: "executor-config-model" } },
+  });
+
+  it("executor receives packet only, records carry identity, accounting stays separate", async () => {
+    const { journal } = tempJournal();
+    const { runner, calls } = recordingRunner();
+    const submission = createPlanActCaller(
+      new PlanExecutionService({ journal }),
+    ).submit({
+      planInput: decompositionPlan(),
+      runSubtask: runner,
+      idempotencyKey: "session:plan:run-roles:v1:hash",
+      runId: "run-roles",
+      planVersion: 1,
+      plannerExecutor: routing(),
+    });
+    const result = await submission.promise;
+    expect(calls.map((call) => call.id)).toEqual(["a", "b", "c"]);
+    for (const call of calls) {
+      expect(call.executorConfig).toEqual({ selectedModelByRole: { chat: "executor-config-model" } });
+      expect(call.executorSessionId).toBe("executor-session");
+    }
+    for (const call of calls) {
+      expect(call.prompt).toContain("Executor packet (approved scope");
+      expect(call.prompt).toContain('"approvedObjective":"Trace plan act"');
+      expect(call.prompt).not.toContain('planner-session","modelId');
+    }
+    const dependent = calls.find((call) => call.id === "b")!.prompt;
+    expect(dependent).toContain('"taskId":"a"');
+    expect(dependent).toContain("evidence-a");
+    expect(dependent).not.toContain("evidence-c");
+    expect(result.records[0]).toMatchObject({
+      plannerModelId: "planner-model",
+      executorModelId: "executor-model",
+      plannerSessionId: "planner-session",
+      executorSessionId: "executor-session",
+    });
+    expect(result.records[0].packetScopeHash).toMatch(/^sha256:[0-9a-f]{64}$/);
+    expect(result.plannerExecutor?.accounting.planner.usage.costUsd).toBe(1);
+    expect(result.plannerExecutor?.accounting.executor.usage.inputTokens).toBe(
+      300,
+    );
+    expect(
+      result.plannerExecutor?.accounting.executor.usage.costUsd,
+    ).toBeUndefined();
+    expect(submission.packets?.map((packet) => packet.task.id)).toEqual([
+      "a",
+      "b",
+      "c",
+    ]);
+    expect(submission.packets?.[0].ledger.runId).toBe("run-roles");
+  });
+
+  it("changing executor model does not change packet scope in plan execution", async () => {
+    const run = async (executorModel: string, runId: string) => {
+      const { journal } = tempJournal();
+      const { runner } = recordingRunner();
+      const result = await createPlanActCaller(
+        new PlanExecutionService({ journal }),
+      ).submit({
+        planInput: decompositionPlan(),
+        runSubtask: runner,
+        idempotencyKey: `session:plan:${runId}:v1:hash`,
+        runId,
+        planVersion: 1,
+        plannerExecutor: routing(executorModel),
+      }).promise;
+      return result.plannerExecutor!.packets;
+    };
+    const first = await run("executor-one", "run-scope-1");
+    const second = await run("executor-two", "run-scope-2");
+    expect(second.map((packet) => packet.scopeHash)).toEqual(
+      first.map((packet) => packet.scopeHash),
+    );
+    expect(second.map((packet) => packet.task)).toEqual(
+      first.map((packet) => packet.task),
+    );
+    expect(second[0].modelContext.executorModelId).toBe("executor-two");
+  });
+
+  it("planner caller identity is verified before dispatch", () => {
+    const { journal } = tempJournal();
+    const { runner, calls } = recordingRunner();
+    const bad = routing();
+    bad.planner = { ...bad.planner, healthy: undefined as never };
+    expect(() =>
+      createPlanActCaller(new PlanExecutionService({ journal })).submit({
+        planInput: decompositionPlan(),
+        runSubtask: runner,
+        idempotencyKey: "session:plan:run-bad-planner:v1:hash",
+        runId: "run-bad-planner",
+        plannerExecutor: bad,
+      }),
+    ).toThrow(/planner/i);
+    expect(calls).toEqual([]);
+  });
+
+  it("capability failure blocks dispatch before any worker starts", () => {
+    const { journal } = tempJournal();
+    const { runner, calls } = recordingRunner();
+    const bad = routing();
+    bad.executor = { ...bad.executor, contextLength: 8192 };
+    expect(() =>
+      createPlanActCaller(new PlanExecutionService({ journal })).submit({
+        planInput: decompositionPlan(),
+        runSubtask: runner,
+        idempotencyKey: "session:plan:run-bad-executor:v1:hash",
+        runId: "run-bad-executor",
+        plannerExecutor: bad,
+      }),
+    ).toThrow(/below required 32768/);
+    expect(calls).toEqual([]);
+    expect(
+      journal.readAll().some((event) => event.type === "dispatch_claim"),
+    ).toBe(false);
   });
 });
