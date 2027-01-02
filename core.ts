@@ -73,7 +73,10 @@ import {
 import { ChatDescriber, pickTitleModel } from "./util/chatDescriber";
 import { compactConversation } from "./util/conversationCompaction";
 import { GlobalContext } from "./util/GlobalContext";
-import { assembleChatContext, recalledMemory } from "./memory/contextAssembly";
+import {
+  assembleChatContext,
+  recalledMemory,
+} from "./modules/context/assembly";
 import { learnFromSessions } from "./memory/learnFromSessions";
 import { forgetSessionMemory, getMemoryStore } from "./memory/memoryStore";
 import { getDurableAuditLog } from "./audit/durableAuditLog";
