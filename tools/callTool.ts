@@ -94,6 +94,7 @@ import {
 
 import { codebaseToolImpl } from "./implementations/codebaseTool";
 import { agentReachResearchImpl } from "./implementations/agentReach";
+import { agentReachResearchImpl } from "./implementations/agentReach";
 import { browserToolImpl } from "./implementations/browser";
 import { createNewFileImpl } from "./implementations/createNewFile";
 import { renameFileImpl } from "./implementations/renameFile";
@@ -1557,6 +1558,8 @@ export async function callBuiltInTool(
       return await interactiveTerminalImpl(args, extras);
     case BuiltInToolNames.SearchWeb:
       return await searchWebImpl(args, extras);
+    case BuiltInToolNames.AgentReachResearch:
+      return await agentReachResearchImpl(args, extras);
     case BuiltInToolNames.AgentReachResearch:
       return await agentReachResearchImpl(args, extras);
     case BuiltInToolNames.ReadImage:
