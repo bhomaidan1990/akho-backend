@@ -271,6 +271,22 @@ describe("LocalDelegationAdapter", () => {
     expect(states).not.toContain("completed");
   });
 
+  it("backend mismatch in wait result fails closed without redirect gap-F", async () => {
+    const callTool = vi.fn(async (tool: string) => {
+      if (tool === "list_backends") return { backends: ["local", "other"] };
+      if (tool === "spawn_task") return { task_id: "ext-backend" };
+      if (tool === "wait_task") return { state: "completed", backend: "other", result: "summary text" };
+      return {};
+    });
+    const adapter = new LocalDelegationAdapter(callTool);
+    const request = { kind: "summarization" as const, prompt: "sum", risk: "low" as const, backend: "local" };
+    await adapter.submit("w-backend", request);
+    const outcome = await adapter.wait("w-backend", request);
+    expect(outcome.ok).toBe(false);
+    expect(outcome.state).toBe("interrupted");
+    expect(callTool.mock.calls.filter(([tool]) => tool === "spawn_task")).toHaveLength(1);
+  });
+
   it("accepts the plain text task id returned by local-swarm-mcp", async () => {
     const callTool = vi.fn(async (tool: string) => {
       if (tool === "list_backends") return { backends: [{ name: "test" }] };
