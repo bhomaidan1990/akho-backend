@@ -53,7 +53,7 @@ describe("pinned reference corpora", () => {
           commit,
           license: "Apache-2.0",
           branch: "devel",
-          indexTag: expect.stringMatching(new RegExp("^ref-[a-f0-9]{12}-" + commit + "-[a-f0-9]{12}$")),
+          indexTag: expect.stringMatching(new RegExp("^ref-" + commit + "-[a-f0-9]{12}$")),
         },
       ],
       skipped: [],
@@ -93,7 +93,7 @@ describe("pinned reference corpora", () => {
     );
     expect(result.ready[0].includePaths).toEqual(["docs", "src/vision"]);
     expect(result.ready[0].indexTag).toMatch(
-      new RegExp("^ref-[a-f0-9]{12}-" + commit + "-[a-f0-9]{12}$"),
+      new RegExp("^ref-" + commit + "-[a-f0-9]{12}$"),
     );
 
     const unrestricted = await resolvePinnedReferenceCorpora(
