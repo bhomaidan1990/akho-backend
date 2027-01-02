@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createCipheriv, createHash, randomBytes } from "node:crypto";
 import {
   mkdirSync,
+  rmSync,
   mkdtempSync,
   readFileSync,
   statSync,
@@ -195,7 +196,10 @@ test("missing key with existing ciphertext fails closed without legacy token", a
 test("stale lock with live owner is never reclaimed", async () => {
   const { spawn } = await import("node:child_process");
   const dir = mkdtempSync(join(tmpdir(), "akho-secrets-"));
-  const sleeper = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"]);
+  const sleeper = spawn(process.execPath, [
+    "-e",
+    "setTimeout(() => {}, 30000)",
+  ]);
   try {
     const lock = join(dir, "secrets.lock");
     writeFileSync(lock, sleeper.pid + ":owner", { mode: 0o600 });
@@ -209,14 +213,16 @@ test("stale lock with live owner is never reclaimed", async () => {
   }
 });
 
-
 test("non-ENOENT secrets read error propagates and never overwrites", () => {
   const dir = mkdtempSync(join(tmpdir(), "akho-secrets-"));
   mkdirSync(join(dir, "secrets.json"));
   writeFileSync(join(dir, "secrets.json", "sentinel"), "keep-me");
   const store = new SecretStoreFile(dir, "token");
   assert.throws(() => store.names(), /EISDIR|illegal operation/i);
-  assert.throws(() => store.set("EXAMPLE_KEY", "value"), /EISDIR|illegal operation/i);
+  assert.throws(
+    () => store.set("EXAMPLE_KEY", "value"),
+    /EISDIR|illegal operation/i,
+  );
   assert.throws(() => store.delete("EXAMPLE_KEY"), /EISDIR|illegal operation/i);
   assert.throws(() => store.env(), /EISDIR|illegal operation/i);
   assert.equal(
@@ -224,4 +230,68 @@ test("non-ENOENT secrets read error propagates and never overwrites", () => {
     "keep-me",
   );
   assert.equal(existsSync(join(dir, "secrets.key")), false);
+});
+
+function legacyPacked(value, token) {
+  const legacyKey = createHash("sha256").update(token).digest();
+  const iv = randomBytes(12);
+  const cipher = createCipheriv("aes-256-gcm", legacyKey, iv);
+  const body = Buffer.concat([cipher.update(value, "utf8"), cipher.final()]);
+  return [iv, cipher.getAuthTag(), body]
+    .map((part) => part.toString("base64"))
+    .join(".");
+}
+
+test("missing key with correct legacy token migrates and stays readable", () => {
+  const dir = mkdtempSync(join(tmpdir(), "akho-secrets-"));
+  writeFileSync(
+    join(dir, "secrets.json"),
+    JSON.stringify({ EXAMPLE_KEY: legacyPacked("legacy-value", "old-token") }),
+  );
+  const store = new SecretStoreFile(dir, "old-token");
+  assert.equal(store.env().EXAMPLE_KEY, "legacy-value");
+  assert.equal(existsSync(join(dir, "secrets.key")), true);
+  assert.equal(existsSync(join(dir, "secrets.json.legacy-backup")), false);
+  assert.equal(new SecretStoreFile(dir).env().EXAMPLE_KEY, "legacy-value");
+  assert.equal(
+    new SecretStoreFile(dir, "rotated-token").env().EXAMPLE_KEY,
+    "legacy-value",
+  );
+});
+
+test("missing key with wrong legacy token generates no key and preserves ciphertext", () => {
+  const dir = mkdtempSync(join(tmpdir(), "akho-secrets-"));
+  writeFileSync(
+    join(dir, "secrets.json"),
+    JSON.stringify({ EXAMPLE_KEY: legacyPacked("legacy-value", "old-token") }),
+  );
+  const ciphertext = readFileSync(join(dir, "secrets.json"), "utf8");
+  const store = new SecretStoreFile(dir, "wrong-token");
+  assert.throws(() => store.env(), /legacy token cannot decrypt/);
+  assert.throws(
+    () => store.set("OTHER_KEY", "x"),
+    /legacy token cannot decrypt/,
+  );
+  assert.throws(
+    () => store.delete("EXAMPLE_KEY"),
+    /legacy token cannot decrypt/,
+  );
+  assert.equal(existsSync(join(dir, "secrets.key")), false);
+  assert.equal(existsSync(join(dir, "secrets.json.legacy-backup")), false);
+  assert.equal(readFileSync(join(dir, "secrets.json"), "utf8"), ciphertext);
+  assert.equal(
+    new SecretStoreFile(dir, "old-token").env().EXAMPLE_KEY,
+    "legacy-value",
+  );
+});
+
+test("missing key with legacy token but independent ciphertext preserves ciphertext", () => {
+  const dir = mkdtempSync(join(tmpdir(), "akho-secrets-"));
+  new SecretStoreFile(dir, "token").set("EXAMPLE_KEY", "value-one");
+  const ciphertext = readFileSync(join(dir, "secrets.json"), "utf8");
+  rmSync(join(dir, "secrets.key"));
+  const store = new SecretStoreFile(dir, "token");
+  assert.throws(() => store.env(), /legacy token cannot decrypt/);
+  assert.equal(existsSync(join(dir, "secrets.key")), false);
+  assert.equal(readFileSync(join(dir, "secrets.json"), "utf8"), ciphertext);
 });
