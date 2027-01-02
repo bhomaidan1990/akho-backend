@@ -2308,7 +2308,7 @@ async function delegatePlanImplInner(
       leaseMs: extras.config.experimental?.workerCapacity?.leaseMs,
       prepareRequirementsFor: async (task, records) => {
         if (
-          resolveLocalSwarmCallTool() &&
+          findLocalSwarmEndpoint(localWorkspaceDirs)?.backend &&
           isLocalDelegationEligible(task, task.context ?? "")
         ) {
           return [];

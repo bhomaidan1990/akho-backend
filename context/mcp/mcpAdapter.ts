@@ -160,6 +160,7 @@ export interface McpCallToolOptions {
   signal?: AbortSignal;
   /** Receives progress notifications the server sends for this call. */
   onProgress?: (progress: McpProgress) => void;
+  internal?: boolean;
 }
 
 /** Which cached primitive list a `list_changed` refresh replaced. */
