@@ -1707,6 +1707,13 @@ export class FleetScheduler {
           request.explicitQualificationOverride === true,
         );
         if (pinned || request.explicitQualificationOverride) return pinned;
+        const pinnedModel = this.registry.list(this.now())
+          .find((e) => e.id === pin.endpointId)?.models
+          .find((m) => m.id === pin.modelId && (pin.instanceId === undefined || m.instanceId === pin.instanceId));
+        const qualificationBlocked = !!pinnedModel && request.priority === "background" &&
+          (pinnedModel.supervisedOnly || pinnedModel.qualification === "unqualified" ||
+            (pinnedModel.qualificationExpiresAt !== undefined && pinnedModel.qualificationExpiresAt <= this.now()));
+        if (!qualificationBlocked) return pinned;
         this.affinity.expireSession(request.sessionId, scope);
       }
       if (
