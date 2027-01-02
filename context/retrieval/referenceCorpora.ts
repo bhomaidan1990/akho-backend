@@ -1,6 +1,7 @@
 import * as path from "path";
 
 import type { IDE, PinnedReferenceCorpusConfig } from "../../";
+import { localPathToUri } from "../../util/pathToUri";
 
 const COMMAND_TIMEOUT_MS = 1_500;
 const MAX_PINNED_CORPORA = 16;
@@ -9,6 +10,7 @@ export interface ResolvedPinnedReferenceCorpus {
   name: string;
   repositoryUrl: string;
   localPath: string;
+  indexDirectory: string;
   commit: string;
   license: string;
   branch: string;
@@ -160,6 +162,7 @@ async function resolveOne(
       name,
       repositoryUrl: configured.repositoryUrl,
       localPath,
+      indexDirectory: localPathToUri(localPath),
       commit: headResult.stdout.toLowerCase(),
       license: cleanLabel(configured.license, 80)!,
       branch: branchResult?.stdout || "DETACHED",
