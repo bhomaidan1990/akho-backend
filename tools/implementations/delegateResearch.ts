@@ -1283,24 +1283,29 @@ async function delegatePlanImpl(
       ),
     );
   }
-  if (options.runId || !extras.sessionId) {
-    return delegatePlanImplInner(planInput, extras, options);
-  }
-  const sessionId = extras.sessionId;
+  const sessionId = extras.sessionId ?? `run:${options.runId}`;
   // Durable idempotency is keyed by session plus the stable task
   // set, never by tool call id: reload, resume packets, and model
   // retries mint new tool call ids for the same plan and must not
-  // redispatch running or completed workers.
+  // redispatch running or completed workers. An explicit runId is
+  // only the run reference, never a claim bypass: replans carry it
+  // and must claim like ordinary plans, keyed also by plan version
+  // and originating checks so a replan is not the original plan.
   const identity = planTaskIdentity(planInput);
+  const versionSuffix =
+    (options.planVersion ?? 1) > 1 || options.originatingCheckIds?.length
+      ? `:v${options.planVersion ?? 1}:${[...(options.originatingCheckIds ?? [])].sort().join(",")}`
+      : "";
   const key = identity
-    ? `${sessionId}:plan:${identity}`
-    : `${sessionId}:${extras.toolCallId ?? ""}:${options.planVersion ?? 1}:${JSON.stringify(planInput)}`;
+    ? `${sessionId}:plan:${identity}${versionSuffix}`
+    : `${sessionId}:${options.runId ? "" : (extras.toolCallId ?? "")}:${options.planVersion ?? 1}:${JSON.stringify(planInput)}${versionSuffix}`;
   const now = Date.now();
   for (const [storedKey, stored] of planRuns) {
     if (stored.expiresAt <= now) planRuns.delete(storedKey);
   }
   const existing =
-    planRuns.get(key) ?? fuzzyPlanEntry(sessionId, planInput);
+    planRuns.get(key) ??
+    (versionSuffix ? undefined : fuzzyPlanEntry(sessionId, planInput));
   if (existing && !planRuns.has(key)) planRuns.set(key, existing);
   if (existing) {
     if (!options.resume) {
@@ -1371,11 +1376,13 @@ async function delegatePlanImpl(
       }
     }
   }
-  const journal = new WorkerJournal();
+  const journal = options.journal ?? new WorkerJournal();
   const subtaskIds = planInput && typeof planInput === "object" && Array.isArray((planInput as { subtasks?: unknown }).subtasks)
     ? ((planInput as { subtasks: Record<string, unknown>[] }).subtasks.map((task) => task.id).filter((id): id is string => typeof id === "string"))
     : [];
-  const runRef = `plan-${extras.toolCallId ?? durableClaimKey(key).slice(-16)}`;
+  const runRef =
+    options.runId ??
+    `plan-${extras.toolCallId ?? durableClaimKey(key).slice(-16)}`;
   let claim: ReturnType<typeof claimDispatch>;
   try {
     claim = claimDispatch(journal, { idempotencyKey: key, runRef, workerIds: subtaskIds, parentSessionId: sessionId });
@@ -1419,7 +1426,7 @@ async function delegatePlanImpl(
     ),
     expiresAt: Number.POSITIVE_INFINITY,
     resumeCount: 0,
-    sessionId: extras.sessionId,
+    sessionId,
     objective: planIdentityParts(planInput)?.objective,
     signatures: planIdentityParts(planInput)?.signatures,
   };
