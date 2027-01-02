@@ -91,9 +91,9 @@ export async function runCapabilityLifecycle<T>(
     fail("discover", `${input.kind}:${input.name}`, error);
   }
   emit("discover", `${input.kind}:${input.name}`, `${discovered.length} found`);
-  let registrations: ReturnType<CapabilityRegistry["registerAll"]>;
+  let registrations!: ReturnType<CapabilityRegistry["registerAll"]>;
   try {
-    registrations = input.registry.registerAll(discovered!);
+    registrations = input.registry.registerAll(discovered);
   } catch (error) {
     fail("register", `${input.kind}:${input.name}`, error);
   }
@@ -103,7 +103,7 @@ export async function runCapabilityLifecycle<T>(
     `${input.kind}:${input.name}`,
     `${registrations.length - rejected.length} registered, ${rejected.length} rejected`,
   );
-  let resolution: ReturnType<CapabilityRegistry["resolve"]>;
+  let resolution!: ReturnType<CapabilityRegistry["resolve"]>;
   try {
     resolution = input.registry.resolve(input.kind, input.name);
   } catch (error) {
@@ -112,9 +112,9 @@ export async function runCapabilityLifecycle<T>(
   emit(
     "resolve",
     resolution.winner?.id ?? `${input.kind}:${input.name}`,
-    resolution!.collision ? "collision" : "unique",
+    resolution.collision ? "collision" : "unique",
   );
-  const descriptor = resolution!.winner;
+  const descriptor = resolution.winner;
   if (!descriptor) {
     const reason = `capability ${input.kind} ${input.name} not found or not eligible`;
     emit("select", `${input.kind}:${input.name}`, reason);
@@ -135,7 +135,7 @@ export async function runCapabilityLifecycle<T>(
     fail("activate", descriptor.id, error);
   }
   emit("activate", descriptor.id);
-  let value: T;
+  let value!: T;
   try {
     value = await input.execute(descriptor);
   } catch (error) {
