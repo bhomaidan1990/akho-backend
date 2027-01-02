@@ -152,7 +152,7 @@ describe("pinned reference corpora", () => {
     } as unknown as IDE;
     const timeout = await resolvePinnedReferenceCorpora(timeoutIde, [corpus]);
     expect(timeout.ready).toEqual([]);
-    expect(timeout.skipped[0].reason).toBe("verification_timeout");
+    expect(timeout.skipped[0].reason).toBe("inspection_failed");
 
     const broken = createIde();
     vi.mocked(broken.inspectPinnedReferenceRepository).mockRejectedValue(
@@ -160,7 +160,18 @@ describe("pinned reference corpora", () => {
     );
     const failed = await resolvePinnedReferenceCorpora(broken, [corpus]);
     expect(failed.ready).toEqual([]);
-    expect(failed.skipped[0].reason).toBe("not_a_repository");
+    expect(failed.skipped[0].reason).toBe("inspection_failed");
+  });
+
+  it("fails closed when the host does not expose approved external-root inspection", async () => {
+    const result = await resolvePinnedReferenceCorpora(
+      {} as IDE,
+      [corpus],
+    );
+    expect(result.ready).toEqual([]);
+    expect(result.skipped).toEqual([
+      { name: corpus.name, reason: "inspection_unavailable" },
+    ]);
   });
 
   it("caps configured repositories and never executes remote update commands", async () => {
