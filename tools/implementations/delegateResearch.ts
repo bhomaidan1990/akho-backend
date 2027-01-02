@@ -1227,23 +1227,24 @@ async function delegatePlanImpl(
       ),
     );
   }
-  if (options.runId) {
+  if (options.runId || !extras.sessionId) {
     return delegatePlanImplInner(planInput, extras, options);
   }
+  const sessionId = extras.sessionId;
   // Durable idempotency is keyed by session plus the stable task
   // set, never by tool call id: reload, resume packets, and model
   // retries mint new tool call ids for the same plan and must not
   // redispatch running or completed workers.
   const identity = planTaskIdentity(planInput);
   const key = identity
-    ? `${extras.sessionId}:plan:${identity}`
-    : `${extras.sessionId}:${extras.toolCallId ?? ""}:${options.planVersion ?? 1}:${JSON.stringify(planInput)}`;
+    ? `${sessionId}:plan:${identity}`
+    : `${sessionId}:${extras.toolCallId ?? ""}:${options.planVersion ?? 1}:${JSON.stringify(planInput)}`;
   const now = Date.now();
   for (const [storedKey, stored] of planRuns) {
     if (stored.expiresAt <= now) planRuns.delete(storedKey);
   }
   const existing =
-    planRuns.get(key) ?? fuzzyPlanEntry(extras.sessionId, planInput);
+    planRuns.get(key) ?? fuzzyPlanEntry(sessionId, planInput);
   if (existing && !planRuns.has(key)) planRuns.set(key, existing);
   if (existing) {
     if (!options.resume) {
