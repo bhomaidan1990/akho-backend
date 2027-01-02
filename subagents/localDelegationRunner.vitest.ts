@@ -139,13 +139,13 @@ describe("local delegation plan runner", () => {
     for (const current of [[false], [true, true, false]]) {
       const events: any[] = [];
       const callTool = vi.fn(async (tool: string) =>
-        tool === "spawn_task" ? { task_id: "ext-stale" } : { state: "completed", result: "Short summary" },
+        tool === "list_backends" ? { backends: [{ name: "test" }] } : tool === "spawn_task" ? { task_id: "ext-stale" } : { state: "completed", result: "Short summary" },
       );
       let checks = 0;
       const release: any = () => true;
       release.signal = new AbortController().signal;
       release.isCurrent = () => current[Math.min(checks++, current.length - 1)];
-      const runner = createLocalDelegationSubtaskRunner({
+      const runner = createLocalDelegationSubtaskRunner({ backend: "test",
         nativeRunner: vi.fn(async () => { throw new Error("native should not run"); }),
         callTool,
         journal: { append: (event: any) => events.push(event), readAll: () => events } as any,

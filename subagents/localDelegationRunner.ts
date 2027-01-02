@@ -1139,6 +1139,8 @@ export function createLocalDelegationSubtaskRunner(deps: {
       instanceId: endpoint.instanceId,
       modelId: endpoint.modelId,
     });
+    result.taskId = workerId;
+    result.attemptId = attemptId;
     const worker = snapshot(effectiveStatus === "blocked" ? "blocked" : effectiveStatus, result);
     args.onWorkerSnapshot?.(worker);
     return {
