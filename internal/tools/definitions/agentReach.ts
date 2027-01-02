@@ -8,7 +8,7 @@ export const agentReachResearchTool: Tool = {
     'use the local Agent-Reach CLI for {{{ channel }}} {{{ action }}} (browser-session consent: {{{ allowBrowserSessionReuse }}}; transcription-quota consent: {{{ allowQuotaUse }}})',
   isCurrently: 'reading {{{ channel }}} with Agent-Reach',
   hasAlready: 'read {{{ channel }}} with Agent-Reach',
-  readonly: false,
+  readonly: true,
   isInstant: false,
   group: BUILT_IN_GROUP_NAME,
   function: {
