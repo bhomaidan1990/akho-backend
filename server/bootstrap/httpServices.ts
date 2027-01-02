@@ -122,6 +122,7 @@ export interface HttpContext {
       child: ChildProcess;
       localPort: number;
       models: string[];
+      modelIdentities?: unknown[];
       machine: SshMachine;
     }
   >;
@@ -381,7 +382,6 @@ export function createHttpHandler(ctx: HttpContext) {
           blockers,
           hosts: knownSshMachines().map((machine) => {
             const key = sshMachineKey(machine);
-        toolLog(body?.disconnect ? `ssh disconnect requested host=${machine.host}` : `ssh connect requested host=${machine.host} user=${machine.user ?? ""} provider=${machine.provider} remotePort=${machine.remotePort}`);
             const tunnel = sshTunnels.get(key);
             const last = tunnel ? undefined : sshLastResult.get(key);
             const approvalUrl = validateTailscaleApprovalUrl(last?.approvalUrl);
@@ -453,6 +453,7 @@ export function createHttpHandler(ctx: HttpContext) {
           });
         }
         const key = sshMachineKey(machine);
+        toolLog(body?.disconnect ? `ssh disconnect requested host=${machine.host}` : `ssh connect requested host=${machine.host} user=${machine.user ?? ""} provider=${machine.provider} remotePort=${machine.remotePort}`);
         if (body?.save) saveSshMachine(machine);
         if (body?.disconnect) {
           sshTunnels.get(key)?.child.kill();
