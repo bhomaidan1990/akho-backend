@@ -502,7 +502,7 @@ export function createHttpHandler(ctx: HttpContext) {
           });
         }
         let existing = sshTunnels.get(key);
-        if (existing && existing.child.exitCode != null) {
+        if (existing && existing.child.exitCode !== null) {
           sshTunnels.delete(key);
           try { purgeSshProviderModels(machine.host); } catch {}
           existing = undefined;
@@ -640,7 +640,7 @@ export function createHttpHandler(ctx: HttpContext) {
           if (probeStatus === 401 || probeStatus === 403) break;
           if (!models) await new Promise((r) => setTimeout(r, 500));
         }
-        if (models && child.exitCode != null) {
+        if (models && child.exitCode !== null) {
           models = undefined;
           modelIdentities = [];
         }
