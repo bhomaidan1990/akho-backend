@@ -13,6 +13,8 @@ export interface WalkerOptions {
   overrideDefaultIgnores?: Ignore;
   recursive?: boolean;
   signal?: AbortSignal;
+  /** Optional root-relative allowlist of files and/or directory prefixes. */
+  includePaths?: string[];
 }
 
 type Entry = [string, FileType];
@@ -72,6 +74,48 @@ class WalkDirCache {
 }
 export const walkDirCache = new WalkDirCache(); // TODO - singleton approach better?
 
+function normalizeAllowedPaths(paths: string[] | undefined): string[] | undefined {
+  if (paths === undefined) return undefined;
+  if (!Array.isArray(paths) || paths.length === 0 || paths.length > 100) {
+    throw new Error("includePaths must contain between 1 and 100 safe root-relative paths");
+  }
+  const normalized = paths.map((value) => {
+    if (typeof value !== "string") {
+      throw new Error("includePaths entries must be strings");
+    }
+    const candidate = value.trim().replace(/\\/g, "/").replace(/\/+$/, "");
+    if (
+      !candidate ||
+      candidate.startsWith("/") ||
+      /^[A-Za-z]:/.test(candidate) ||
+      /[\u0000-\u001f\u007f]/.test(candidate) ||
+      candidate.split("/").some(
+        (part) => !part || part === "." || part === "..",
+      )
+    ) {
+      throw new Error("includePaths entries must be safe root-relative paths");
+    }
+    return candidate;
+  });
+  return [...new Set(normalized)];
+}
+
+function isIncludedPath(relativePath: string, includePaths: string[]): boolean {
+  return includePaths.some(
+    (allowed) =>
+      relativePath === allowed || relativePath.startsWith(allowed + "/"),
+  );
+}
+
+function isAncestorOfAllowedPath(
+  relativePath: string,
+  includePaths: string[],
+): boolean {
+  return includePaths.some((allowed) =>
+    allowed.startsWith(relativePath + "/"),
+  );
+}
+
 class DFSWalker {
   constructor(
     private readonly uri: string,
@@ -81,6 +125,7 @@ class DFSWalker {
 
   // walk is a depth-first search implementation
   public async *walk(): AsyncGenerator<string> {
+    const includePaths = normalizeAllowedPaths(this.options.includePaths);
     const start = Date.now();
     let ignoreFileTime = 0;
     let ignoreTime = 0;
@@ -111,6 +156,15 @@ class DFSWalker {
     const stack = [rootContext];
 
     for (let cur = stack.pop(); cur; cur = stack.pop()) {
+      const currentRelativePath = cur.walkableEntry.relativeUriPath;
+      if (
+        includePaths &&
+        currentRelativePath &&
+        !isIncludedPath(currentRelativePath, includePaths) &&
+        !isAncestorOfAllowedPath(currentRelativePath, includePaths)
+      ) {
+        continue;
+      }
       if (this.options.signal?.aborted) {
         throw new DOMException("Aborted", "AbortError");
       }
@@ -195,12 +249,22 @@ class DFSWalker {
         };
 
         let relPath = walkableEntry.relativeUriPath;
-        if (this.entryIsDirectory(entry)) {
+        const isDirectory = this.entryIsDirectory(entry);
+        if (isDirectory) {
           relPath = `${relPath}/`;
-        } else {
-          if (this.options.include === "dirs") {
-            continue;
-          }
+        } else if (this.options.include === "dirs") {
+          continue;
+        }
+        if (includePaths) {
+          const included = isIncludedPath(
+            walkableEntry.relativeUriPath,
+            includePaths,
+          );
+          const ancestor = isDirectory && isAncestorOfAllowedPath(
+            walkableEntry.relativeUriPath,
+            includePaths,
+          );
+          if (!included && !ancestor) continue;
         }
         let shouldIgnore = false;
         for (const ig of ignoreContexts) {
