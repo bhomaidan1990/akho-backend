@@ -64,7 +64,7 @@ function normalizedRepositoryUrl(value: string): string | undefined {
     const pathname = url.pathname
       .replace(/\/+$/, "")
       .replace(/\.git$/i, "")
-      .toLowerCase();
+      ;
     if (!pathname || pathname === "/") return undefined;
     return `https://${url.host.toLowerCase()}${pathname}`;
   } catch {
