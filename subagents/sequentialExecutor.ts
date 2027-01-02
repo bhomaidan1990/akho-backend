@@ -82,7 +82,6 @@ export type SubtaskRunner = (args: {
   attemptId?: string;
   fence?: () => boolean;
   repair?: { errors: string[] };
-  stallFeed?: string;
   signal: AbortSignal;
   envelope?: TaskEnvelope;
   onWorkerSnapshot?: (worker: WorkerSnapshot) => void;

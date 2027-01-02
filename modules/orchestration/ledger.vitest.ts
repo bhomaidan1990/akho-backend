@@ -429,22 +429,20 @@ describe("review fixes stage3", () => {
     expect((ledger.taskGraph[0] as { writeCapabilities?: string[] }).writeCapabilities).toEqual(["edit_file"]);
   });
 
-  it("feeds stall into bounded repair or replan instead of only a settle notice", async () => {
-    const prompts: string[] = [];
-    const repairs: unknown[] = [];
+  it("freezes the old graph on stall without feeding the next task or reinvoking an attempt", async () => {
+    const calls: Array<{ id: string; attemptId: string; prompt: string }> = [];
     const planInput = {
       schemaVersion: 1,
-      objective: "Stall feed",
+      objective: "Stall freeze",
       subtasks: ["a", "b", "c", "d"].map((id) => ({
         id, objective: "Objective " + id, acceptanceCriteria: ["evidence"],
         dependencies: [], requiredReadCapabilities: ["read_file"], risk: "low",
         budget: { contextTokens: 8000, toolCalls: 8, timeSeconds: 300 },
       })),
     };
-    const runner = async ({ subtask, attemptId, prompt, repair }: never) => {
-      const args = { subtask, attemptId, prompt, repair } as unknown as { subtask: { id: string }; attemptId: string; prompt: string; repair?: unknown };
-      prompts.push(args.prompt);
-      repairs.push(args.repair);
+    const runner = async ({ subtask, attemptId, prompt }: never) => {
+      const args = { subtask, attemptId, prompt } as unknown as { subtask: { id: string }; attemptId: string; prompt: string };
+      calls.push({ id: args.subtask.id, attemptId: args.attemptId, prompt: args.prompt });
       return {
         result: {
           taskId: args.subtask.id, attemptId: args.attemptId, schemaVersion: 1 as const,
@@ -456,11 +454,88 @@ describe("review fixes stage3", () => {
     const service = new PlanExecutionService({});
     const result = await service.submit({
       planInput, runSubtask: runner as never,
-      idempotencyKey: "stall-feed", runId: "run-stall-feed",
+      idempotencyKey: "stall-freeze", runId: "run-stall-freeze",
     }).promise;
-    expect(result.records).toHaveLength(4);
-    expect(prompts.some((prompt) => prompt.includes("Stall recovery"))).toBe(true);
-    expect(prompts.filter((prompt) => prompt.includes("Stall recovery")).length).toBe(2);
-    expect(repairs.every((repair) => repair === undefined)).toBe(true);
+    expect(calls.map((call) => call.id)).toEqual(["a", "b", "c"]);
+    expect(new Set(calls.map((call) => call.attemptId)).size).toBe(calls.length);
+    expect(calls.some((call) => call.prompt.includes("Stall recovery"))).toBe(false);
+    expect(result.records.find((record) => record.id === "d")?.result?.summary).toContain("Old task graph frozen");
+    expect(result.notice).toContain("none was supplied");
+  });
+
+  it("executes a revised task graph under a fenced claim with new attempt identity", async () => {
+    const { journal } = tempJournal();
+    const calls: Array<{ id: string; attemptId: string }> = [];
+    const subtask = (id: string, objective = "Objective " + id) => ({
+      id, objective, acceptanceCriteria: ["evidence"], dependencies: [],
+      requiredReadCapabilities: ["read_file"], risk: "low",
+      budget: { contextTokens: 8000, toolCalls: 8, timeSeconds: 300 },
+    });
+    const runner = async ({ subtask: task, attemptId }: never) => {
+      const args = { subtask: task, attemptId } as unknown as { subtask: { id: string }; attemptId: string };
+      calls.push({ id: args.subtask.id, attemptId: args.attemptId });
+      const revised = args.subtask.id === "d-revised";
+      return {
+        result: {
+          taskId: args.subtask.id, attemptId: args.attemptId, schemaVersion: 1 as const,
+          status: revised ? "completed" as const : "blocked" as const,
+          summary: revised ? "revised done" : "blocked",
+          findings: revised ? [{ claim: "done", evidence: [{ path: "d.ts", line: 1, observation: "seen", verified: true }] }] : [],
+          filesRead: revised ? ["d.ts"] : [], blockers: revised ? [] : ["same blocker"],
+        },
+        usage: { contextTokens: 10, toolCalls: 1, tokens: 5, wallMs: 1 },
+      };
+    };
+    const service = new PlanExecutionService({ journal });
+    const submission = service.submit({
+      planInput: { schemaVersion: 1, objective: "Stall replan", subtasks: ["a", "b", "c", "d"].map((id) => subtask(id)) },
+      runSubtask: runner as never,
+      idempotencyKey: "stall-replan", runId: "run-stall-replan",
+      replan: {
+        maxReplans: 1,
+        propose: ({ nextPlanVersion, records }) => {
+          expect(nextPlanVersion).toBe(2);
+          expect(records.some((record) => record.id === "d")).toBe(true);
+          return { schemaVersion: 1, objective: "Stall replan", subtasks: [subtask("d-revised", "Revised approach for d")] };
+        },
+      },
+    });
+    const result = await submission.promise;
+    expect(calls.map((call) => call.id)).toEqual(["a", "b", "c", "d-revised"]);
+    expect(calls[3].attemptId).toContain("replan%3A2");
+    expect(new Set(calls.map((call) => call.attemptId)).size).toBe(calls.length);
+    expect(submission.ledger?.planVersion).toBe(2);
+    expect(submission.ledger?.taskGraph.map((task) => task.id)).toEqual(["d-revised"]);
+    expect(result.records.find((record) => record.id === "d-revised")?.status).toBe("completed");
+    expect(result.notice).toContain("fenced journal claim");
+    const claims = journal.readAll().filter((event) => event.payload.stallReplan === true);
+    expect(claims).toHaveLength(1);
+    expect(claims[0].payload).toMatchObject({ previousPlanVersion: 1, planVersion: 2, replansUsed: 1, maxReplans: 1 });
+    expect(journal.readAll().some((event) => event.type === "plan_version" && event.payload.planVersion === 2)).toBe(true);
+  });
+
+  it("rejects an identical or over-budget replan without dispatch", async () => {
+    const calls: string[] = [];
+    const subtask = (id: string) => ({
+      id, objective: "Objective " + id, acceptanceCriteria: ["evidence"], dependencies: [],
+      requiredReadCapabilities: ["read_file"], risk: "low",
+      budget: { contextTokens: 8000, toolCalls: 8, timeSeconds: 300 },
+    });
+    const planInput = { schemaVersion: 1, objective: "Stall reject", subtasks: ["a", "b", "c", "d"].map(subtask) };
+    const runner = async ({ subtask: task, attemptId }: never) => {
+      const args = { subtask: task, attemptId } as unknown as { subtask: { id: string }; attemptId: string };
+      calls.push(args.subtask.id);
+      return {
+        result: { taskId: args.subtask.id, attemptId: args.attemptId, schemaVersion: 1 as const, status: "blocked" as const, summary: "blocked", findings: [], filesRead: [], blockers: ["same blocker"] },
+        usage: { contextTokens: 10, toolCalls: 1, tokens: 5, wallMs: 1 },
+      };
+    };
+    const result = await new PlanExecutionService({}).submit({
+      planInput, runSubtask: runner as never, idempotencyKey: "stall-reject", runId: "run-stall-reject",
+      limits: { maxContextTokens: 32000, maxToolCalls: 32, maxTimeSeconds: 1200 },
+      replan: { propose: () => planInput },
+    }).promise;
+    expect(calls).toEqual(["a", "b", "c"]);
+    expect(result.notice).toContain("identical to the stalled graph");
   });
 });
