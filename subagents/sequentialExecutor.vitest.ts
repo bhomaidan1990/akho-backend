@@ -608,10 +608,10 @@ describe("admission scheduling", () => {
     expect(maxActive).toBe(1);
   });
 
-  it("heartbeat renews lease for silent worker on main path gap-D", async () => {
+  it("silent worker lease expires and fences completion gap-D", async () => {
     const globalManager = new ReservationManager();
-    const runner: SubtaskRunner = async () => {
-      await new Promise((resolve) => setTimeout(resolve, 130));
+    const runner: SubtaskRunner = async ({ subtask }) => {
+      if (subtask.id === "t0") await new Promise((resolve) => setTimeout(resolve, 130));
       return { result: goodResult(), usage };
     };
     const result = await executeSequentialPlan({
@@ -619,6 +619,28 @@ describe("admission scheduling", () => {
       planInput: independentPlan(2),
       runSubtask: runner,
       admission: { pools: [cloudPool(1)], perRunLimit: 1, globalLimit: 1, globalManager, leaseMs: 45 },
+    });
+    expect(result.records[0].status).toBe("unknown");
+    expect(result.records[0].result?.status).not.toBe("completed");
+    const replacement = globalManager.tryAcquire("replacement", [{ poolKey: "global:workers", capacity: 1 }]);
+    expect(replacement.ok).toBe(true);
+    if (replacement.ok) replacement.reservation.release();
+  });
+
+  it("verified progress heartbeat renews lease gap-D", async () => {
+    const globalManager = new ReservationManager();
+    const runner: SubtaskRunner = async ({ subtask, onHeartbeat }) => {
+      for (let i = 0; subtask.id === "t0" && i < 6; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        onHeartbeat?.();
+      }
+      return { result: goodResult(), usage };
+    };
+    const result = await executeSequentialPlan({
+      enabled: true,
+      planInput: independentPlan(2),
+      runSubtask: runner,
+      admission: { pools: [cloudPool(1)], perRunLimit: 1, globalLimit: 1, globalManager, leaseMs: 60 },
     });
     expect(result.records[0].status).toBe("completed");
     expect(globalManager.activeCount()).toBe(0);
@@ -629,12 +651,16 @@ describe("admission scheduling", () => {
     const globalManager = new ReservationManager({ now: () => fakeNow });
     let started!: () => void;
     const startedPromise = new Promise<void>((resolve) => { started = resolve; });
-    const runner: SubtaskRunner = async ({ signal }) => {
+    let calls = 0;
+    const runner: SubtaskRunner = async ({ signal, onHeartbeat }) => {
+      calls++;
+      const beat = calls > 1 ? setInterval(() => onHeartbeat?.(), 20) : undefined;
       started();
       await new Promise((resolve) => {
         signal.addEventListener("abort", resolve, { once: true });
         setTimeout(resolve, 400);
       });
+      if (beat) clearInterval(beat);
       return { result: goodResult(), usage };
     };
     const running = executeSequentialPlan({

@@ -83,6 +83,7 @@ export type SubtaskRunner = (args: {
   signal: AbortSignal;
   envelope?: TaskEnvelope;
   onWorkerSnapshot?: (worker: WorkerSnapshot) => void;
+  onHeartbeat?: () => void;
 }) => Promise<SubtaskRunOutcome>;
 
 /**
@@ -252,7 +253,6 @@ export class SequentialPlanExecutor {
   }
 
   private emit(): void {
-    for (const renew of this.leaseRenewals.values()) renew();
     this.refreshWaiting();
     this.onState?.(this.snapshotRecords());
   }
@@ -634,11 +634,7 @@ export class SequentialPlanExecutor {
 
   private startLeaseHeartbeat(id: string, renew: () => void): () => void {
     this.leaseRenewals.set(id, renew);
-    const leaseMs = this.admission?.leaseMs ?? DEFAULT_WORKER_LEASE_MS;
-    const timer = setInterval(renew, Math.max(10, Math.floor(leaseMs / 3)));
-    timer.unref?.();
     return () => {
-      clearInterval(timer);
       this.leaseRenewals.delete(id);
     };
   }
@@ -954,6 +950,7 @@ export class SequentialPlanExecutor {
             fence,
             repair: repairErrors ? { errors: repairErrors } : undefined,
             signal: controller.signal,
+            onHeartbeat: () => this.leaseRenewals.get(id)?.(),
           });
         } catch (error) {
           const message =
@@ -1188,7 +1185,8 @@ export function createPhaseASubtaskRunner(deps: {
   minContextTokens?: number;
   onWorkerSnapshot?: (worker: WorkerSnapshot) => void;
 }): SubtaskRunner {
-  return async ({ subtask, prompt, attempt, attemptId, fence, signal, onWorkerSnapshot }) => {
+  return async ({ subtask, prompt, attempt, attemptId, fence, signal, onWorkerSnapshot, onHeartbeat }) => {
+    let lastProgress = "";
     const assignment = deps.modelForSubtask?.(subtask);
     const workerLlm = assignment?.llm ?? deps.llm;
     const tools: Tool[] = workerToolDefinitions(
@@ -1221,6 +1219,11 @@ export function createPhaseASubtaskRunner(deps: {
       onSnapshot: (snapshot) => {
         const worker = snapshot.workers[0];
         if (worker) {
+          const progress = `${worker.status}:${worker.toolsCalled.length}:${worker.tokensUsed}:${worker.contextTokens}`;
+          if (progress !== lastProgress && (worker.status === "running" || worker.status === "verifying")) {
+            lastProgress = progress;
+            onHeartbeat?.();
+          }
           if (assignment?.routing) {
             worker.routing = assignment.routing;
           }
