@@ -109,6 +109,7 @@ export class CodebaseIndexer {
   private activeRun: {
     controller: AbortController;
     promise: Promise<void>;
+    paths: string[];
   } | null = null;
   private queuedRefresh: {
     paths: string[];
@@ -978,7 +979,10 @@ export class CodebaseIndexer {
    * so check-then-set races between full and file refreshes cannot both
    * start. On settle, drains the queued full refresh if one arrived.
    */
-  private startRun(run: (signal: AbortSignal) => Promise<void>): Promise<void> {
+  private startRun(
+    run: (signal: AbortSignal) => Promise<void>,
+    paths: string[] = [],
+  ): Promise<void> {
     const controller = new AbortController();
     this.indexingCancellationController = controller;
     const promise = (async () => {
@@ -994,47 +998,75 @@ export class CodebaseIndexer {
         if (this.queuedRefresh && !this.activeRun) {
           const queued = this.queuedRefresh;
           this.queuedRefresh = null;
-          this.startRun((signal) =>
-            this.refreshCodebaseIndexInner(
-              queued.paths,
-              signal,
-              queued.branchOverrides,
-              queued.options,
-            ),
+          this.startRun(
+            (signal) =>
+              this.refreshCodebaseIndexInner(
+                queued.paths,
+                signal,
+                queued.branchOverrides,
+                queued.options,
+              ),
+            queued.paths,
           ).then(queued.resolve, queued.reject);
         }
       }
     })();
-    this.activeRun = { controller, promise };
+    this.activeRun = { controller, promise, paths: [...paths] };
     return promise;
   }
 
   /**
-   * Cancel the active indexing run and discard any queued full refresh.
-   * Used by the explicit reference-corpus cancellation tool.
+   * Cancel one targeted indexing run. When paths are omitted, preserves the
+   * existing global cancellation behavior for existing callers.
    */
-  public cancelCodebaseIndexRefresh(): boolean {
+  public cancelCodebaseIndexRefresh(paths?: string[]): boolean {
+    if (!paths?.length) {
+      const active = this.activeRun;
+      if (!active) return false;
+      this.queuedRefresh?.resolve();
+      this.queuedRefresh = null;
+      active.controller.abort();
+      return true;
+    }
+
+    const targets = new Set(paths);
+    let cancelled = false;
+    if (
+      this.queuedRefresh &&
+      this.queuedRefresh.paths.some((path) => targets.has(path))
+    ) {
+      this.queuedRefresh.resolve();
+      this.queuedRefresh = null;
+      cancelled = true;
+    }
     const active = this.activeRun;
-    if (!active) return false;
-    this.queuedRefresh?.resolve();
-    this.queuedRefresh = null;
-    active.controller.abort();
-    return true;
+    if (active && active.paths.some((path) => targets.has(path))) {
+      active.controller.abort();
+      cancelled = true;
+    }
+    return cancelled;
   }
 
   public refreshCodebaseIndex(
     paths: string[],
     branchOverrides?: Record<string, string>,
-    options?: { localOnly?: boolean },
+    options?: { localOnly?: boolean; requireIdle?: boolean },
   ): Promise<void> {
     if (!this.activeRun) {
-      return this.startRun((signal) =>
-        this.refreshCodebaseIndexInner(
-          paths,
-          signal,
-          branchOverrides,
-          options,
-        ),
+      return this.startRun(
+        (signal) =>
+          this.refreshCodebaseIndexInner(
+            paths,
+            signal,
+            branchOverrides,
+            options,
+          ),
+        paths,
+      );
+    }
+    if (options?.requireIdle) {
+      throw new Error(
+        "The codebase indexer is busy. Wait for the current indexing run to finish, then retry this explicit reference refresh.",
       );
     }
     // A run is active: cancel it and queue this refresh to start only
