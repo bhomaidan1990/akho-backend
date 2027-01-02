@@ -112,6 +112,7 @@ export class CodebaseIndexer {
   } | null = null;
   private queuedRefresh: {
     paths: string[];
+    branchOverrides?: Record<string, string>;
     promise: Promise<void>;
     resolve: () => void;
     reject: (e: unknown) => void;
@@ -478,6 +479,7 @@ export class CodebaseIndexer {
   async *refreshDirs(
     dirs: string[],
     abortSignal: AbortSignal,
+    branchOverrides?: Record<string, string>,
   ): AsyncGenerator<IndexingProgressUpdate> {
     let progress = 0;
 
@@ -533,7 +535,9 @@ export class CodebaseIndexer {
       // wrote new-branch files under the old (stale) tag; now the dir is
       // re-queued once under the new branch instead.
       for (let attempt = 0; attempt < 2; attempt++) {
-        const branch = normalizeBranchTag(await this.ide.getBranch(directory));
+        const branch =
+          branchOverrides?.[directory] ??
+          normalizeBranchTag(await this.ide.getBranch(directory));
         rememberBranchTag(directory, branch);
 
         const dirBasename = getUriPathBasename(directory);
@@ -571,9 +575,9 @@ export class CodebaseIndexer {
           }
         }
 
-        const branchAfterWalk = normalizeBranchTag(
-          await this.ide.getBranch(directory),
-        );
+        const branchAfterWalk =
+          branchOverrides?.[directory] ??
+          normalizeBranchTag(await this.ide.getBranch(directory));
         if (branchAfterWalk !== branch && attempt === 0) {
           // Files were discovered under a different branch than the tag
           // we would write; re-walk under the new branch.
@@ -633,9 +637,9 @@ export class CodebaseIndexer {
           }
         }
 
-        const branchAfterIndex = normalizeBranchTag(
-          await this.ide.getBranch(directory),
-        );
+        const branchAfterIndex =
+          branchOverrides?.[directory] ??
+          normalizeBranchTag(await this.ide.getBranch(directory));
         rememberBranchTag(directory, branchAfterIndex);
         if (branchAfterIndex !== branchAfterWalk && attempt === 0) {
           // Branch switched while indexing: what we just wrote is tagged
@@ -986,7 +990,11 @@ export class CodebaseIndexer {
           const queued = this.queuedRefresh;
           this.queuedRefresh = null;
           this.startRun((signal) =>
-            this.refreshCodebaseIndexInner(queued.paths, signal),
+            this.refreshCodebaseIndexInner(
+              queued.paths,
+              signal,
+              queued.branchOverrides,
+            ),
           ).then(queued.resolve, queued.reject);
         }
       }
@@ -1008,10 +1016,13 @@ export class CodebaseIndexer {
     return true;
   }
 
-  public refreshCodebaseIndex(paths: string[]): Promise<void> {
+  public refreshCodebaseIndex(
+    paths: string[],
+    branchOverrides?: Record<string, string>,
+  ): Promise<void> {
     if (!this.activeRun) {
       return this.startRun((signal) =>
-        this.refreshCodebaseIndexInner(paths, signal),
+        this.refreshCodebaseIndexInner(paths, signal, branchOverrides),
       );
     }
     // A run is active: cancel it and queue this refresh to start only
@@ -1020,6 +1031,7 @@ export class CodebaseIndexer {
     this.activeRun.controller.abort();
     if (this.queuedRefresh) {
       this.queuedRefresh.paths = paths;
+      this.queuedRefresh.branchOverrides = branchOverrides;
       return this.queuedRefresh.promise;
     }
     let resolve!: () => void;
@@ -1028,13 +1040,14 @@ export class CodebaseIndexer {
       resolve = res;
       reject = rej;
     });
-    this.queuedRefresh = { paths, promise, resolve, reject };
+    this.queuedRefresh = { paths, branchOverrides, promise, resolve, reject };
     return promise;
   }
 
   private async refreshCodebaseIndexInner(
     paths: string[],
     signal: AbortSignal,
+    branchOverrides?: Record<string, string>,
   ): Promise<void> {
     let owner: string | null;
     try {
@@ -1067,7 +1080,11 @@ export class CodebaseIndexer {
     }, 5_000);
 
     try {
-      for await (const update of this.refreshDirs(paths, signal)) {
+      for await (const update of this.refreshDirs(
+        paths,
+        signal,
+        branchOverrides,
+      )) {
         this.updateProgress(update);
 
         if (update.status === "failed") {
