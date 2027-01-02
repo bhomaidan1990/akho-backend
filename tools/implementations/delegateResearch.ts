@@ -571,6 +571,7 @@ export const delegateResearchImpl: ToolImpl = async (args, extras) => {
     // this execution and never create a second orchestrator.
     const ref = asyncRunRegistry.launch({
       idempotencyKey,
+      requireDurableClaim: attempt === 1,
       workerIds: attemptTasks.map((task) => task.workerId),
       attempt,
       parentRunRef,
@@ -1217,7 +1218,16 @@ async function delegatePlanImpl(
   extras: Parameters<ToolImpl>[1],
   options: DelegatePlanOptions = {},
 ): Promise<ContextItem[]> {
-  if (!extras.sessionId || options.runId) {
+  if (!extras.sessionId && !options.runId) {
+    return uncertainPlanItems(
+      planInput,
+      extras,
+      new Error(
+        "Plan dispatch requires a session or stable run identity for its durable claim; duplicate execution cannot be ruled out without one. No workers started.",
+      ),
+    );
+  }
+  if (options.runId) {
     return delegatePlanImplInner(planInput, extras, options);
   }
   // Durable idempotency is keyed by session plus the stable task
