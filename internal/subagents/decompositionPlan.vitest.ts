@@ -579,3 +579,13 @@ describe("repairDecompositionPlan deterministic split", () => {
     expect(validateDecompositionPlan(escalatedCycle).ok).toBe(false);
   });
 });
+
+describe("#133 repair caps and accidental write", () => {
+  it("isolates accidental write kind and queues overflow as continuation", () => {
+    const tasks = Array.from({length:10},(_,i)=>({id:`t${i}`,objective:`task ${i}`,kind: i===0?"write":"read",requiredReadCapabilities:["read_file"]}));
+    const r:any = repairDecompositionPlan({schemaVersion:1,objective:"x",subtasks:tasks});
+    expect(r.subtasks[0].kind).toBe("read");
+    expect(r.subtasks).toHaveLength(8);
+    expect(r.continuationObjectives).toEqual(["task 8","task 9"]);
+  });
+});

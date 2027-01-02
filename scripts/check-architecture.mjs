@@ -247,13 +247,17 @@ for (const group of allCycleGroups) {
     `NEW VIOLATION ${kind} (${group.length} files): ${group.join(" -> ")} (architecture cycles always fail, baseline cannot accept them)`,
   );
 }
+const legacyImporters = [...graph.entries()]
+  .filter(([file, edges]) => !legacy.some((dir) => file.startsWith(dir)) && edges.some((e) => legacy.some((dir) => e.startsWith(dir))))
+  .map(([file]) => file)
+  .sort();
 const baselinePath = "scripts/architecture-baseline.json";
 if (process.env.ARCH_CHECK_WRITE_BASELINE === "1") {
   writeFileSync(
     baselinePath,
-    JSON.stringify({ legacyCycleGroups: baselineCycles }, null, 2) + "\n",
+    JSON.stringify({ legacyCycleGroups: baselineCycles, legacyImporters }, null, 2) + "\n",
   );
-  console.log(`architecture baseline written: ${baselineCycles.length} groups`);
+  console.log(`architecture baseline written: ${baselineCycles.length} groups, ${legacyImporters.length} legacy importers`);
 }
 let trackedBaseline = [];
 try {
@@ -279,10 +283,22 @@ if (process.env.ARCH_CHECK_VERBOSE === "1")
     console.log(
       `BASELINE EXCEPTION tracked cycle group (${cycle.length} files): ${cycle.join(" -> ")}`,
     );
+let trackedImporters = null;
+try { trackedImporters = JSON.parse(readFileSync(baselinePath, "utf8")).legacyImporters; } catch {}
+if (Array.isArray(trackedImporters)) {
+  const trackedSet = new Set(trackedImporters);
+  for (const file of legacyImporters)
+    if (!trackedSet.has(file))
+      errors.push(`NEW VIOLATION legacy importer ${file}: imports quarantined Continue area, baseline is shrinking-only`);
+  const currentSet = new Set(legacyImporters);
+  for (const file of trackedImporters)
+    if (!currentSet.has(file))
+      errors.push(`STALE BASELINE legacy importer no longer present ${file}: run ARCH_CHECK_WRITE_BASELINE=1 npm run check:architecture to ratchet down`);
+}
 if (errors.length) {
   console.error(errors.join("\n"));
   process.exit(1);
 }
 console.log(
-  `architecture check PASS (${files.length} tracked files, ${baselineCycles.length} tracked baseline cycle groups, 0 untracked cycle groups)`,
+  `architecture check PASS (${files.length} tracked files, ${baselineCycles.length} tracked baseline cycle groups, ${legacyImporters.length} legacy importers ratcheted)`,
 );

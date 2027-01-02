@@ -327,8 +327,38 @@ export interface DelegationDurableState {
   uncertain?: boolean;
 }
 
+export interface ExternalFencingToken {
+  holderId: string;
+  generation: number;
+}
+
+export function assertExternalFenceCurrent(
+  token: ExternalFencingToken | undefined,
+  currentGeneration: number | undefined,
+  phase: "submit" | "commit" | "side-effect",
+): void {
+  if (!token || currentGeneration === undefined) return;
+  if (!token.holderId || !Number.isSafeInteger(token.generation) || token.generation < 0) {
+    throw new Error("External fencing token is malformed; " + phase + " refused, outcome unknown.");
+  }
+  if (token.generation !== currentGeneration) {
+    throw new Error("Stale external fencing generation at " + phase + "; refused, outcome unknown, never completed.");
+  }
+}
+
+export async function runFencedSideEffect<T>(
+  token: ExternalFencingToken | undefined,
+  currentGeneration: () => number | undefined,
+  effect: () => Promise<T>,
+): Promise<T> {
+  assertExternalFenceCurrent(token, currentGeneration(), "side-effect");
+  return effect();
+}
+
 export interface LocalDelegationAdapterOptions {
   fence?: () => boolean;
+  fencingToken?: ExternalFencingToken;
+  currentGeneration?: () => number | undefined;
   onHeartbeat?: () => void;
   heartbeatIntervalMs?: number;
   submitTimeoutMs?: number;
@@ -591,11 +621,19 @@ export class LocalDelegationAdapter {
       this.safeState(workerId, "interrupted", "Worker lease expired in spawn_task window; outcome unknown, never completed.");
       throw new Error("Worker lease expired in spawn_task window; outcome unknown, never completed.");
     }
+    try {
+      assertExternalFenceCurrent(this.options.fencingToken, this.options.currentGeneration?.(), "submit");
+    } catch (error) {
+      this.submissionOutcomes.set(key, { submission: "not-submitted" });
+      this.safeState(workerId, "interrupted", error instanceof Error ? error.message : String(error));
+      throw error;
+    }
     const spawnPromise = this.callTool("spawn_task", {
       prompt: request.prompt,
       backend: request.backend,
       max_tokens: request.maxTokens ?? 1024,
       temperature: request.temperature ?? 0.2,
+      ...(this.options.fencingToken ? { fencing_token: this.options.fencingToken } : {}),
     });
     let result: unknown;
     try {
@@ -681,8 +719,14 @@ export class LocalDelegationAdapter {
     if (existing) return existing;
     const promise = (async () => {
       try {
-        await this.callTool("cancel_task", { task_id: externalTaskId });
-        return true;
+        await this.callTool("cancel_task", {
+          task_id: externalTaskId,
+          ...(this.options.fencingToken ? { fencing_token: this.options.fencingToken } : {}),
+        });
+        if (!this.options.fencingToken) return true;
+        const status = await this.callTool("task_status", { task_id: externalTaskId });
+        const raw = fieldFromToolResult(status, "state") || fieldFromToolResult(status, "status");
+        return raw ? mapExternalTaskState(raw) === "cancelled" : false;
       } catch {
         return false;
       }
@@ -888,6 +932,13 @@ export class LocalDelegationAdapter {
       fieldFromToolResult(result, "result") || textFromToolResult(result),
       request,
     );
+    try {
+      assertExternalFenceCurrent(this.options.fencingToken, this.options.currentGeneration?.(), "commit");
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      this.safeState(workerId, "interrupted", reason);
+      return { ok: false, text: "", reason, provenance: "local-swarm-mcp", externalTaskId, state: "interrupted" };
+    }
     if (validated.ok && this.options.fence && !this.options.fence()) {
       this.safeState(workerId, "interrupted", "Worker lease expired during verification; outcome unknown, never completed.");
       return { ok: false, text: "", reason: "Worker lease expired during verification; outcome unknown, never completed.", provenance: "local-swarm-mcp", externalTaskId, state: "interrupted" };

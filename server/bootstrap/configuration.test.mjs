@@ -58,3 +58,13 @@ test("bootstrap generates persisted token and pairing code with 0600", () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("ollama url ignored unless AKHO_LEGACY_OLLAMA=1 explicit", () => {
+  const dir = mkdtempSync(join(tmpdir(), "akho-bootstrap-"));
+  try {
+    const base = { AKHO_DATA_DIR: dir, AKHO_WORKSPACES: dir, HOME: dir, AKHO_PAIRING_CODE: "ABCD2345", OLLAMA_URL: "http://127.0.0.1:11434" };
+    assert.equal(loadOptions(base).ollamaUrl, "");
+    assert.equal(loadOptions({ ...base, AKHO_LEGACY_OLLAMA: "0" }).ollamaUrl, "");
+    assert.equal(loadOptions({ ...base, AKHO_LEGACY_OLLAMA: "1" }).ollamaUrl, "http://127.0.0.1:11434");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

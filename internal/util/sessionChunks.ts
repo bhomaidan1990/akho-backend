@@ -48,14 +48,14 @@ interface SaveTransfer {
   count: number;
   parts: Map<number, string>;
   chars: number;
-  startedAt: number;
+  updatedAt: number;
   totalChecksum?: string;
 }
 
 interface LoadTransfer {
   sessionId: string;
   serialized: string;
-  startedAt: number;
+  updatedAt: number;
 }
 
 export class SessionTransfers {
@@ -82,10 +82,12 @@ export class SessionTransfers {
   }
 
   get pendingTransfers(): number {
+    this.pruneExpired();
     return this.saves.size + this.loads.size;
   }
 
   get pendingCharCount(): number {
+    this.pruneExpired();
     return this.pendingChars;
   }
 
@@ -147,7 +149,7 @@ export class SessionTransfers {
         count: chunk.count,
         parts: new Map(),
         chars: 0,
-        startedAt: this.now(),
+        updatedAt: this.now(),
         totalChecksum: chunk.totalChecksum,
       };
       this.saves.set(transferId, entry);
@@ -158,6 +160,7 @@ export class SessionTransfers {
       );
     }
     entry.totalChecksum ??= chunk.totalChecksum;
+    entry.updatedAt = this.now();
     entry.parts.set(chunk.index, chunk.data);
     entry.chars += chunk.data.length;
     this.pendingChars += chunk.data.length;
@@ -219,10 +222,11 @@ export class SessionTransfers {
           "Session transfer memory limit reached; try loading again shortly",
         );
       }
-      entry = { sessionId, serialized, startedAt: this.now() };
+      entry = { sessionId, serialized, updatedAt: this.now() };
       this.loads.set(transferId, entry);
       this.pendingChars += serialized.length;
     }
+    entry.updatedAt = this.now();
     const part = sessionChunkAt(entry.serialized, index);
     if (index === part.count - 1) {
       this.releaseLoad(transferId);
@@ -246,10 +250,10 @@ export class SessionTransfers {
   private pruneExpired(): void {
     const now = this.now();
     for (const [id, entry] of this.saves) {
-      if (now - entry.startedAt > this.ttlMs) this.releaseSave(id);
+      if (now - entry.updatedAt > this.ttlMs) this.releaseSave(id);
     }
     for (const [id, entry] of this.loads) {
-      if (now - entry.startedAt > this.ttlMs) this.releaseLoad(id);
+      if (now - entry.updatedAt > this.ttlMs) this.releaseLoad(id);
     }
   }
 
@@ -265,5 +269,29 @@ export class SessionTransfers {
     if (!entry) return;
     this.pendingChars -= entry.serialized.length;
     this.loads.delete(transferId);
+  }
+}
+
+export class SessionSaveQueue {
+  private tails = new Map<string, Promise<void>>();
+
+  get pendingSessions(): number {
+    return this.tails.size;
+  }
+
+  async run<T>(sessionId: string, task: () => Promise<T>): Promise<T> {
+    const previous = this.tails.get(sessionId) ?? Promise.resolve();
+    let release!: () => void;
+    const current = new Promise<void>((resolve) => (release = resolve));
+    this.tails.set(sessionId, current);
+    await previous.catch(() => undefined);
+    try {
+      return await task();
+    } finally {
+      release();
+      if (this.tails.get(sessionId) === current) {
+        this.tails.delete(sessionId);
+      }
+    }
   }
 }
