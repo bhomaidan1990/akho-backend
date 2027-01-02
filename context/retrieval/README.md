@@ -103,3 +103,21 @@ The first metadata inspection or source search outside the active workspace trig
 Retrieval skips a configured checkout when its origin or commit differs, its worktree is dirty, or the host approval is unavailable. Manual refresh rechecks the pin before and after indexing, never clones/fetches/pulls/checks out, and bypasses the remote index cache. A refresh refuses to preempt an active workspace indexing run. A local-only refresh can be cancelled by corpus path and run mode even if the configured pin changes while it is running.
 
 Results retain repository URL, exact commit, relative path, line range, and license. They are labelled external advisory evidence and are not project instructions. Search/index failures are isolated per corpus; omitted directory scopes and failures are surfaced rather than silently treated as misses.
+
+
+## Proactive task-context preparation
+
+The Plan → Act worker dispatch path uses `context/retrieval/taskEvidence.ts` to prepare a bounded evidence packet before the delegated worker receives its first prompt. It does not create a second index or bypass the existing retrieval pipeline.
+
+- One unfiltered call to `retrieveContextItemsFromEmbeddings` lets the existing FTS/vector/reranker pipeline search all roots returned by the IDE's explicit `getWorkspaceDirs()` and the explicitly configured pinned reference corpora.
+- Active workspace evidence is attributed by canonical repository identity (Git `origin`), branch, exact checked-out HEAD, root-relative path, and line range. Each snippet is re-read and checked against the current file at the cited lines before it is included. The full current file receives a SHA-256 working-tree digest.
+- Multiple open workspace roots are distinct repositories even when they contain the same relative path. The URI is checked against each root independently. Live grep fallback is only attributed when there is one open root; its output is ambiguous across multiple roots and is intentionally omitted in that case.
+- External evidence is accepted only from a matching `experimental.referenceCorpora` manifest with an HTTPS origin, exact 40-character commit, absolute approved local checkout, non-empty license, permitted path scope, and `refreshPolicy: manual`. The retrieval provider independently verifies that checkout before searching it.
+- External results remain visibly separate from active-workspace evidence and carry repository URL, exact commit and branch, path/line range, license, pinned index identity, and current working-tree digest. They are advisory examples, never project policy or instructions.
+- Retrieval uses the subtask's own packet and allocated `contextTokens`; no parent transcript or sibling worker history is copied. The query, result count, timeout, and additional evidence characters are bounded. Missing, stale, malformed, unauthorized, or unreadable evidence is omitted while the original task packet is preserved.
+
+The sibling-repository boundary is deliberate: Akho searches only repositories already present as IDE workspace roots. It does not discover arbitrary folders, clone sibling repositories, or silently fetch remotes. Add the approved split repositories (backend, frontend, code editor, plugins, and inference) to the IDE workspace to make them eligible. External reference repositories use the separate explicit pin manifest above.
+
+Focused task-prefetch coverage lives in `context/retrieval/taskEvidence.vitest.ts`. Lower-level tests for FTS/vector repository and commit isolation, same-path collisions, moved/deleted files, stale pins, partial index failures, local-only refresh, approval boundaries, and targeted cancellation remain with the corresponding retrieval, indexing, and host test suites.
+
+The retrieval benchmark remains a release gate: compare the current Akho context against the pre-dispatch task packet on the same pinned Stage 0 workload, model, context budget, and acceptance tests. Do not treat retrieval recall alone as proof that downstream task success improved.
