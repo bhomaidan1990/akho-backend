@@ -84,7 +84,7 @@ export async function runCapabilityLifecycle<T>(
     emit("observability", capabilityId, `failed: ${reason}`);
     throw error;
   };
-  let discovered: readonly CapabilityDescriptor[];
+  let discovered!: readonly CapabilityDescriptor[];
   try {
     discovered = await input.discover();
   } catch (error) {
