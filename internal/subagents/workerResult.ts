@@ -35,18 +35,21 @@ export function parseAttemptId(attemptId: string | undefined): { runId: string; 
 }
 
 export function stampWorkerAttempt<T extends { workerId: string; attempt?: number; attemptId?: string; runId?: string; result?: unknown; fleet?: WorkerFleetProvenance }>(worker: T, runId: string, attempt: number, attemptId?: string): T {
-  worker.attempt = Math.max(1, Math.floor(attempt) || 1);
+  const targetAttempt = Math.max(1, Math.floor(attempt) || 1);
   const candidate = attemptId ?? worker.attemptId;
   const parsed = parseAttemptId(candidate);
-  const stale = parsed !== undefined && (parsed.runId !== runId || parsed.workerId !== worker.workerId || parsed.attempt !== worker.attempt);
-  worker.attemptId = stale ? deriveRepairAttemptId(runId, worker.workerId, worker.attempt, parsed.repairTurn) : candidate ?? deriveAttemptId(runId, worker.workerId, worker.attempt);
+  const stale = parsed !== undefined && (parsed.runId !== runId || parsed.workerId !== worker.workerId || parsed.attempt !== targetAttempt);
+  if (stale) return worker;
+  worker.attempt = targetAttempt;
+  worker.attemptId = candidate ?? deriveAttemptId(runId, worker.workerId, worker.attempt);
   worker.runId = runId;
   if (worker.result && typeof worker.result === "object") {
     const result = worker.result as { taskId?: string; attemptId?: string; provenance?: { attemptId?: string } };
-    Object.assign(result, { taskId: stale ? worker.workerId : result.taskId ?? worker.workerId, attemptId: worker.attemptId });
-    if (result.provenance && (stale || !result.provenance.attemptId)) result.provenance.attemptId = worker.attemptId;
+    if (!result.taskId) result.taskId = worker.workerId;
+    if (!result.attemptId) result.attemptId = worker.attemptId;
+    if (result.provenance && !result.provenance.attemptId) result.provenance.attemptId = worker.attemptId;
   }
-  if (worker.fleet) worker.fleet = { ...worker.fleet, attemptId: worker.attemptId };
+  if (worker.fleet && !worker.fleet.attemptId) worker.fleet = { ...worker.fleet, attemptId: worker.attemptId };
   return worker;
 }
 
