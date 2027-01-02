@@ -29,9 +29,10 @@ export async function resolveRelativePathInDir(
 
 /*
   Same as above but in this case the relative path does not need to exist (e.g. file to be created, etc)
-  Checks closes match with the dirs, path segment by segment
-  and based on which workspace has the closest matching path, returns resolved URI
-  If no meaninful path match just concatenates to first dir's uri
+  Checks closest match with the dirs, path segment by segment
+  and based on which workspace has the closest matching path, returns resolved URI.
+  With multiple workspaces and no unique match the path is ambiguous
+  and fails closed instead of silently choosing the first workspace.
 */
 export async function inferResolvedUriFromRelativePath(
   _relativePath: string,
@@ -80,12 +81,22 @@ export async function inferResolvedUriFromRelativePath(
   }
 
   // Sometimes the model will decide to only output the base name or small number of path parts
-  // in which case we shouldn't create a new file if it matches the current file
+  // in which case we shouldn't create a new file if it matches the current file.
+  // The match must be on a path segment boundary, so app.ts never
+  // resolves to xapp.ts.
   const activeFile = await ide.getCurrentFile();
-  if (activeFile && activeFile.path.endsWith(relativePath)) {
+  if (
+    activeFile &&
+    (activeFile.path === relativePath ||
+      activeFile.path.endsWith(`/${relativePath}`))
+  ) {
     return activeFile.path;
   }
 
-  // If no unique match found, use the first directory
-  return joinPathsToUri(dirs[0], relativePath);
+  if (dirs.length === 1) {
+    return joinPathsToUri(dirs[0], relativePath);
+  }
+  throw new Error(
+    `Ambiguous relative path "${relativePath}": it does not uniquely match one of ${dirs.length} workspaces. Use a workspace-qualified path.`,
+  );
 }

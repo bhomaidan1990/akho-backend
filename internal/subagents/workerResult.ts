@@ -383,9 +383,24 @@ export function capWorkerResult(input: WorkerResult): WorkerResult {
     return result.text;
   };
 
-  const findings = input.findings
-    .filter((finding) => finding.claim.trim().length > 0)
+  const usableFindings = input.findings.filter(
+    (finding) => finding.claim.trim().length > 0,
+  );
+  // Verified findings survive the initial cap first; dropped findings
+  // are recorded in truncatedFindings below, never silently lost.
+  const selectedFindings = usableFindings
+    .map((finding, index) => ({ finding, index }))
+    .sort(
+      (a, b) =>
+        Number(hasVerifiedEvidence(b.finding)) -
+          Number(hasVerifiedEvidence(a.finding)) || a.index - b.index,
+    )
     .slice(0, RESULT_CAPS.maxFindings)
+    .sort((a, b) => a.index - b.index)
+    .map(({ finding }) => finding);
+  const initialDroppedFindings =
+    usableFindings.length - selectedFindings.length;
+  const findings = selectedFindings
     .map((finding) => ({
       claim: cap(finding.claim, RESULT_CAPS.claimChars),
       evidence: finding.evidence
@@ -393,6 +408,9 @@ export function capWorkerResult(input: WorkerResult): WorkerResult {
           (evidence) =>
             evidence.path.trim().length > 0 &&
             evidence.observation.trim().length > 0,
+        )
+        .sort(
+          (a, b) => Number(b.verified === true) - Number(a.verified === true),
         )
         .slice(0, RESULT_CAPS.maxEvidencePerFinding)
         .map((evidence) => ({
@@ -404,7 +422,7 @@ export function capWorkerResult(input: WorkerResult): WorkerResult {
             : {}),
         })),
     }));
-  if (input.findings.length > RESULT_CAPS.maxFindings) {
+  if (initialDroppedFindings > 0) {
     truncated = true;
   }
 
@@ -441,6 +459,10 @@ export function capWorkerResult(input: WorkerResult): WorkerResult {
   ) {
     result.filesRead.pop();
     truncated = true;
+  }
+  if (initialDroppedFindings > 0) {
+    result.truncatedFindings =
+      (result.truncatedFindings ?? 0) + initialDroppedFindings;
   }
   if (truncated) {
     result.truncated = true;

@@ -468,7 +468,32 @@ export function prepareDecompositionPlan(
       }
     }
   }
-  const kept = normalized.filter((task) => !rejected.has(String(task.id)));
+  const keptUnordered = normalized.filter((task) => !rejected.has(String(task.id)));
+  // Dependencies first, so a dependent never lands in an earlier
+  // continuation batch than the subtask it depends on. Cycles keep
+  // planner order for the remainder and validation still rejects them
+  // within a batch.
+  const kept: Record<string, unknown>[] = [];
+  const keptById = new Map(keptUnordered.map((t) => [String(t.id), t]));
+  const placed = new Set<string>();
+  let progressed = true;
+  while (kept.length < keptUnordered.length && progressed) {
+    progressed = false;
+    for (const task of keptUnordered) {
+      const id = String(task.id);
+      if (placed.has(id)) continue;
+      const deps = (Array.isArray(task.dependencies) ? task.dependencies : [])
+        .filter((dep): dep is string => typeof dep === "string" && keptById.has(dep));
+      if (deps.every((dep) => placed.has(dep))) {
+        kept.push(task);
+        placed.add(id);
+        progressed = true;
+      }
+    }
+  }
+  for (const task of keptUnordered) {
+    if (!placed.has(String(task.id))) kept.push(task);
+  }
   if (kept.length === 0) {
     return {
       plans: [repairDecompositionPlan({ ...record, objective, subtasks: [] }, options)],

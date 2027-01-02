@@ -138,5 +138,15 @@ describe("sanitizeAssistantText", () => {
     expect(sanitizeAssistantText("CALLS]foo]hello")).toBe("hello");
     expect(sanitizeAssistantText("hello [TOOL_CALL")).toBe("hello ");
     expect(sanitizeAssistantText("hello [/TOOL_CALL")).toBe("hello ");
+    expect(sanitizeAssistantText("_CALLS]hello")).toBe("hello");
+    expect(sanitizeAssistantText("OOL_CALLS]read_file]hello")).toBe("hello");
+    expect(sanitizeAssistantText("ARGS]{\"x\":1}hello")).toBe("hello");
+  });
+
+  it("redacts truncated private key header and two-part JWT", () => {
+    const key = redactSecrets("-----BEGIN PRIVATE KEY----\nMIIBfakebase64material0123456789\nmorefakebase64material0123456789");
+    expect(key).not.toContain("fakebase64material");
+    const jwt = redactSecrets("token eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0 end");
+    expect(jwt).not.toContain("eyJzdWIi");
   });
 });

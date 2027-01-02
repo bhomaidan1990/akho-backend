@@ -617,3 +617,18 @@ describe("#133 repair caps and accidental write", () => {
     expect(r.continuationObjectives).toBeUndefined();
   });
 });
+
+describe("#133 continuation batch dependency order", () => {
+  it("orders dependencies before dependents across batches", () => {
+    const subtasks = [
+      task("dependent", ["foundation"]),
+      ...Array.from({ length: 24 }, (_, i) => task(`filler-${i}`)),
+      task("foundation"),
+    ];
+    const prepared = prepareDecompositionPlan(plan(subtasks));
+    const all = prepared.plans.flatMap((p: any) => p.subtasks);
+    const ids = all.map((t: any) => t.id);
+    expect(ids.indexOf("foundation")).toBeLessThan(ids.indexOf("dependent"));
+    expect(all.find((t: any) => t.id === "dependent")).toBeDefined();
+  });
+});

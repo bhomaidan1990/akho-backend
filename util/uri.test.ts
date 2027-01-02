@@ -64,6 +64,15 @@ describe("uri utils", () => {
       });
     });
 
+    it("uses the longest matching nested root", () => {
+      const result = findUriInDirs("file:///workspace/project1/src/file.ts", [
+        "file:///workspace",
+        "file:///workspace/project1",
+      ]);
+      expect(result.foundInDir).toBe("file:///workspace/project1");
+      expect(result.relativePathOrBasename).toBe("src/file.ts");
+    });
+
     it("should throw error for invalid URIs", () => {
       expect(() => findUriInDirs("invalid-uri", dirUris)).toThrow(
         "Invalid uri: invalid-uri",

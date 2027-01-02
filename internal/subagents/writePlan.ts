@@ -79,7 +79,11 @@ export function buildWritePlanApprovalRequest(args: {
   // Paid or unknown origin needs its own approval, separate from
   // approving the plan itself (issue #13 rule: unknown cannot
   // bypass cost approval).
-  if (args.origin === "cloud" || args.origin === "unknown") {
+  if (
+    args.origin === "cloud" ||
+    args.origin === "unknown" ||
+    args.totals.costUsd === undefined
+  ) {
     requiredApprovals.push("paid-cloud");
   }
   if (args.testExecutionEnabled) {

@@ -13,6 +13,10 @@ export const KNOWN_SECRET_FORMATS: RegExp[] = [
 
 const PRIVATE_KEY_BLOCK =
   /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g;
+// Truncated header (missing dashes or cut word) followed by key material.
+const TRUNCATED_PRIVATE_KEY =
+  /-{2,}\s*BEGIN [A-Z ]*PRIVATE KE?Y?-{0,5}[ \t]*\r?\n(?:[A-Za-z0-9+/=_-]{8,}[ \t]*\r?\n?)+/g;
+const JWT_TWO_PART = /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\b/g;
 const PROVIDER_KEY = /\b(?:glpat-|hf_|gsk_|AIza|dop_v1_|pypi-|npm_|vercel_|sbp_)[A-Za-z0-9_-]{16,}/g;
 const URL_CREDENTIALS = /(:\/\/)[^\s/:@]+:[^\s/@]+@/g;
 const AUTH_SCHEME = /\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{6,}/gi;
@@ -22,6 +26,8 @@ const ASSIGNMENT =
 export function redactSecrets(text: string): string {
   let out = text
     .replace(PRIVATE_KEY_BLOCK, "[redacted]")
+    .replace(TRUNCATED_PRIVATE_KEY, "[redacted]")
+    .replace(JWT_TWO_PART, "[redacted]")
     .replace(URL_CREDENTIALS, "$1[redacted]@")
     .replace(AUTH_SCHEME, "$1 [redacted]")
     .replace(PROVIDER_KEY, "[redacted]");
