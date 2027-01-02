@@ -151,8 +151,9 @@ export const experimentalConfigYamlSchema = z.object({
             z
               .string()
               .trim()
-              .min(1)
+              .min(2)
               .max(500)
+              .refine((value) => /[\\/]$/.test(value), "includePaths entries must end with /")
               .refine((value) => {
                 const normalized = value.replace(/\\/g, "/").replace(/\/+$/, "");
                 return (
@@ -166,7 +167,7 @@ export const experimentalConfigYamlSchema = z.object({
               }, "includePaths entries must be safe root-relative directories"),
           )
           .min(1)
-          .max(100)
+          .max(16)
           .optional(),
         refreshPolicy: z.literal("manual").optional(),
       }),
