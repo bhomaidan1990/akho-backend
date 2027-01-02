@@ -113,6 +113,7 @@ export class CodebaseIndexer {
   private queuedRefresh: {
     paths: string[];
     branchOverrides?: Record<string, string>;
+    options?: { localOnly?: boolean };
     promise: Promise<void>;
     resolve: () => void;
     reject: (e: unknown) => void;
@@ -480,6 +481,7 @@ export class CodebaseIndexer {
     dirs: string[],
     abortSignal: AbortSignal,
     branchOverrides?: Record<string, string>,
+    options?: { localOnly?: boolean },
   ): AsyncGenerator<IndexingProgressUpdate> {
     let progress = 0;
 
@@ -594,6 +596,7 @@ export class CodebaseIndexer {
           branchAfterWalk,
           repoName,
           abortSignal,
+          options?.localOnly ?? false,
         )) {
           // Handle pausing in this loop because it's the only one really taking time
           if (abortSignal.aborted) {
@@ -765,6 +768,7 @@ export class CodebaseIndexer {
     branch: string,
     repoName: string | undefined,
     abortSignal?: AbortSignal,
+    localOnly = false,
   ): AsyncGenerator<IndexingProgressUpdate> {
     const stats = await this.ide.getFileStats(files);
     const indexesToBuild = await this.getIndexesToBuild();
@@ -808,6 +812,7 @@ export class CodebaseIndexer {
                 subResult,
                 markComplete,
                 repoName,
+                { localOnly },
               )) {
                 yield {
                   progress,
@@ -994,6 +999,7 @@ export class CodebaseIndexer {
               queued.paths,
               signal,
               queued.branchOverrides,
+              queued.options,
             ),
           ).then(queued.resolve, queued.reject);
         }
@@ -1019,10 +1025,16 @@ export class CodebaseIndexer {
   public refreshCodebaseIndex(
     paths: string[],
     branchOverrides?: Record<string, string>,
+    options?: { localOnly?: boolean },
   ): Promise<void> {
     if (!this.activeRun) {
       return this.startRun((signal) =>
-        this.refreshCodebaseIndexInner(paths, signal, branchOverrides),
+        this.refreshCodebaseIndexInner(
+          paths,
+          signal,
+          branchOverrides,
+          options,
+        ),
       );
     }
     // A run is active: cancel it and queue this refresh to start only
@@ -1032,6 +1044,7 @@ export class CodebaseIndexer {
     if (this.queuedRefresh) {
       this.queuedRefresh.paths = paths;
       this.queuedRefresh.branchOverrides = branchOverrides;
+      this.queuedRefresh.options = options;
       return this.queuedRefresh.promise;
     }
     let resolve!: () => void;
@@ -1040,7 +1053,14 @@ export class CodebaseIndexer {
       resolve = res;
       reject = rej;
     });
-    this.queuedRefresh = { paths, branchOverrides, promise, resolve, reject };
+    this.queuedRefresh = {
+      paths,
+      branchOverrides,
+      options,
+      promise,
+      resolve,
+      reject,
+    };
     return promise;
   }
 
@@ -1048,6 +1068,7 @@ export class CodebaseIndexer {
     paths: string[],
     signal: AbortSignal,
     branchOverrides?: Record<string, string>,
+    options?: { localOnly?: boolean },
   ): Promise<void> {
     let owner: string | null;
     try {
@@ -1084,6 +1105,7 @@ export class CodebaseIndexer {
         paths,
         signal,
         branchOverrides,
+        options,
       )) {
         this.updateProgress(update);
 
