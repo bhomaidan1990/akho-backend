@@ -400,11 +400,15 @@ export function prepareDecompositionPlan(
     return { plans: [input], rejectedSubtasks: [], repairs: [] };
   }
   const record = input as Record<string, unknown>;
-  const objective =
+  const declaredObjective =
     boundedText(record.objective, DECOMPOSITION_CAPS.objectiveChars) ??
-    boundedText(options.objective, DECOMPOSITION_CAPS.objectiveChars) ??
-    "Investigate the request";
+    boundedText(options.objective, DECOMPOSITION_CAPS.objectiveChars);
   const raw = Array.isArray(record.subtasks) ? record.subtasks : [];
+  // No objective and no subtasks is not a plan: never invent work.
+  if (!declaredObjective && raw.length === 0) {
+    return { plans: [input], rejectedSubtasks: [], repairs: [] };
+  }
+  const objective = declaredObjective ?? "Investigate the request";
   const repairs: string[] = [];
   const normalized: Record<string, unknown>[] = [];
   for (const [index, item] of raw.entries()) {
@@ -471,7 +475,12 @@ export function prepareDecompositionPlan(
   const kept = normalized.filter((task) => !rejected.has(String(task.id)));
   if (kept.length === 0) {
     return {
-      plans: [repairDecompositionPlan({ ...record, objective, subtasks: [] }, options)],
+      // All subtasks rejected (write or escalated): no executable plan,
+      // and no replacement investigate workers may spawn for them.
+      plans:
+        rejected.size > 0
+          ? []
+          : [repairDecompositionPlan({ ...record, objective, subtasks: [] }, options)],
       rejectedSubtasks: [...rejected].map(([id, reason]) => ({ id, reason })),
       repairs,
     };

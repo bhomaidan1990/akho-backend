@@ -1712,7 +1712,7 @@ describe("delegate_research auto fleet placement", () => {
     for (const worker of parsed.workers) {
       expect(worker.fleet).toMatchObject({
         agentId: worker.workerId,
-        task: `Trace ${worker.workerId}`,
+        task: `Trace ${worker.workerId} for: Trace areas. Return exact file evidence.`,
         status: "completed",
         resultSummary: `done ${worker.workerId}`,
       });

@@ -1536,7 +1536,45 @@ function mergeContinuationItems(
   toolCallId: string | undefined,
 ): ContextItem[] {
   const snapshots = batches.map(parseSnapshotItems).filter(Boolean) as Record<string, unknown>[];
-  if (snapshots.length === 0) return batches[0] ?? [];
+  if (snapshots.length === 0) {
+    if (rejected.length === 0) return batches[0] ?? [];
+    const notice = `Decomposition plan rejected, falling back to the single-agent path. No workers started. Rejected isolated subtasks: ${rejected.map((t) => `${t.id} (${t.reason})`).join("; ")}`;
+    return [
+      {
+        name: "Delegate Research",
+        description:
+          "Decomposition fallback. Continue as a single agent and tell the user why no workers started.",
+        content: JSON.stringify({
+          toolCallId,
+          workers: rejected.map((item) => ({
+            workerId: item.id,
+            subtaskId: item.id,
+            attempt: 1,
+            title: item.id,
+            status: "blocked",
+            modelTitle: "Not assigned",
+            modelLocation: "Not assigned",
+            elapsedMs: 0,
+            tokensUsed: 0,
+            contextTokens: 0,
+            toolsAllowed: [],
+            toolsCalled: [],
+            validationFailures: 0,
+            waitingReason: item.reason,
+            decisionReason: item.reason,
+            result: emptyWorkerResult("blocked", item.reason, [item.reason]),
+            mode: "read",
+          })),
+          status: "blocked",
+          synthesis: notice,
+          mode: "single-agent",
+          notice,
+          workersStarted: 0,
+          rejectedSubtasks: rejected,
+        }),
+      },
+    ];
+  }
   const workers = snapshots.flatMap((snap) =>
     Array.isArray(snap.workers) ? snap.workers : [],
   ) as Record<string, unknown>[];

@@ -5,7 +5,8 @@ import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { WorkerJournal } from "../../subagents/journal";
-import type { SubtaskRunner } from "../../subagents/sequentialExecutor";
+import type { SequentialExecutionResult, SubtaskRunner } from "../../subagents/sequentialExecutor";
+import { autoFleetEnabled, buildActHandoff, withGuiPlanAutoFleet } from "../../tools/implementations/delegateResearch";
 import {
   PHASE_WORKFLOW_ENGINE,
   MemoryPhaseClaimStore,
@@ -50,6 +51,7 @@ function decompositionPlan(objective: string) {
 interface Harness {
   deps: PhaseWorkflowDeps;
   counts: Record<string, number>;
+  executions: SequentialExecutionResult[];
   phaseEntries: PhaseName[];
   checkpointPath: string;
   claimsPath: string;
@@ -72,6 +74,7 @@ function harness(
     finalReview: 0,
   };
   const phaseEntries: PhaseName[] = [];
+  const executions: SequentialExecutionResult[] = [];
   const reviewPasses = [...(options.reviewPasses ?? [true])];
   let reviewFailed = false;
   const runner: SubtaskRunner = async ({ subtask, attemptId }) => {
@@ -131,8 +134,9 @@ function harness(
       journal: new WorkerJournal(path.join(dir, "journal")),
     }),
     planActInput: () => ({ runSubtask: runner }),
-    finalReview: async (ctx) => {
+    finalReview: async (ctx, _executionRef, result) => {
       counts.finalReview += 1;
+      executions.push(result);
       if (options.failReviewOnce && !reviewFailed) {
         reviewFailed = true;
         throw new Error("simulated crash before review verdict");
@@ -146,6 +150,7 @@ function harness(
   return {
     deps,
     counts,
+    executions,
     phaseEntries,
     checkpointPath: path.join(dir, "checkpoint.sqlite"),
     claimsPath,
@@ -265,6 +270,65 @@ describe("phase workflow transitions (native)", () => {
       expect(h.counts.executeRunner).toBe(2);
       expect(h.counts.synthesizePlan).toBe(1);
     });
+});
+
+describe("#128 native workflow PlanAct proof", () => {
+  it("GUI Plan autoFleet drives native workflow and real PlanAct to Act handoff, no Resume, duplicate exactly once", async () => {
+    const guiOptions = withGuiPlanAutoFleet(
+      "delegate_research",
+      { plan: decompositionPlan("Trace areas") },
+      undefined,
+    );
+    expect(guiOptions).toEqual({ autoFleet: true });
+    expect(
+      autoFleetEnabled({
+        internalAutoFleet: guiOptions?.autoFleet,
+        models: [],
+        selected: {} as never,
+      }),
+    ).toBe(true);
+    const h = harness();
+    const input = { runId: "planact-proof-128" };
+    const result = await run(h, input);
+    expect(result.status).toBe("passed");
+    expect(result.phases).toEqual([
+      "inventory",
+      "synthesizePlan",
+      "validateGraph",
+      "humanApproval",
+      "executePlan",
+      "finalReview",
+    ]);
+    expect(h.counts.executeRunner).toBe(2);
+    expect(h.executions).toHaveLength(1);
+    const records = h.executions[0].records;
+    expect(records.map((record) => record.status)).toEqual([
+      "completed",
+      "completed",
+    ]);
+    for (const record of records) {
+      expect(record.result?.filesRead?.length).toBeGreaterThan(0);
+      expect(
+        record.result?.findings?.[0]?.evidence?.[0]?.verified,
+      ).toBe(true);
+    }
+    const packet = buildActHandoff({
+      objective: "Trace areas",
+      maxChars: 4000,
+      records: records.map((record) => ({
+        ...record,
+        toolsCalled: ["read_file"],
+      })),
+    });
+    expect(packet).toContain("Act handoff packet");
+    expect(packet).toContain("verified: a.ts:3");
+    expect(packet).toContain("verified: b.ts:3");
+    expect(packet).toContain("toolsCalled: read_file");
+    const duplicate = await run(h, input);
+    expect(duplicate.status).toBe("passed");
+    expect(h.counts.executeRunner).toBe(2);
+    expect(h.counts.synthesizePlan).toBe(1);
+  });
 });
 
 describe("native-only phase workflow", () => {
