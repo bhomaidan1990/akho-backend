@@ -161,10 +161,12 @@ export class ReservationManager {
       this.pools.set(poolKey, pool);
     }
     let released = false;
+    let expiryTimer: ReturnType<typeof setTimeout> | undefined;
     const leaseMs = options?.leaseMs === undefined ? this.leaseMs : options.leaseMs > 0 ? options.leaseMs : undefined;
     const releaseInternal = (): boolean => {
       if (released) return false;
       released = true;
+      if (expiryTimer) clearTimeout(expiryTimer);
       this.reservations.delete(id);
       for (const poolKey of reservation.pools) {
         this.pools.get(poolKey)?.holders.delete(id);
@@ -227,6 +229,18 @@ export class ReservationManager {
       release: () => (reservation.expired ? false : releaseInternal()),
     };
     this.reservations.set(id, { reservation, expire });
+    if (leaseMs) {
+      const armExpiry = () => {
+        const remaining = (reservation.leaseExpiresAt ?? 0) - this.now();
+        expiryTimer = setTimeout(() => {
+          if (released || reservation.expired) return;
+          if ((reservation.leaseExpiresAt ?? 0) <= this.now()) expire();
+          else armExpiry();
+        }, Math.max(1, Math.min(remaining, leaseMs)));
+        expiryTimer.unref?.();
+      };
+      armExpiry();
+    }
     return { ok: true, reservation };
   }
 
