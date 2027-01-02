@@ -24,6 +24,15 @@ describe("sessionLog", () => {
     spy.mockRestore();
   });
 
+  it("dedupes JSON log lines regardless of key order", () => {
+    const merged = mergeLogLines([[
+      JSON.stringify({ ts: "2027-01-01T10:00:00.000Z", event: "fleet.probe", detail: { machine: "Local", models: 2 } }),
+      JSON.stringify({ detail: { models: 2, machine: "Local" }, event: "fleet.probe", ts: "2027-01-01T10:00:05.000Z" }),
+    ]]);
+    expect(merged.split(String.fromCharCode(10))).toHaveLength(1);
+    expect(merged).toContain("repeatCount");
+  });
+
   it("summarizes tool lists and budgets instead of logging them in full", () => {
     const tools = Array.from({ length: 32 }, (_, i) => `tool_${i}`);
     const line = appendSessionLog(

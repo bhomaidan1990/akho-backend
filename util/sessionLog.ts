@@ -153,6 +153,21 @@ interface ParsedLogLine {
   json?: Record<string, unknown>;
 }
 
+function canonicalIdentity(value: unknown): string {
+  if (Array.isArray(value)) {
+    return `[${value.map(canonicalIdentity).join(",")}]`;
+  }
+  if (value && typeof value === "object") {
+    const entries = Object.entries(value as Record<string, unknown>)
+      .filter(([, item]) => item !== undefined)
+      .sort(([a], [b]) => a.localeCompare(b));
+    return `{${entries
+      .map(([key, item]) => `${JSON.stringify(key)}:${canonicalIdentity(item)}`)
+      .join(",")}}`;
+  }
+  return JSON.stringify(value) ?? "null";
+}
+
 function parseLogLine(line: string, sequence: number): ParsedLogLine {
   const redacted = redactSecrets(line.trim());
   if (redacted.startsWith("{")) {
@@ -162,7 +177,7 @@ function parseLogLine(line: string, sequence: number): ParsedLogLine {
       const time = ts ? Date.parse(ts) : Number.NaN;
       return {
         line: redacted,
-        identity: JSON.stringify({
+        identity: canonicalIdentity({
           ...json,
           ts: undefined,
           sessionId: undefined,
