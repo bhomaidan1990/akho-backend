@@ -52,7 +52,9 @@ export type CapabilityLifecycleResult<T> =
     }
   | {
       ok: false;
+      stage: CapabilityLifecycleStage;
       reason: string;
+      error?: unknown;
       descriptor?: CapabilityDescriptor;
       decision?: PermissionDecision;
       events: CapabilityLifecycleEvent[];
@@ -78,24 +80,26 @@ export async function runCapabilityLifecycle<T>(
     stage: CapabilityLifecycleStage,
     capabilityId: string,
     error: unknown,
-  ): never => {
+    descriptor?: CapabilityDescriptor,
+    decision?: PermissionDecision,
+  ): CapabilityLifecycleResult<T> => {
     const reason = error instanceof Error ? error.message : String(error);
     emit(stage, capabilityId, `failed: ${reason}`);
     emit("observability", capabilityId, `failed: ${reason}`);
-    throw error;
+    return { ok: false, stage, reason, error, descriptor, decision, events };
   };
   let discovered!: readonly CapabilityDescriptor[];
   try {
     discovered = await input.discover();
   } catch (error) {
-    fail("discover", `${input.kind}:${input.name}`, error);
+    return fail("discover", `${input.kind}:${input.name}`, error);
   }
   emit("discover", `${input.kind}:${input.name}`, `${discovered.length} found`);
   let registrations!: ReturnType<CapabilityRegistry["registerAll"]>;
   try {
     registrations = input.registry.registerAll(discovered);
   } catch (error) {
-    fail("register", `${input.kind}:${input.name}`, error);
+    return fail("register", `${input.kind}:${input.name}`, error);
   }
   const rejected = registrations.filter((result) => !result.descriptor);
   emit(
@@ -107,7 +111,7 @@ export async function runCapabilityLifecycle<T>(
   try {
     resolution = input.registry.resolve(input.kind, input.name);
   } catch (error) {
-    fail("resolve", `${input.kind}:${input.name}`, error);
+    return fail("resolve", `${input.kind}:${input.name}`, error);
   }
   emit(
     "resolve",
@@ -119,27 +123,39 @@ export async function runCapabilityLifecycle<T>(
     const reason = `capability ${input.kind} ${input.name} not found or not eligible`;
     emit("select", `${input.kind}:${input.name}`, reason);
     emit("observability", `${input.kind}:${input.name}`, reason);
-    return { ok: false, reason, events };
+    return { ok: false, stage: "select", reason, events };
   }
   emit("select", descriptor.id, descriptor.provenance.source);
-  const decision = decideToolAuthorization(input.authorization);
+  let decision!: PermissionDecision;
+  try {
+    decision = decideToolAuthorization(input.authorization);
+  } catch (error) {
+    return fail("permission", descriptor.id, error, descriptor);
+  }
   emit("permission", descriptor.id, decision.policy);
   const gate = authorizeToolExecution(decision, input.approval);
   if (!gate.allowed) {
     emit("observability", descriptor.id, gate.reason);
-    return { ok: false, reason: gate.reason, descriptor, decision, events };
+    return {
+      ok: false,
+      stage: "permission",
+      reason: gate.reason,
+      descriptor,
+      decision,
+      events,
+    };
   }
   try {
     await input.activate?.(descriptor);
   } catch (error) {
-    fail("activate", descriptor.id, error);
+    return fail("activate", descriptor.id, error, descriptor, decision);
   }
   emit("activate", descriptor.id);
   let value!: T;
   try {
     value = await input.execute(descriptor);
   } catch (error) {
-    fail("execute", descriptor.id, error);
+    return fail("execute", descriptor.id, error, descriptor, decision);
   }
   emit("execute", descriptor.id);
   emit("result", descriptor.id);
