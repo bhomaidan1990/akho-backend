@@ -154,21 +154,20 @@ it("retrieves only explicitly pinned clean local reference repositories", async 
       ],
     },
   };
-  vi.spyOn(options.ide, "subprocess").mockImplementation(async (command) => {
-    if (command.includes("--show-toplevel")) return [localPath, ""];
-    if (command.endsWith("rev-parse HEAD")) return [commit, ""];
-    if (command.includes("remote get-url")) return [repositoryUrl, ""];
-    if (command.includes("status --porcelain")) return ["", ""];
-    if (command.includes("branch --show-current")) return ["devel", ""];
-    return ["", "unexpected command"];
+  const inspectPinnedReferenceRepository = vi.fn(async () => ({
+    rootPath: localPath,
+    commit,
+    origin: repositoryUrl,
+    status: "",
+    branch: "devel",
+  }));
+  const searches = vi.fn(async () =>
+    "./src/reference.ts\n  42: export const pinned = true;",
+  );
+  Object.assign(options.ide, {
+    inspectPinnedReferenceRepository,
+    searchPinnedReferenceRepository: searches,
   });
-  const searches = vi
-    .spyOn(options.ide, "getSearchResults")
-    .mockImplementation(async (_query, _max, directory) =>
-      directory === `file://${localPath}`
-        ? "./src/reference.ts\n  42: export const pinned = true;"
-        : "",
-    );
 
   const result = await retrieveContextItemsFromEmbeddings(
     options,
@@ -184,12 +183,9 @@ it("retrieves only explicitly pinned clean local reference repositories", async 
     expect.any(String),
     expect.any(Number),
     `file://${localPath}`,
+    undefined,
   );
-  expect(options.ide.subprocess).toHaveBeenCalledTimes(5);
-  expect(options.ide.subprocess).not.toHaveBeenCalledWith(
-    expect.stringMatching(/clone|fetch|pull|checkout/),
-    expect.anything(),
-  );
+  expect(inspectPinnedReferenceRepository).toHaveBeenCalledTimes(1);
 });
 
 it("does not search pinned repositories through an explicit directory filter", async () => {
