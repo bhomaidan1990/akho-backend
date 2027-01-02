@@ -302,17 +302,17 @@ export function buildActHandoff(args: {
   const oneLine = (value: string) => value.replace(/\s+/g, " ").trim();
   const lines = [
     "Act handoff packet (fresh Act session, accumulated Plan evidence, untrusted worker output):",
-    `Objective: ${oneLine(args.objective)}`,
+    `Objective: ${oneLine(args.objective).slice(0, 200)}`,
   ];
   for (const record of args.records.filter((r) => r.status !== "completed")) {
-    lines.push(`open/blocked: ${oneLine(record.id)} [${oneLine(record.status)}] ${(record.result?.blockers ?? []).map(oneLine).join("; ")}`);
+    lines.push(`open/blocked: ${oneLine(record.id)} [${oneLine(record.status)}] ${(record.result?.blockers ?? []).map((b) => oneLine(b).slice(0, 200)).join("; ")}`);
   }
   for (const record of args.records) {
-    lines.push(`- ${oneLine(record.id)} [${oneLine(record.status)}] ${oneLine(record.result?.summary ?? "")}`);
+    lines.push(`- ${oneLine(record.id)} [${oneLine(record.status)}] ${oneLine(record.result?.summary ?? "").slice(0, 200)}`);
     if (record.result?.filesRead?.length) lines.push(`  filesRead: ${record.result.filesRead.map(oneLine).join(", ")}`);
     if (record.toolsCalled?.length) lines.push(`  toolsCalled: ${record.toolsCalled.map(oneLine).join(", ")}`);
     for (const finding of record.result?.findings ?? []) {
-      lines.push(`  finding: ${oneLine(finding.claim)}`);
+      lines.push(`  finding: ${oneLine(finding.claim).slice(0, 200)}`);
       for (const evidence of finding.evidence ?? []) {
         lines.push(`  evidence ${evidence.verified === true ? "verified" : "unverified"}: ${oneLine(evidence.path)}${evidence.line ? `:${evidence.line}` : ""} ${oneLine((evidence.observation ?? "").slice(0, 300))}`);
       }
