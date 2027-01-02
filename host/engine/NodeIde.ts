@@ -24,7 +24,7 @@ import type {
   BrowserResult,
 } from "../../internal/contracts/browser.ts";
 
-import { IpcRequestError } from "../ipc/envelope";
+import { IpcRequestError } from "../../shared/contracts/envelope";
 import { getOrCreateInstallationId } from "../security/installationId";
 import {
   executeArgv,

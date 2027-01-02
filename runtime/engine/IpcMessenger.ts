@@ -20,7 +20,7 @@ import {
   PendingRequests,
   stampEnvelope,
   validateEnvelope,
-} from "../ipc/envelope.ts";
+} from "../../shared/contracts/envelope.ts";
 
 export function isContextGrowthSource({ messageType }: Message) {
   return messageType === "llm/compileChat" || messageType === "llm/streamChat";

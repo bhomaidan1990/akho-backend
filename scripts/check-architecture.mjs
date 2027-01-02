@@ -20,6 +20,7 @@ const archDirs = [
   "modules/",
   "runtime/",
   "infrastructure/",
+  "shared/",
 ];
 const isArch = (file) => archDirs.some((dir) => file.startsWith(dir));
 const layer = (file) => {
@@ -28,6 +29,7 @@ const layer = (file) => {
   if (file.startsWith("modules/")) return "modules";
   if (file.startsWith("runtime/")) return "runtime";
   if (file.startsWith("infrastructure/")) return "infrastructure";
+  if (file.startsWith("shared/")) return "shared";
   return "legacy";
 };
 const forbidden = {
@@ -36,6 +38,7 @@ const forbidden = {
   runtime: ["transport", "bootstrap", "modules"],
   infrastructure: ["transport", "bootstrap", "modules", "runtime"],
   bootstrap: [],
+  shared: ["transport", "bootstrap", "modules", "runtime", "infrastructure"],
 };
 const paths = (() => {
   try {

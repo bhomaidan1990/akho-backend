@@ -10,13 +10,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import { MAX_MESSAGE_BYTES } from "../ipc/envelope.ts";
+import { MAX_MESSAGE_BYTES } from "../../shared/contracts/envelope.ts";
 import {
   EngineManager,
   EngineManagerRegistry,
   EngineStoppedError,
-} from "../main/engineManager.ts";
-import type { EngineMessage } from "../../shared/contracts/engineMessage.ts";
+} from "../../runtime/engine/EngineManager.ts";
+import type { EngineMessage } from "../../shared/contracts/envelope.ts";
 
 class FakeChild extends EventEmitter {
   pid = 424242;

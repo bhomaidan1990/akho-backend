@@ -8,7 +8,7 @@ import {
 } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 
-import { workspaceIdForPath } from "../../host/ipc/workspaceId";
+import { workspaceIdForPath } from "../../shared/contracts/workspaceId";
 
 export interface WorkspaceEntry {
   id: string;
