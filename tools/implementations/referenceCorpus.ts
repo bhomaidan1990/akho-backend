@@ -1,5 +1,8 @@
 import type { ToolExtras } from "../..";
-import { resolvePinnedReferenceCorpora } from "../../context/retrieval/referenceCorpora";
+import {
+  referenceIndexDirectory,
+  resolvePinnedReferenceCorpora,
+} from "../../context/retrieval/referenceCorpora";
 import type { ToolImpl } from "./index";
 
 export const refreshReferenceCorpusImpl: ToolImpl = async (
@@ -35,7 +38,11 @@ export const refreshReferenceCorpusImpl: ToolImpl = async (
   await extras.codeBaseIndexer.refreshCodebaseIndex(
     [resolved.indexDirectory],
     { [resolved.indexDirectory]: resolved.indexTag },
-    { localOnly: true, requireIdle: true },
+    {
+      localOnly: true,
+      requireIdle: true,
+      includePaths: resolved.includePaths,
+    },
   );
   const state = extras.codeBaseIndexer.currentIndexingState;
   if (state.status === "failed" || state.status === "disabled") {
@@ -71,7 +78,13 @@ export const refreshReferenceCorpusImpl: ToolImpl = async (
         `Branch: ${resolved.branch}`,
         `License: ${resolved.license}`,
         "Refresh policy: manual",
-        "Only local Git metadata and files were read; no clone, fetch, pull, checkout, or remote request was performed.",
+        resolved.includePaths?.length
+          ? "Allowed paths: " + resolved.includePaths.join(", ")
+          : "Allowed paths: entire pinned checkout",
+        state.warnings?.length
+          ? "Indexing warnings:\\n" + state.warnings.join("\\n")
+          : "",
+        "Only local Git metadata and permitted files were read; no clone, fetch, pull, checkout, or remote request was performed.",
       ].join("\\n"),
     },
   ];
@@ -94,12 +107,10 @@ export const cancelReferenceCorpusRefreshImpl: ToolImpl = async (
   if (!extras.codeBaseIndexer) {
     throw new Error("The codebase indexer is unavailable in this runtime.");
   }
-  const resolution = await resolvePinnedReferenceCorpora(extras.ide, [corpus]);
-  const directory =
-    resolution.ready[0]?.indexDirectory;
+  const directory = referenceIndexDirectory(corpus.localPath);
   if (!directory) {
     throw new Error(
-      `Cannot cancel "${name}" because its local checkout no longer matches the configured pin.`,
+      `Cannot cancel "${name}" because its configured local path is not absolute and safe.`,
     );
   }
   const cancelled =
