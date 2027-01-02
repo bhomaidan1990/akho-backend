@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   SESSION_CHUNK_CHARS,
+  SessionSaveQueue,
   SessionTransfers,
   sessionChunkAt,
   splitSessionJson,
@@ -135,6 +136,40 @@ describe("sessionChunks", () => {
     expect(loads).toBe(1);
     expect(transfers.pendingTransfers).toBe(0);
     expect(() => transfers.loadChunk("t1", "s1", 1, load)).toThrow("expired");
+  });
+
+  it("serializes saves for one session, other sessions run in parallel", async () => {
+    const queue = new SessionSaveQueue();
+    const order: string[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const first = queue.run("s1", async () => {
+      order.push("first-start");
+      await gate;
+      order.push("first-end");
+    });
+    const second = queue.run("s1", async () => order.push("second"));
+    const other = queue.run("s2", async () => order.push("other"));
+    await other;
+    expect(order).toEqual(["first-start", "other"]);
+    release();
+    await Promise.all([first, second]);
+    expect(order).toEqual(["first-start", "other", "first-end", "second"]);
+    expect(queue.pendingSessions).toBe(0);
+  });
+
+  it("keeps a slow transfer alive by activity and prunes orphans on read", () => {
+    let now = 1_000;
+    const transfers = new SessionTransfers({ ttlMs: 100, now: () => now });
+    const full = "x".repeat(SESSION_CHUNK_CHARS);
+    transfers.addChunk("s1", "t1", chunk(0, 3, full));
+    now += 90;
+    transfers.addChunk("s1", "t1", chunk(1, 3, full));
+    now += 90;
+    expect(transfers.pendingTransfers).toBe(1);
+    now += 101;
+    expect(transfers.pendingTransfers).toBe(0);
+    expect(transfers.pendingCharCount).toBe(0);
   });
 
   it("rejects malformed chunks", () => {

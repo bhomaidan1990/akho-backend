@@ -206,7 +206,11 @@ import {
   errorLogLine,
   errorNotice,
 } from "./internal/util/errorReport";
-import { SessionTransfers } from "./internal/util/sessionChunks";
+import {
+  SessionSaveQueue,
+  SessionTransfers,
+} from "./internal/util/sessionChunks";
+import { assessMcpToolArguments } from "./internal/tools/mcpArgumentValidation";
 import { Logger } from "./util/Logger.js";
 import { AgentLifecycle } from "./modules/agents/AgentLifecycle";
 import { AgentRuntime } from "./modules/agents/AgentRuntime";
@@ -494,15 +498,23 @@ export class Core {
       );
     });
 
-    const saveSession = async (session: any) => {
-      const store = await getMemoryStore(this.ide).catch(() => undefined);
-      historyManager.save({ ...session, workspaceKey: store?.workspaceKey });
-      try {
-        settleToolJournal(session);
-      } catch (error) {
-        console.warn("Failed to settle the tool journal", error);
-      }
-    };
+    const sessionSaveQueue = new SessionSaveQueue();
+    const saveSession = async (session: any) =>
+      sessionSaveQueue.run(
+        String(session?.sessionId ?? session?.id ?? ""),
+        async () => {
+          const store = await getMemoryStore(this.ide).catch(() => undefined);
+          historyManager.save({
+            ...session,
+            workspaceKey: store?.workspaceKey,
+          });
+          try {
+            settleToolJournal(session);
+          } catch (error) {
+            console.warn("Failed to settle the tool journal", error);
+          }
+        },
+      );
     on("history/save", async (msg) => {
       await saveSession(msg.data);
     });
@@ -2111,6 +2123,7 @@ export class Core {
       const mcpTool =
         targetTool ?? (tool.uri?.startsWith("mcp://") ? tool : undefined);
       let mcpScope;
+      let mcpValidationStatus;
       let ruleArgs = toolArgs;
       if (mcpTool && toolArgs) {
         const uriParts = mcpTool.uri?.startsWith("mcp://")
@@ -2138,6 +2151,10 @@ export class Core {
             innerArgs = {};
           }
         }
+        mcpValidationStatus = assessMcpToolArguments(
+          mcpTool.function.parameters,
+          innerArgs,
+        ).status;
         ruleArgs = {
           server_id: serverId,
           tool_name: mcpToolName,
@@ -2195,6 +2212,7 @@ export class Core {
           readonly: tool.readonly,
           uri: tool.uri,
           isMcp: Boolean(mcpTool),
+          mcpValidationStatus,
         },
         sessionId && toolArgs
           ? {
