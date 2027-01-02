@@ -371,6 +371,32 @@ describe("local delegation gate and recovery", () => {
     release();
   });
 
+  it("local gate lease expiry fences holder before replacement gap-D", async () => {
+    let fakeNow = 1000;
+    const reservations = new ReservationManager({ leaseMs: 90, now: () => fakeNow });
+    const gate = new LocalDelegationGate(reservations, 1);
+    const first = await gate.acquire("background");
+    expect(first.isCurrent()).toBe(true);
+    let replacementGranted = false;
+    const queued = gate.acquire("background").then((release) => {
+      replacementGranted = true;
+      return release;
+    });
+    await Promise.resolve();
+    expect(replacementGranted).toBe(false);
+    fakeNow += 10000;
+    expect(reservations.expireLeases()).toHaveLength(1);
+    expect(first.signal.aborted).toBe(true);
+    expect(first.isCurrent()).toBe(false);
+    const replacement = await queued;
+    expect(replacementGranted).toBe(true);
+    expect(gate.snapshot().active).toBe(1);
+    expect(first()).toBe(false);
+    expect(gate.snapshot().active).toBe(1);
+    replacement();
+    expect(gate.snapshot().active).toBe(0);
+  });
+
   it("maxConcurrent is consistent for active work and pool capacity", async () => {
     const reservations = new ReservationManager();
     const gate = new LocalDelegationGate(reservations, 2);
