@@ -155,6 +155,31 @@ describe("WorkerJournal (issue 443)", () => {
   });
 });
 
+describe("WorkerJournal appendIfAbsent", () => {
+  test("second claim with same key is not appended and reconcile ignores claims", () => {
+    const journal = tempJournal();
+    const claim = {
+      runId: "run-claim",
+      attempt: 1,
+      type: "dispatch_claim" as const,
+      payload: { idempotencyKey: "k1", planExecution: true },
+    };
+    const present = (events: ReturnType<WorkerJournal["readAll"]>) =>
+      events.some(
+        (event) =>
+          event.type === "dispatch_claim" &&
+          event.payload.idempotencyKey === "k1",
+      );
+    expect(journal.appendIfAbsent(claim, present).appended).toBe(true);
+    const second = journal.appendIfAbsent(claim, present);
+    expect(second.appended).toBe(false);
+    expect(
+      second.events.filter((event) => event.type === "dispatch_claim"),
+    ).toHaveLength(1);
+    expect(reconcileJournal(journal)).toEqual([]);
+  });
+});
+
 describe("WorkerJournal review fixes", () => {
   test("two instances writing concurrently keep unique ordered seq", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "worker-journal-"));
