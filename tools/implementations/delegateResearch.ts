@@ -1270,7 +1270,14 @@ async function delegatePlanImpl(
   });
   const runner = async (args: Parameters<typeof delegatedRunner>[0]) => {
     const prompt = await prefetchTaskEvidence(
-      extras.ide,
+      {
+        config: extras.config,
+        embeddingsProvider: extras.config.selectedModelByRole.embed,
+        reranker: extras.config.selectedModelByRole.rerank,
+        llm: extras.llm,
+        ide: extras.ide,
+        fetch: extras.fetch,
+      },
       args.prompt,
       args.subtask.budget.contextTokens,
     );
