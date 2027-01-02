@@ -34,14 +34,61 @@ describe("worker lifecycle transitions", () => {
     expect(canTransitionWorker("verifying", "completed")).toBe(true);
     expect(canTransitionWorker("running", "unknown")).toBe(true);
     expect(canTransitionWorker("unknown", "completed")).toBe(false);
-    const evidence = (attemptId: string, externalTaskId: string) => ({ taskId: "t1", attemptId, externalTaskId, result: { status: "completed", taskId: "t1", attemptId, provenance: { source: "local-swarm-mcp", attemptId, externalTaskId } } });
-    expect(canTransitionWorker("unknown", "completed", { expectedAttemptId: "a1", expectedExternalTaskId: "ext-1", accepted: true } as never)).toBe(false);
-    expect(canTransitionWorker("unknown", "completed", { expectedAttemptId: "", expectedExternalTaskId: "", evidence: evidence("a1", "ext-1") })).toBe(false);
-    expect(canTransitionWorker("unknown", "completed", { expectedAttemptId: "a1", expectedExternalTaskId: "ext-1", evidence: evidence("a1", "ext-1") })).toBe(true);
-    expect(canTransitionWorker("unknown", "completed", { expectedAttemptId: "a1", expectedExternalTaskId: "ext-1", evidence: evidence("stale", "ext-1") })).toBe(false);
-    expect(canTransitionWorker("unknown", "completed", { expectedAttemptId: "a1", expectedExternalTaskId: "ext-1", evidence: evidence("a1", "ext-stale") })).toBe(false);
-    const forged = evidence("a1", "ext-1"); forged.result.provenance.externalTaskId = "ext-forged";
-    expect(canTransitionWorker("unknown", "completed", { expectedAttemptId: "a1", expectedExternalTaskId: "ext-1", evidence: forged })).toBe(false);
+    const evidence = (attemptId: string, externalTaskId: string) => ({
+      taskId: "t1",
+      attemptId,
+      externalTaskId,
+      result: {
+        status: "completed",
+        taskId: "t1",
+        attemptId,
+        provenance: { source: "local-swarm-mcp", attemptId, externalTaskId },
+      },
+    });
+    expect(
+      canTransitionWorker("unknown", "completed", {
+        expectedAttemptId: "a1",
+        expectedExternalTaskId: "ext-1",
+        accepted: true,
+      } as never),
+    ).toBe(false);
+    expect(
+      canTransitionWorker("unknown", "completed", {
+        expectedAttemptId: "",
+        expectedExternalTaskId: "",
+        evidence: evidence("a1", "ext-1"),
+      }),
+    ).toBe(false);
+    expect(
+      canTransitionWorker("unknown", "completed", {
+        expectedAttemptId: "a1",
+        expectedExternalTaskId: "ext-1",
+        evidence: evidence("a1", "ext-1"),
+      }),
+    ).toBe(true);
+    expect(
+      canTransitionWorker("unknown", "completed", {
+        expectedAttemptId: "a1",
+        expectedExternalTaskId: "ext-1",
+        evidence: evidence("stale", "ext-1"),
+      }),
+    ).toBe(false);
+    expect(
+      canTransitionWorker("unknown", "completed", {
+        expectedAttemptId: "a1",
+        expectedExternalTaskId: "ext-1",
+        evidence: evidence("a1", "ext-stale"),
+      }),
+    ).toBe(false);
+    const forged = evidence("a1", "ext-1");
+    forged.result.provenance.externalTaskId = "ext-forged";
+    expect(
+      canTransitionWorker("unknown", "completed", {
+        expectedAttemptId: "a1",
+        expectedExternalTaskId: "ext-1",
+        evidence: forged,
+      }),
+    ).toBe(false);
     expect(canTransitionWorker("unknown", "running")).toBe(false);
     expect(canTransitionWorker("unknown", "queued")).toBe(false);
   });
@@ -74,17 +121,52 @@ describe("unknown completion verification", () => {
     expect(canTransitionWorker("unknown", "completed")).toBe(false);
     expect(() => transitionWorker("unknown", "completed")).toThrow();
     const attemptId = deriveAttemptId("run", "w1", 1);
-    const verification = { expectedAttemptId: attemptId, expectedExternalTaskId: "ext-1", evidence: { taskId: "w1", attemptId, externalTaskId: "ext-1", result: { status: "completed", taskId: "w1", attemptId, provenance: { source: "local-swarm-mcp", attemptId, externalTaskId: "ext-1" } } } };
-    expect(canTransitionWorker("unknown", "completed", verification)).toBe(true);
-    expect(canTransitionWorker("unknown", "completed", { ...verification, expectedExternalTaskId: "ext-2" })).toBe(false);
+    const verification = {
+      expectedAttemptId: attemptId,
+      expectedExternalTaskId: "ext-1",
+      evidence: {
+        taskId: "w1",
+        attemptId,
+        externalTaskId: "ext-1",
+        result: {
+          status: "completed",
+          taskId: "w1",
+          attemptId,
+          provenance: {
+            source: "local-swarm-mcp",
+            attemptId,
+            externalTaskId: "ext-1",
+          },
+        },
+      },
+    };
+    expect(canTransitionWorker("unknown", "completed", verification)).toBe(
+      true,
+    );
+    expect(
+      canTransitionWorker("unknown", "completed", {
+        ...verification,
+        expectedExternalTaskId: "ext-2",
+      }),
+    ).toBe(false);
   });
 });
 
 describe("attempt identity stamping gap-A", () => {
   it("never restamps stale identity into the current attempt", () => {
-    const worker: any = { workerId: "new-id", attempt: 1, attemptId: deriveRepairAttemptId("old-run", "old-id", 1, 2), result: { taskId: "old-id", attemptId: deriveRepairAttemptId("old-run", "old-id", 1, 2) } };
+    const worker: any = {
+      workerId: "new-id",
+      attempt: 1,
+      attemptId: deriveRepairAttemptId("old-run", "old-id", 1, 2),
+      result: {
+        taskId: "old-id",
+        attemptId: deriveRepairAttemptId("old-run", "old-id", 1, 2),
+      },
+    };
     stampWorkerAttempt(worker, "new-run", 2);
-    expect(worker.attemptId).toBe(deriveRepairAttemptId("old-run", "old-id", 1, 2));
+    expect(worker.attemptId).toBe(
+      deriveRepairAttemptId("old-run", "old-id", 1, 2),
+    );
     expect(worker.result.attemptId).toBe(worker.attemptId);
     expect(worker.result.taskId).toBe("old-id");
   });
@@ -99,17 +181,36 @@ describe("attempt identity stamping gap-A", () => {
 
 describe("attempt identity strict parsing", () => {
   it("rejects malformed, unescaped colon, zero and non-canonical ids", () => {
-    for (const bad of ["attempt:run:extra:w1:1", "attempt:run:w1:0", "attempt:run:w1:01", "attempt:run:w1:1:repair:0", "attempt::w1:1", "bogus"]) {
+    for (const bad of [
+      "attempt:run:extra:w1:1",
+      "attempt:run:w1:0",
+      "attempt:run:w1:01",
+      "attempt:run:w1:1:repair:0",
+      "attempt::w1:1",
+      "bogus",
+    ]) {
       expect(parseAttemptId(bad)).toBeUndefined();
-      const worker: any = { workerId: "w1", attemptId: bad, result: { taskId: "w1" } };
+      const worker: any = {
+        workerId: "w1",
+        attemptId: bad,
+        result: { taskId: "w1" },
+      };
       stampWorkerAttempt(worker, "run", 1);
       expect(worker.runId).toBeUndefined();
       expect(worker.result.attemptId).toBeUndefined();
     }
-    expect(parseAttemptId(deriveRepairAttemptId("run:1", "w:1", 2, 3))).toEqual({ runId: "run:1", workerId: "w:1", attempt: 2, repairTurn: 3 });
+    expect(parseAttemptId(deriveRepairAttemptId("run:1", "w:1", 2, 3))).toEqual(
+      { runId: "run:1", workerId: "w:1", attempt: 2, repairTurn: 3 },
+    );
   });
   it("never stamps over mismatched result identity", () => {
-    const worker: any = { workerId: "w1", result: { taskId: "other", attemptId: deriveAttemptId("run", "other", 1) } };
+    const worker: any = {
+      workerId: "w1",
+      result: {
+        taskId: "other",
+        attemptId: deriveAttemptId("run", "other", 1),
+      },
+    };
     stampWorkerAttempt(worker, "run", 1);
     expect(worker.attemptId).toBeUndefined();
     expect(worker.result.taskId).toBe("other");
@@ -345,7 +446,6 @@ describe("parseWorkerResult caps", () => {
   });
 });
 
-
 describe("normalizeProseWorkerResult salvage", () => {
   it("salvages claim and reason values from malformed printed JSON", () => {
     const result = normalizeProseWorkerResult(
@@ -406,8 +506,7 @@ describe("fleet provenance and tailscale blockers in snapshots", () => {
       endpointId: "ssh:gpu-box:ollama:http%3A%2F%2F127.0.0.1%3A18100",
       deviceId: "gpu0",
       modelId: "model-a",
-      modelIdentityId:
-        "model:v1:llamarack:ssh:gpu-box:model-a",
+      modelIdentityId: "model:v1:llamarack:ssh:gpu-box:model-a",
       modelTitle: "model-a",
       task: "Trace a fully",
       status: "blocked",
@@ -459,8 +558,7 @@ describe("fleet provenance and tailscale blockers in snapshots", () => {
       origin: "ssh",
       deviceId: "gpu0",
       modelId: "model-a",
-      modelIdentityId:
-        "model:v1:llamarack:ssh:gpu-box:model-a",
+      modelIdentityId: "model:v1:llamarack:ssh:gpu-box:model-a",
       task: "Trace a fully",
       status: "blocked",
       blocker: "evidence unavailable",
@@ -668,19 +766,139 @@ describe("#131 lifecycle and trim", () => {
     expect(canTransitionWorker("unknown", "completed")).toBe(false);
   });
   it("records truncated findings explicitly", () => {
-    const result = capWorkerResult({ schemaVersion: 1, status: "completed", summary: "s", filesRead: [], blockers: [], findings: Array.from({length: 12}, (_, i) => ({ claim: "c".repeat(600), evidence: [{ path: `f${i}.ts`, line: 1, observation: "o".repeat(400), verified: true }] })) } as never);
+    const result = capWorkerResult({
+      schemaVersion: 1,
+      status: "completed",
+      summary: "s",
+      filesRead: [],
+      blockers: [],
+      findings: Array.from({ length: 12 }, (_, i) => ({
+        claim: "c".repeat(600),
+        evidence: [
+          {
+            path: `f${i}.ts`,
+            line: 1,
+            observation: "o".repeat(400),
+            verified: true,
+          },
+        ],
+      })),
+    } as never);
     expect(result.truncated).toBe(true);
     expect(result.truncatedFindings).toBeGreaterThan(0);
-    expect(result.findings.some((f) => f.evidence.some((e) => e.verified))).toBe(true);
+    expect(
+      result.findings.some((f) => f.evidence.some((e) => e.verified)),
+    ).toBe(true);
   });
   it("initial finding cap prefers verified and records dropped count", () => {
     const findings = [
-      ...Array.from({ length: 12 }, (_, i) => ({ claim: `unverified ${i}`, evidence: [{ path: `u${i}.ts`, observation: "o", verified: false }] })),
-      { claim: "verified last", evidence: [{ path: "v.ts", observation: "o", verified: true }] },
+      ...Array.from({ length: 12 }, (_, i) => ({
+        claim: `unverified ${i}`,
+        evidence: [{ path: `u${i}.ts`, observation: "o", verified: false }],
+      })),
+      {
+        claim: "verified last",
+        evidence: [{ path: "v.ts", observation: "o", verified: true }],
+      },
     ];
-    const result = capWorkerResult({ schemaVersion: 1, status: "completed", summary: "s", filesRead: [], blockers: [], findings } as never);
+    const result = capWorkerResult({
+      schemaVersion: 1,
+      status: "completed",
+      summary: "s",
+      filesRead: [],
+      blockers: [],
+      findings,
+    } as never);
     expect(result.findings.some((f) => f.claim === "verified last")).toBe(true);
     expect(result.truncated).toBe(true);
     expect(result.truncatedFindings).toBe(1);
+  });
+});
+
+describe("#131/#133 contracts context proof", () => {
+  it("unknown recovery rejects partial, blocked, and unprovenanced evidence", () => {
+    const base = { expectedAttemptId: "a1", expectedExternalTaskId: "ext-1" };
+    const evidence = (result: {
+      status: string;
+      taskId?: string;
+      attemptId?: string;
+      provenance?: {
+        source?: string;
+        attemptId?: string;
+        externalTaskId?: string;
+      };
+    }) => ({
+      taskId: "t1",
+      attemptId: "a1",
+      externalTaskId: "ext-1",
+      result,
+    });
+    const good = {
+      status: "completed",
+      taskId: "t1",
+      attemptId: "a1",
+      provenance: {
+        source: "local-swarm-mcp",
+        attemptId: "a1",
+        externalTaskId: "ext-1",
+      },
+    };
+    expect(
+      canTransitionWorker("unknown", "completed", {
+        ...base,
+        evidence: evidence(good),
+      }),
+    ).toBe(true);
+    expect(
+      canTransitionWorker("unknown", "completed", {
+        ...base,
+        evidence: evidence({ ...good, status: "partial" }),
+      }),
+    ).toBe(false);
+    expect(
+      canTransitionWorker("unknown", "completed", {
+        ...base,
+        evidence: evidence({ ...good, status: "blocked" }),
+      }),
+    ).toBe(false);
+    expect(
+      canTransitionWorker("unknown", "completed", {
+        ...base,
+        evidence: evidence({
+          status: "completed",
+          taskId: "t1",
+          attemptId: "a1",
+        }),
+      }),
+    ).toBe(false);
+    expect(
+      canTransitionWorker("unknown", "completed", {
+        ...base,
+        evidence: evidence({ ...good, taskId: "other" }),
+      }),
+    ).toBe(false);
+  });
+  it("cap records truncation when evidence, files, or blockers are sliced", () => {
+    const result = capWorkerResult({
+      schemaVersion: 1,
+      status: "completed",
+      summary: "s",
+      findings: [
+        {
+          claim: "c",
+          evidence: Array.from({ length: 8 }, (_, i) => ({
+            path: `f${i}.ts`,
+            observation: "o",
+            verified: i === 7,
+          })),
+        },
+      ],
+      filesRead: Array.from({ length: 45 }, (_, i) => `f${i}.ts`),
+      blockers: Array.from({ length: 10 }, (_, i) => `b${i}`),
+    } as never);
+    expect(result.truncated).toBe(true);
+    expect(result.findings[0].evidence.some((e) => e.verified)).toBe(true);
+    expect(result.filesRead).toHaveLength(RESULT_CAPS.maxFilesRead);
+    expect(result.blockers).toHaveLength(RESULT_CAPS.maxBlockers);
   });
 });

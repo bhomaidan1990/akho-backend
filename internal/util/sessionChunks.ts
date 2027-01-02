@@ -26,21 +26,41 @@ export function splitSessionJson(serialized: string): SessionChunk[] {
   const count = Math.max(1, Math.ceil(serialized.length / SESSION_CHUNK_CHARS));
   const totalChecksum = sessionChecksum(serialized);
   return Array.from({ length: count }, (_, index) => {
-    const data = serialized.slice(index * SESSION_CHUNK_CHARS, (index + 1) * SESSION_CHUNK_CHARS);
-    return { index, count, data, checksum: sessionChecksum(data), totalChecksum };
+    const data = serialized.slice(
+      index * SESSION_CHUNK_CHARS,
+      (index + 1) * SESSION_CHUNK_CHARS,
+    );
+    return {
+      index,
+      count,
+      data,
+      checksum: sessionChecksum(data),
+      totalChecksum,
+    };
   });
 }
 
 export function sessionChunkAt(
   serialized: string,
   index: number,
+  totalChecksum?: string,
 ): SessionChunk & { total: number } {
   const count = Math.max(1, Math.ceil(serialized.length / SESSION_CHUNK_CHARS));
   if (!Number.isInteger(index) || index < 0 || index >= count) {
     throw new Error(`Invalid session chunk index ${index}`);
   }
-  const data = serialized.slice(index * SESSION_CHUNK_CHARS, (index + 1) * SESSION_CHUNK_CHARS);
-  return { index, count, data, checksum: sessionChecksum(data), total: serialized.length };
+  const data = serialized.slice(
+    index * SESSION_CHUNK_CHARS,
+    (index + 1) * SESSION_CHUNK_CHARS,
+  );
+  return {
+    index,
+    count,
+    data,
+    checksum: sessionChecksum(data),
+    ...(totalChecksum ? { totalChecksum } : {}),
+    total: serialized.length,
+  };
 }
 
 interface SaveTransfer {
@@ -55,6 +75,7 @@ interface SaveTransfer {
 interface LoadTransfer {
   sessionId: string;
   serialized: string;
+  totalChecksum: string;
   updatedAt: number;
 }
 
@@ -120,7 +141,12 @@ export class SessionTransfers {
     ) {
       throw new Error("Invalid session chunk");
     }
-    if ((chunk.checksum !== undefined && chunk.checksum !== sessionChecksum(chunk.data)) || (chunk.totalChecksum !== undefined && !/^[0-9a-f]{16}$/.test(chunk.totalChecksum))) {
+    if (
+      (chunk.checksum !== undefined &&
+        chunk.checksum !== sessionChecksum(chunk.data)) ||
+      (chunk.totalChecksum !== undefined &&
+        !/^[0-9a-f]{16}$/.test(chunk.totalChecksum))
+    ) {
       throw new Error("Session chunk checksum mismatch");
     }
     this.pruneExpired();
@@ -128,7 +154,12 @@ export class SessionTransfers {
     if (entry && entry.sessionId !== sessionId) {
       throw new Error("Session chunk transfer belongs to another session");
     }
-    if (entry && chunk.totalChecksum && entry.totalChecksum && entry.totalChecksum !== chunk.totalChecksum) {
+    if (
+      entry &&
+      chunk.totalChecksum &&
+      entry.totalChecksum &&
+      entry.totalChecksum !== chunk.totalChecksum
+    ) {
       this.releaseSave(transferId);
       throw new Error("Session chunk checksum mismatch");
     }
@@ -175,7 +206,10 @@ export class SessionTransfers {
     const serialized = Array.from({ length: entry.count }, (_, i) =>
       entry!.parts.get(i),
     ).join("");
-    if (entry.totalChecksum && entry.totalChecksum !== sessionChecksum(serialized)) {
+    if (
+      entry.totalChecksum &&
+      entry.totalChecksum !== sessionChecksum(serialized)
+    ) {
       this.releaseSave(transferId);
       throw new Error("Session chunk checksum mismatch");
     }
@@ -225,12 +259,17 @@ export class SessionTransfers {
           "Session transfer memory limit reached; try loading again shortly",
         );
       }
-      entry = { sessionId, serialized, updatedAt: this.now() };
+      entry = {
+        sessionId,
+        serialized,
+        totalChecksum: sessionChecksum(serialized),
+        updatedAt: this.now(),
+      };
       this.loads.set(transferId, entry);
       this.pendingChars += serialized.length;
     }
     entry.updatedAt = this.now();
-    const part = sessionChunkAt(entry.serialized, index);
+    const part = sessionChunkAt(entry.serialized, index, entry.totalChecksum);
     if (index === part.count - 1) {
       this.releaseLoad(transferId);
     }

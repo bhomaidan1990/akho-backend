@@ -218,3 +218,80 @@ describe("summarizeOldToolOutputs", () => {
     expect(result.messages[0]).toBe(messages[0]);
   });
 });
+
+describe("#133 auto-compact estimate and evidence budget", () => {
+  const settings = resolveAutoCompactSettings(undefined);
+  it("current estimate wins over stale stored percentage", () => {
+    expect(
+      shouldAutoCompact({
+        contextPercentage: 0.1,
+        settings,
+        historyLength: 20,
+        messagesSinceSummary: 20,
+        estimatedTokens: 9500,
+        effectiveWindowTokens: 10000,
+      }),
+    ).toBe(true);
+    expect(
+      shouldAutoCompact({
+        contextPercentage: 0.99,
+        settings,
+        historyLength: 20,
+        messagesSinceSummary: 20,
+        estimatedTokens: 1000,
+        effectiveWindowTokens: 10000,
+      }),
+    ).toBe(false);
+  });
+  it("invalid estimates never compact and fall back to stored percentage", () => {
+    expect(
+      shouldAutoCompact({
+        contextPercentage: undefined,
+        settings,
+        historyLength: 20,
+        messagesSinceSummary: 20,
+        estimatedTokens: Number.NaN,
+        effectiveWindowTokens: 10000,
+      }),
+    ).toBe(false);
+    expect(
+      shouldAutoCompact({
+        contextPercentage: undefined,
+        settings,
+        historyLength: 20,
+        messagesSinceSummary: 20,
+        estimatedTokens: -5,
+        effectiveWindowTokens: 10000,
+      }),
+    ).toBe(false);
+    expect(
+      shouldAutoCompact({
+        contextPercentage: 0.9,
+        settings,
+        historyLength: 20,
+        messagesSinceSummary: 20,
+        estimatedTokens: Number.NaN,
+        effectiveWindowTokens: 10000,
+      }),
+    ).toBe(true);
+  });
+  it("summarized tool output fits the explicit char and token budget", () => {
+    const text = Array.from(
+      { length: 200 },
+      (_, i) => `line ${i} ${"x".repeat(40)}`,
+    ).join("\n");
+    for (const maxChars of [300, 600, 1200]) {
+      const out = summarizeToolOutputText(text, maxChars);
+      expect(out.length).toBeLessThanOrEqual(maxChars);
+      expect(out).toContain("re-expand");
+    }
+    const messages = Array.from({ length: 6 }, (_, i) => ({
+      role: "tool",
+      content: text,
+      toolCallId: `t${i}`,
+    })) as ChatMessage[];
+    const result = summarizeOldToolOutputs(messages, { maxTokens: 75 });
+    for (const m of result.messages)
+      expect((m.content as string).length).toBeLessThanOrEqual(300);
+  });
+});
