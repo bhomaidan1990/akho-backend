@@ -213,6 +213,7 @@ function isReferenceItem(item: ContextItem): boolean {
 function workspaceEvidenceGroups(
   item: ContextItem,
   directory: string,
+  allowLiveSearch: boolean,
 ): SearchGroup[] {
   if (item.hidden || isReferenceItem(item)) return [];
   const rootPath = localPath(directory);
@@ -233,7 +234,7 @@ function workspaceEvidenceGroups(
     return group ? [group] : [];
   }
 
-  if (item.name !== "Live code search") return [];
+  if (item.name !== "Live code search" || !allowLiveSearch) return [];
   const content = item.content.replace(
     /^Live keyword matches(?: \(truncated\))?:\n/,
     "",
@@ -556,9 +557,10 @@ async function repositoryEvidence(
   workspace: WorkspaceIdentity,
   items: ContextItem[],
   ide: IDE,
+  allowLiveSearch: boolean,
 ): Promise<RepositoryEvidence | undefined> {
   const groups = items.flatMap((item) =>
-    workspaceEvidenceGroups(item, workspace.directory),
+    workspaceEvidenceGroups(item, workspace.directory, allowLiveSearch),
   );
   return verifyRepositoryGroups(
     "workspace",
@@ -619,7 +621,12 @@ export async function prefetchTaskEvidence(
   const sources: RepositoryEvidence[] = [];
   for (const workspace of workspaceIdentities) {
     if (!workspace) continue;
-    const evidence = await repositoryEvidence(workspace, items, extras.ide).catch(
+    const evidence = await repositoryEvidence(
+      workspace,
+      items,
+      extras.ide,
+      workspaceIdentities.length === 1,
+    ).catch(
       () => undefined,
     );
     if (evidence) sources.push(evidence);
