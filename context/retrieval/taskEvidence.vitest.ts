@@ -213,4 +213,35 @@ describe("task-scoped evidence prefetch", () => {
     const prompt = "Inspect worker dispatch evidence.";
     expect(await prefetchTaskEvidence(extras, prompt, 8_000, retrieve)).toBe(prompt);
   });
+
+  it("preserves line citations from Akho's live-search fallback when indexing is disabled", async () => {
+    const extras = createExtras();
+    const retrieve = retrieverFor({
+      "/work/akho-backend": [
+        {
+          name: "Live code search",
+          description: "Keyword matches in workspace files",
+          content:
+            "Live keyword matches:\\n./src/worker.ts\\n  7: recoverLease();\\n  9: releaseLease();",
+        } as ContextItem,
+      ],
+    });
+    const result = await prefetchTaskEvidence(
+      extras,
+      "Inspect worker lease recovery.",
+      8_000,
+      retrieve,
+    );
+    expect(result).toContain("src/worker.ts:7-9");
+    expect(result).toContain("recoverLease()");
+  });
+
+  it("caps individual query tokens and total query size", () => {
+    const oversized = "x".repeat(1_000);
+    const query = buildTaskEvidenceQuery(
+      "worker recovery " + oversized + " ".repeat(1) + "dispatch",
+    );
+    expect(query).not.toContain(oversized);
+    expect(query.length).toBeLessThanOrEqual(320);
+  });
 });
