@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import type { WorkerRunSnapshot } from "../internal/subagents/workerResult";
 import {
   deriveAttemptId,
+  stampWorkerAttempt,
   emptyWorkerResult,
   TERMINAL_WORKER_STATUSES,
 } from "../internal/subagents/workerResult";
@@ -271,7 +272,7 @@ export class AsyncRunRegistry {
         const before = previous.get(worker.workerId);
         return before && TERMINAL_WORKER_STATUSES.has(before.status)
           ? before
-          : { ...worker, attempt: entry.ref.attempt, attemptId: worker.attemptId ?? deriveAttemptId(snapshot.runId, worker.workerId, entry.ref.attempt) };
+          : stampWorkerAttempt(structuredClone(worker), snapshot.runId, entry.ref.attempt, worker.attemptId);
       });
     for (const workerId of entry.ref.workerIds) {
       const before = previous.get(workerId);

@@ -1219,6 +1219,7 @@ function parseFleet(value: unknown): WorkerFleetProvenance | undefined {
   }
   return workerFleetProvenance({
     agentId: raw.agentId,
+    attemptId: typeof raw.attemptId === "string" ? raw.attemptId : undefined,
     task: raw.task,
     status: (typeof raw.status === "string" ? raw.status : "queued") as never,
     machine: typeof raw.machine === "string" ? raw.machine : undefined,

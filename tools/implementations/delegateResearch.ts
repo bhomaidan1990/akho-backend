@@ -27,6 +27,7 @@ import {
 import {
   capTotalResults,
   clampMaxWorkers,
+  deriveAttemptId,
   deriveRepairAttemptId,
   emptyWorkerResult,
   workerFleetProvenance,
@@ -1029,6 +1030,7 @@ function uncertainPlanItems(
           workerId: task.id,
           subtaskId: task.id,
           attempt: 1,
+          attemptId: deriveAttemptId(runId, task.id, 1),
           runId,
           title: task.objective.slice(0, 80) || task.id,
           status: "blocked",
@@ -1482,6 +1484,7 @@ async function delegatePlanImplInner(
             workerId: task.id,
             subtaskId: task.id,
             attempt: 1,
+            attemptId: deriveAttemptId(fallbackRunId, task.id, 1),
             runId: fallbackRunId,
             title: task.objective.slice(0, 80) || task.id,
             status: "blocked",

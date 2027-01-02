@@ -8,6 +8,7 @@ import {
   capTotalResults,
   clampMaxWorkers,
   deriveAttemptId,
+  stampWorkerAttempt,
   emptyWorkerResult,
   extractJsonObject,
   normalizeProseWorkerResult,
@@ -1204,17 +1205,13 @@ export class SubagentOrchestrator {
 
   private emit(snapshot: WorkerRunSnapshot): void {
     for (const worker of snapshot.workers) {
-      worker.attempt = this.deps.attempt ?? worker.attempt ?? 1;
-      worker.attemptId = this.deps.attemptId ?? worker.attemptId ?? deriveAttemptId(snapshot.runId, worker.workerId, worker.attempt);
-      worker.runId = snapshot.runId;
-      if (worker.result) {
-        Object.assign(worker.result, { taskId: (worker.result as { taskId?: string }).taskId ?? worker.workerId, attemptId: worker.attemptId });
-      }
+      stampWorkerAttempt(worker, snapshot.runId, this.deps.attempt ?? worker.attempt ?? 1, this.deps.attemptId);
     }
     for (const worker of snapshot.workers) {
       if (!worker.fleet) continue;
       worker.fleet = workerFleetProvenance({
         agentId: worker.fleet.agentId,
+        attemptId: worker.attemptId,
         task: worker.fleet.task,
         status: worker.status,
         machine: worker.fleet.machine,
