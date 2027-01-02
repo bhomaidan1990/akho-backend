@@ -53,6 +53,14 @@ describe("MultiMachineInferenceRegistry", () => {
     expect(reset.route({ priority: "background", idempotent: true }, now)).toBeUndefined();
     reset.setQualificationArtifact(undefined);
     expect(reset.route({ priority: "background", idempotent: true }, now)?.endpoint.id).toBe("unknown");
+    const scoped = new MultiMachineInferenceRegistry();
+    scoped.setQualificationArtifact({ generatedAt: now, results: [] });
+    scoped.upsert({ ...ep("unknown", 0, 1), models: [{ id: "m", contextTokens: 32768 }] } as never);
+    expect(scoped.route({ priority: "background", idempotent: true, endpointId: "unknown", explicitQualificationOverride: true }, now)?.endpoint.id).toBe("unknown");
+    expect(scoped.route({ priority: "background", idempotent: true, endpointId: "unknown" }, now)).toBeUndefined();
+    const expiredRestart = new MultiMachineInferenceRegistry();
+    expiredRestart.upsert({ ...ep("expired", 0, 1), models: [{ id: "m", contextTokens: 32768, qualification: "qualified", qualificationExpiresAt: now - 1 }] } as never);
+    expect(expiredRestart.route({ priority: "background", idempotent: true }, now)).toBeUndefined();
     const nan = new MultiMachineInferenceRegistry();
     nan.upsert({ ...ep("nan", 0, 1), lastHeartbeat: Number.NaN, models: [{ id: "m", contextTokens: 32768, qualification: "qualified" }] } as never);
     expect(nan.route({ priority: "background", idempotent: true }, now)).toBeUndefined();
