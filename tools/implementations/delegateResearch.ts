@@ -2291,6 +2291,7 @@ async function delegatePlanImplInner(
   let executionError: string | undefined;
   try {
     result = await executeSequentialPlan({
+    runId,
     enabled: true,
     planInput: validation.plan,
     limits: planLimits,
