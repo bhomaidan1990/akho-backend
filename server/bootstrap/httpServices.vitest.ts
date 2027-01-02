@@ -1,4 +1,5 @@
 import { createServer, request } from "node:http";
+import { connect } from "node:net";
 import { describe, expect, it } from "vitest";
 
 import { createHttpHandler } from "./httpServices";
@@ -107,6 +108,35 @@ describe("http pipeline", () => {
         headers: { host: "localhost" },
       });
       expect(noPort.status).toBe(403);
+    });
+  });
+
+  it("raw HTTP malformed Host authorities are rejected", async () => {
+    await withServer(async (port) => {
+      const raw = (host: string) =>
+        new Promise<string>((resolve, reject) => {
+          const socket = connect(port, "127.0.0.1", () => {
+            socket.end(
+              `GET /healthz HTTP/1.1\r\nHost: ${host}\r\nConnection: close\r\n\r\n`,
+            );
+          });
+          let text = "";
+          socket.on("data", (chunk) => (text += chunk));
+          socket.on("end", () => resolve(text));
+          socket.on("error", reject);
+        });
+      expect(await raw(`127.0.0.1:${port}`)).toContain("200");
+      for (const host of [
+        `evil@127.0.0.1:${port}`,
+        `127.0.0.1:${port}/path`,
+        `127.0.0.1:${port}?x=1`,
+        `[::1]:${port + 1}`,
+        `127.0.0.1:${port + 1}`,
+      ]) {
+        const response = await raw(host);
+        expect(response, host).toMatch(/HTTP\/1\.1 (400|403)/);
+      }
+      expect(await raw(`[::1]:${port}`)).toContain("200");
     });
   });
 
