@@ -111,6 +111,7 @@ export class CodebaseIndexer {
     promise: Promise<void>;
     paths: string[];
     branchOverrides?: Record<string, string>;
+    options?: { localOnly?: boolean; includePaths?: string[] };
   } | null = null;
   private queuedRefresh: {
     paths: string[];
@@ -985,6 +986,7 @@ export class CodebaseIndexer {
     run: (signal: AbortSignal) => Promise<void>,
     paths: string[] = [],
     branchOverrides?: Record<string, string>,
+    options?: { localOnly?: boolean; includePaths?: string[] },
   ): Promise<void> {
     const controller = new AbortController();
     this.indexingCancellationController = controller;
@@ -1011,6 +1013,7 @@ export class CodebaseIndexer {
               ),
             queued.paths,
             queued.branchOverrides,
+            queued.options,
           ).then(queued.resolve, queued.reject);
         }
       }
@@ -1020,6 +1023,7 @@ export class CodebaseIndexer {
       promise,
       paths: [...paths],
       branchOverrides,
+      options,
     };
     return promise;
   }
@@ -1031,6 +1035,7 @@ export class CodebaseIndexer {
   public cancelCodebaseIndexRefresh(
     paths?: string[],
     expectedBranchOverrides?: Record<string, string>,
+    expectedOptions?: { localOnly?: boolean },
   ): boolean {
     if (!paths?.length) {
       const active = this.activeRun;
@@ -1048,6 +1053,14 @@ export class CodebaseIndexer {
     ) =>
       !expected ||
       Object.entries(expected).every(([path, tag]) => overrides?.[path] === tag);
+    const matchesOptions = (
+      options: { localOnly?: boolean; includePaths?: string[] } | undefined,
+      expected: { localOnly?: boolean } | undefined,
+    ) =>
+      !expected ||
+      Object.entries(expected).every(
+        ([key, value]) => options?.[key as "localOnly"] === value,
+      );
     let cancelled = false;
     if (
       this.queuedRefresh &&
@@ -1055,7 +1068,8 @@ export class CodebaseIndexer {
       matchesIdentity(
         this.queuedRefresh.branchOverrides,
         expectedBranchOverrides,
-      )
+      ) &&
+      matchesOptions(this.queuedRefresh.options, expectedOptions)
     ) {
       this.queuedRefresh.resolve();
       this.queuedRefresh = null;
@@ -1065,7 +1079,8 @@ export class CodebaseIndexer {
     if (
       active &&
       active.paths.some((path) => targets.has(path)) &&
-      matchesIdentity(active.branchOverrides, expectedBranchOverrides)
+      matchesIdentity(active.branchOverrides, expectedBranchOverrides) &&
+      matchesOptions(active.options, expectedOptions)
     ) {
       active.controller.abort();
       cancelled = true;
@@ -1093,6 +1108,7 @@ export class CodebaseIndexer {
           ),
         paths,
         branchOverrides,
+        options,
       );
     }
     if (options?.requireIdle) {
