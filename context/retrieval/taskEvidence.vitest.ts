@@ -222,7 +222,7 @@ describe("task-scoped evidence prefetch", () => {
           name: "Live code search",
           description: "Keyword matches in workspace files",
           content:
-            "Live keyword matches:\\n./src/worker.ts\\n  7: recoverLease();\\n  9: releaseLease();",
+            "Live keyword matches:\n./src/worker.ts\n  7: recoverLease();\n  9: releaseLease();",
         } as ContextItem,
       ],
     });
