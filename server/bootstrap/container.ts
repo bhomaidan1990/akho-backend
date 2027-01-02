@@ -397,23 +397,55 @@ export function createBackendServer(options: ServerOptions) {
       scope,
       ...(ollamaParallelSettings()[scope] ?? {}),
     });
-  const ollamaEndpointForScope = (scope: string): string | undefined => {
-    if (scope === "local") return options.ollamaUrl;
-    if (/^https?:\/\//i.test(scope)) return scope.replace(/\/+$/, "");
+  const ollamaEndpointForScope = (
+    scope: string,
+  ): { endpoint?: string; configured: boolean; error?: string } => {
+    if (scope === "local") {
+      return options.ollamaUrl
+        ? { endpoint: options.ollamaUrl, configured: true }
+        : {
+            configured: false,
+            error:
+              "Ollama is legacy explicit only: set OLLAMA_URL or configure an Ollama provider explicitly. No default Ollama endpoint is probed.",
+          };
+    }
+    if (/^https?:\/\//i.test(scope)) {
+      const endpoint = scope.replace(/\/+$/, "");
+      return options.ollamaUrl && endpoint === options.ollamaUrl
+        ? { endpoint, configured: true }
+        : {
+            configured: false,
+            error:
+              "Ollama is legacy explicit only: a URL scope must match the explicitly configured OLLAMA_URL. No other endpoint is probed.",
+          };
+    }
     const machine = knownSshMachines().find((entry) => entry.host === scope);
-    if (!machine) return undefined;
+    if (!machine) {
+      return { configured: false, error: "device disconnected" };
+    }
+    if (machine.provider !== "ollama") {
+      return {
+        configured: false,
+        error: `Ollama is legacy explicit only: ${scope} uses ${machine.provider}, so no Ollama endpoint is probed.`,
+      };
+    }
     const tunnel = sshTunnels.get(sshMachineKey(machine));
-    return tunnel ? `http://127.0.0.1:${tunnel.localPort}` : undefined;
+    return tunnel
+      ? { endpoint: `http://127.0.0.1:${tunnel.localPort}`, configured: true }
+      : { configured: true, error: "device disconnected" };
   };
   const ollamaParallelHealth = async (scope: string) => {
-    const endpoint = ollamaEndpointForScope(scope);
+    const resolved = ollamaEndpointForScope(scope);
+    const endpoint = resolved.endpoint;
     if (!endpoint) {
       return {
         ok: false,
+        configured: resolved.configured,
+        legacy: true,
         endpoint: null,
         models: [],
         loaded: [],
-        error: "device disconnected",
+        error: resolved.error ?? "device disconnected",
       };
     }
     try {
@@ -428,6 +460,8 @@ export function createBackendServer(options: ServerOptions) {
       if (!tags.ok)
         return {
           ok: false,
+          configured: true,
+          legacy: true,
           endpoint,
           models: [],
           loaded: [],
@@ -441,6 +475,8 @@ export function createBackendServer(options: ServerOptions) {
         : { models: [] };
       return {
         ok: true,
+        configured: true,
+        legacy: true,
         endpoint,
         models: (tagPayload.models ?? [])
           .map((model) => model.name)
@@ -454,6 +490,8 @@ export function createBackendServer(options: ServerOptions) {
     } catch (error) {
       return {
         ok: false,
+        configured: true,
+        legacy: true,
         endpoint,
         models: [],
         loaded: [],
