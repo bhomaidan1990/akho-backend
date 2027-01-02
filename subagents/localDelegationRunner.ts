@@ -1032,7 +1032,7 @@ export function createLocalDelegationSubtaskRunner(deps: {
             ok: false, text: "",
             reason: "Worker lease expired without heartbeat; outcome unknown, never completed.",
             provenance: "local-swarm-mcp" as const,
-            externalTaskId: result.externalTaskId,
+            externalTaskId: result.externalTaskId, submission: result.submission, cancelConfirmed: result.cancelConfirmed,
             state: "interrupted" as const,
           };
           break;
@@ -1080,7 +1080,7 @@ export function createLocalDelegationSubtaskRunner(deps: {
         ok: false, text: "",
         reason: "Worker lease expired without heartbeat; outcome unknown, never completed.",
         provenance: "local-swarm-mcp" as const,
-        externalTaskId: delegated.externalTaskId,
+        externalTaskId: delegated.externalTaskId, submission: delegated.submission, cancelConfirmed: delegated.cancelConfirmed,
         state: "interrupted" as const,
       };
     }
@@ -1096,11 +1096,13 @@ export function createLocalDelegationSubtaskRunner(deps: {
     let effectiveStatus = status;
     let summary = delegated.ok ? delegated.text : delegated.reason;
     let blockers = delegated.ok ? [] : [delegated.reason];
+    const recoveryPending = !delegated.ok && (delegated.submission === "unknown" || (delegated.submission === "submitted" && delegated.cancelConfirmed === false && status === "blocked"));
+    const notSubmitted = !delegated.ok && delegated.submission === "not-submitted";
     try {
       deps.journal?.append({
-        runId: deps.runId, workerId, attemptId, attempt: args.attempt, type: "worker_result",
+        runId: deps.runId, workerId, attemptId, attempt: args.attempt, type: recoveryPending || notSubmitted ? "worker_state" : "worker_result",
         payload: {
-          status: args.fence && status === "completed" ? "verifying" : status, provenance: "local-swarm-mcp", attemptId,
+          status: notSubmitted ? "unsubmitted" : recoveryPending ? "unknown" : args.fence && status === "completed" ? "verifying" : status, unsubmitted: notSubmitted || undefined, recoveryPending: recoveryPending || undefined, submission: delegated.submission, cancelConfirmed: delegated.cancelConfirmed, provenance: "local-swarm-mcp", attemptId,
           endpointId: endpoint.endpointId, deviceId: endpoint.deviceId,
           instanceId: endpoint.instanceId, modelId: endpoint.modelId,
           externalTaskId: delegated.externalTaskId, kind: request.kind,
