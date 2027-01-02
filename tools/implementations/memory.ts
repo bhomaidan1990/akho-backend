@@ -34,7 +34,7 @@ function asOfArg(args: unknown): number | undefined {
   const value = getOptionalStringArg(args, "asOf");
   if (!value) return undefined;
   if (
-    !/^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,9})?(?:Z|[+-]\\d{2}:\\d{2})$/i.test(value)
+    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/i.test(value)
   ) {
     throw new Error("asOf must be an ISO-8601 timestamp.");
   }
@@ -69,8 +69,8 @@ function formatMemoryFact(fact: {
   const reference = source?.repository
     ? ` ref=${source.repository}${source.commit ? `@${source.commit}` : ""}${source.path ? `:${source.path}` : ""}${source.startLine ? `:${source.startLine}${source.endLine && source.endLine !== source.startLine ? `-${source.endLine}` : ""}` : ""}`
     : "";
-  const from = fact.validFrom ? new Date(fact.validFrom).toISOString() : "unknown";
-  const to = fact.validTo ? new Date(fact.validTo).toISOString() : "current";
+  const from = fact.validFrom !== undefined ? new Date(fact.validFrom).toISOString() : "unknown";
+  const to = fact.validTo !== undefined ? new Date(fact.validTo).toISOString() : "current";
   return `- [${fact.id}; status=${fact.evidenceStatus ?? "legacy_unverified"}; confidence=${(fact.confidence ?? 0.5).toFixed(2)}; source=${source?.kind ?? "unknown"}; valid=${from}..${to}${reference}${source?.sessionTitle ? `; session=${source.sessionTitle}` : ""}${source?.taskId ? `; task=${source.taskId}` : ""}${source?.runId ? `; run=${source.runId}` : ""}] ${fact.text}`;
 }
 
