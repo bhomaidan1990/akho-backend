@@ -272,7 +272,7 @@ export class MemoryStore {
 
   private file(scope: MemoryScope) {
     if (scope === "workspace" || scope === "project") return this.filepath;
-    if (scope === "personal")
+    if (scope === "personal" || scope === "user")
       return path.join(path.dirname(this.filepath), "personal.json");
     if (scope === "legacy")
       return path.join(path.dirname(this.filepath), "..", "memory.json");
