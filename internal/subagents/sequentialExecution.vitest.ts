@@ -115,6 +115,62 @@ describe("checkTypedWorkerResult", () => {
     expect(() => buildTaskEnvelope({ ...envelope, outputSchema: { big: "x".repeat(10001) } })).toThrow();
   });
 
+  it("envelope result identity is exact and required gap-G", () => {
+    const task = plan().subtasks[0];
+    const envelope = buildTaskEnvelope({ runId: "run-1", planVersion: 1, taskId: task.id, attemptId: "attempt:run-1:a:1", objective: task.objective, acceptanceCriteria: task.acceptanceCriteria, inputArtifacts: [], contextBudget: 8000, requiredCapabilities: task.requiredReadCapabilities, allowedTools: ["read_file"], outputSchema: { type: "worker-result" }, timeout: 300 });
+    const exact = { ...good, taskId: task.id, attemptId: envelope.attemptId };
+    expect(checkTypedWorkerResult(exact, task, envelope).ok).toBe(true);
+    expect(checkTypedWorkerResult({ ...exact, taskId: undefined }, task, envelope).ok).toBe(false);
+    expect(checkTypedWorkerResult({ ...exact, attemptId: undefined }, task, envelope).ok).toBe(false);
+    expect(checkTypedWorkerResult({ ...good }, task, envelope).ok).toBe(false);
+    expect(checkTypedWorkerResult({ ...exact, taskId: "other-task" }, task, envelope).ok).toBe(false);
+    expect(checkTypedWorkerResult({ ...exact, attemptId: "attempt:run-1:a:0" }, task, envelope).ok).toBe(false);
+    expect(checkTypedWorkerResult({
+      ...exact,
+      provenance: { source: "local-swarm-mcp" as const, externalTaskId: "ext-1", kind: "summarization" },
+    }, task, envelope).ok).toBe(false);
+    expect(checkTypedWorkerResult({
+      ...exact,
+      provenance: { source: "local-swarm-mcp" as const, attemptId: "attempt:stale", externalTaskId: "ext-1", kind: "summarization" },
+    }, task, envelope).ok).toBe(false);
+  });
+
+  it("delegated result identity and provenance are exact gap-G", () => {
+    const task = {
+      ...plan().subtasks[0],
+      requiredReadCapabilities: [],
+      localDelegation: { kind: "summarization" as const },
+    };
+    const delegated: WorkerResult = {
+      schemaVersion: 1,
+      status: "completed",
+      summary: "Delegated summary",
+      findings: [],
+      filesRead: [],
+      blockers: [],
+      taskId: task.id,
+      attemptId: "attempt:run-1:a:1",
+      provenance: {
+        source: "local-swarm-mcp",
+        attemptId: "attempt:run-1:a:1",
+        externalTaskId: "ext-1",
+        kind: "summarization",
+      },
+    };
+    expect(checkTypedWorkerResult(delegated, task).ok).toBe(true);
+    expect(checkTypedWorkerResult({ ...delegated, taskId: undefined }, task).ok).toBe(false);
+    expect(checkTypedWorkerResult({ ...delegated, attemptId: undefined }, task).ok).toBe(false);
+    expect(checkTypedWorkerResult({ ...delegated, taskId: "other-task" }, task).ok).toBe(false);
+    expect(checkTypedWorkerResult({
+      ...delegated,
+      provenance: { ...delegated.provenance!, attemptId: undefined },
+    }, task).ok).toBe(false);
+    expect(checkTypedWorkerResult({
+      ...delegated,
+      provenance: { ...delegated.provenance!, attemptId: "attempt:stale" },
+    }, task).ok).toBe(false);
+  });
+
   it("accepts verified evidence-backed success", () => {
     expect(checkTypedWorkerResult(good, plan().subtasks[0]).ok).toBe(true);
   });

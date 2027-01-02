@@ -62,9 +62,9 @@ import {
 import {
   buildSubtaskPrompt,
   createPhaseASubtaskRunner,
+  planActCaller,
   PhaseASubtaskModelAssignment,
 } from "../../subagents/sequentialExecutor";
-import { executePlanAct } from "../../modules/orchestration/planAct";
 import { reconcileJournal, WorkerJournal } from "../../subagents/journal";
 import {
   createLocalDelegationSubtaskRunner,
@@ -470,7 +470,9 @@ export const delegateResearchImpl: ToolImpl = async (args, extras) => {
     const resume =
       (args as Record<string, unknown>).resume === true ||
       extras.internalOptions?.retryFailedWorkers === true;
-    return delegatePlanImpl(planInput, extras, { resume });
+    const rawRunId = (args as Record<string, unknown>).runId;
+    const runId = typeof rawRunId === "string" && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(rawRunId) ? rawRunId : undefined;
+    return delegatePlanImpl(planInput, extras, { resume, runId });
   }
   const tasks = parseDelegateTasks(args);
   if (tasks.length === 0) {
@@ -2391,10 +2393,10 @@ async function delegatePlanImplInner(
     },
     extras.sessionId,
   );
-  let result: Awaited<ReturnType<typeof executePlanAct>["promise"]>;
+  let result: Awaited<ReturnType<typeof planActCaller.submit>["promise"]>;
   let executionError: string | undefined;
   try {
-    result = await executePlanAct({
+    result = await planActCaller.submit({
     planInput: validation.plan,
     validationOptions,
     runSubtask: runner,

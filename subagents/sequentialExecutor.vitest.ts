@@ -10,10 +10,13 @@ import {
   buildSubtaskPrompt,
   createPhaseASubtaskRunner,
   executeSequentialPlan as executeSequentialPlanRaw,
+  createPlanActCaller,
+  PlanExecutionService,
   SequentialPlanExecutor,
   SubtaskRunner,
 } from "./sequentialExecutor";
 import { validateDecompositionPlan } from "../internal/subagents/decompositionPlan";
+import { WorkerJournal } from "./journal";
 
 function planInput() {
   return {
@@ -255,6 +258,23 @@ describe("executeSequentialPlan", () => {
     expect(a?.status).toBe("completed");
     expect(a?.repairTurns).toBe(2);
     expect(a?.result?.attemptId).toContain(":repair:2");
+  });
+
+  it("mismatched task identity is rejected, never restamped gap-G", async () => {
+    let aCalls = 0;
+    const runner: SubtaskRunner = async ({ subtask, attemptId }) => {
+      if (subtask.id !== "a") return { result: { ...goodResult(), taskId: subtask.id, attemptId }, usage };
+      aCalls++;
+      if (aCalls === 1) return { result: { ...goodResult(), taskId: "other", attemptId }, usage };
+      return { result: { ...goodResult(), taskId: "a", attemptId }, usage };
+    };
+    const result = await executeSequentialPlanRaw({ enabled: true, planInput: planInput(), runSubtask: runner });
+    const a = result.records.find((r) => r.id === "a");
+    expect(aCalls).toBe(2);
+    expect(a?.status).toBe("completed");
+    expect(a?.repairTurns).toBe(1);
+    expect(a?.result?.taskId).toBe("a");
+    expect(a?.result?.attemptId).toContain(":repair:1");
   });
 
   it("repair can succeed on the second bounded attempt", async () => {
@@ -1089,4 +1109,180 @@ describe("per-task model resource admission", () => {
     expect(fences.every((fence) => fence?.() === false)).toBe(true);
   });
 
+});
+
+describe("PlanActCaller gap-H production boundary", () => {
+  it("concurrent and restart duplicates do not redispatch, dependency context only", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "plan-act-caller-"));
+    dirs.push(dir);
+    const prompts = new Map<string, string>();
+    let starts = 0;
+    const runSubtask: SubtaskRunner = async ({ subtask, prompt, attemptId }) => {
+      starts += 1;
+      prompts.set(subtask.id, prompt);
+      return {
+        result: {
+          ...goodResult(`backend/${subtask.id}.ts`),
+          summary: `evidence-${subtask.id}`,
+          taskId: subtask.id,
+          attemptId,
+        },
+        usage,
+      };
+    };
+    const caller = createPlanActCaller(
+      new PlanExecutionService({ journal: new WorkerJournal(dir) }),
+    );
+    const otherCaller = createPlanActCaller(
+      new PlanExecutionService({ journal: new WorkerJournal(dir) }),
+    );
+    const input = {
+      planInput: planInput(),
+      runSubtask,
+      idempotencyKey: "plan-act:caller:1",
+      runId: "run-plan-act-caller",
+      planVersion: 1,
+    };
+    const first = caller.submit(input);
+    const concurrent = otherCaller.submit({
+      ...input,
+      runId: "run-plan-act-caller-duplicate",
+    });
+    expect(concurrent.duplicate).toBe(true);
+    expect(concurrent.runId).toBe(first.runId);
+    await Promise.all([first.promise, concurrent.promise]);
+    expect(starts).toBe(3);
+    expect(prompts.get("b")).toContain("evidence-a");
+    expect(prompts.get("b")).not.toContain("evidence-c");
+
+    const restarted = createPlanActCaller(
+      new PlanExecutionService({ journal: new WorkerJournal(dir) }),
+    );
+    const afterRestart = restarted.submit({
+      ...input,
+      runId: "run-plan-act-caller-restart",
+    });
+    expect(afterRestart.duplicate).toBe(true);
+    expect(afterRestart.runId).toBe(first.runId);
+    const restored = await afterRestart.promise;
+    expect(restored.workersStarted).toBe(0);
+    expect(starts).toBe(3);
+  });
+});
+
+describe("PlanExecutionService gap-H", () => {
+  it("duplicate submit same run, snapshot timeline, no redispatch", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "plan-exec-"));
+    dirs.push(dir);
+    const journal = new WorkerJournal(dir);
+    let starts = 0;
+    const runSubtask: SubtaskRunner = identified(async () => { starts++; return { result: goodResult(), usage }; });
+    const service = new PlanExecutionService({ journal });
+    const first = service.submit({ planInput: planInput(), runSubtask, idempotencyKey: "plan:1", runId: "run-plan-1", planVersion: 1 });
+    const dup = service.submit({ planInput: planInput(), runSubtask, idempotencyKey: "plan:1", runId: "run-plan-1", planVersion: 1 });
+    expect(dup.duplicate).toBe(true);
+    expect(dup.runId).toBe(first.runId);
+    await first.promise;
+    expect(starts).toBe(3);
+    const snap = service.snapshot("run-plan-1");
+    expect(snap?.records.every((r) => r.status === "completed")).toBe(true);
+    expect(snap?.timeline.length).toBeGreaterThan(0);
+    const restarted = new PlanExecutionService({ journal: new WorkerJournal(dir) });
+    const dup2 = restarted.submit({ planInput: planInput(), runSubtask, idempotencyKey: "plan:1", runId: "run-plan-1", planVersion: 1 });
+    expect(dup2.duplicate).toBe(true);
+    await dup2.promise;
+    expect(starts).toBe(3);
+    const restored = restarted.snapshot("run-plan-1");
+    expect(restored?.settled).toBe(true);
+    expect(restored?.records[0].objective).not.toBe(restored?.records[0].id);
+    expect(restored?.records[0].objective.length).toBeGreaterThan(3);
+    const dir2 = fs.mkdtempSync(path.join(os.tmpdir(), "plan-exec-open-"));
+    dirs.push(dir2);
+    const openJournal = new WorkerJournal(dir2);
+    openJournal.append({ runId: "run-open", attempt: 1, type: "dispatch_claim", payload: { idempotencyKey: "plan:open", planExecution: true, planVersion: 1 } });
+    openJournal.recordPlanVersion({ runId: "run-open", attempt: 1, planVersion: 1, planHash: "h", subtaskIds: ["a", "b", "c"], plan: planInput() as never });
+    const openSnap = new PlanExecutionService({ journal: openJournal }).snapshot("run-open");
+    expect(openSnap?.settled).toBe(false);
+    expect(openSnap?.records[0]).toMatchObject({ id: "a", objective: "Trace routing", status: "unknown" });
+  });
+
+  it("plan version change under same idempotency key conflicts, disconnect snapshot authoritative", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "plan-exec-version-")); dirs.push(dir);
+    let starts = 0;
+    const runSubtask: SubtaskRunner = identified(async () => { starts++; return { result: goodResult(), usage }; });
+    const service = new PlanExecutionService({ journal: new WorkerJournal(dir) });
+    const first = service.submit({ planInput: planInput(), runSubtask, idempotencyKey: "plan:v", runId: "run-v1", planVersion: 1 });
+    await first.promise;
+    const changed = planInput(); changed.objective = "Different objective";
+    expect(() => service.submit({ planInput: changed, runSubtask, idempotencyKey: "plan:v", runId: "run-v2", planVersion: 2 })).toThrow(/different plan version/);
+    const restarted = new PlanExecutionService({ journal: new WorkerJournal(dir) });
+    expect(() => restarted.submit({ planInput: changed, runSubtask, idempotencyKey: "plan:v", runId: "run-v2", planVersion: 2 })).toThrow(/different plan version/);
+    expect(starts).toBe(3);
+    const snap = restarted.snapshot("run-v1");
+    expect(snap?.planVersion).toBe(1);
+    expect(snap?.records.every((r) => r.status === "completed")).toBe(true);
+  });
+
+  it("validation failure and journal failure leave no unresolved claim", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "plan-exec-claim-")); dirs.push(dir);
+    const journal = new WorkerJournal(dir);
+    let starts = 0;
+    const runSubtask: SubtaskRunner = identified(async () => { starts++; return { result: goodResult(), usage }; });
+    const service = new PlanExecutionService({ journal });
+    await service.submit({ planInput: { schemaVersion: 1, objective: "x", subtasks: [] }, runSubtask, idempotencyKey: "plan:bad", runId: "run-bad" }).promise;
+    expect(journal.readAll().some((e) => e.type === "dispatch_claim")).toBe(false);
+    const ok = service.submit({ planInput: planInput(), runSubtask, idempotencyKey: "plan:bad", runId: "run-bad" });
+    expect(ok.duplicate).toBe(false); await ok.promise; expect(starts).toBe(3);
+    const failing = new WorkerJournal(dir);
+    const orig = failing.recordPlanVersion.bind(failing);
+    let failOnce = true;
+    failing.recordPlanVersion = ((input: never) => { if (failOnce) { failOnce = false; throw new Error("disk full"); } return orig(input); }) as typeof failing.recordPlanVersion;
+    const svc2 = new PlanExecutionService({ journal: failing });
+    expect(() => svc2.submit({ planInput: planInput(), runSubtask, idempotencyKey: "plan:journal", runId: "run-journal" })).toThrow(/disk full/);
+    expect(starts).toBe(3);
+    const retry = new PlanExecutionService({ journal: new WorkerJournal(dir) }).submit({ planInput: planInput(), runSubtask, idempotencyKey: "plan:journal", runId: "run-journal-retry" });
+    expect(retry.duplicate).toBe(false); await retry.promise; expect(starts).toBe(6);
+  });
+
+  it("execution rejection resolves claim, duplicate returns settled failure", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "plan-exec-reject-")); dirs.push(dir);
+    const journal = new WorkerJournal(dir);
+    const runSubtask: SubtaskRunner = identified(async () => ({ result: goodResult(), usage }));
+    const service = new PlanExecutionService({ journal });
+    const sub = service.submit({ planInput: planInput(), runSubtask, idempotencyKey: "plan:reject", runId: "run-reject", onState: () => { throw new Error("consumer boom"); } });
+    const result = await sub.promise;
+    expect(result.notice).toMatch(/execution failed/i);
+    expect(journal.readAll().some((e) => e.payload.planExecutionSettled === true)).toBe(true);
+    const dup = new PlanExecutionService({ journal: new WorkerJournal(dir) }).submit({ planInput: planInput(), runSubtask, idempotencyKey: "plan:reject", runId: "run-reject-2" });
+    expect(dup.duplicate).toBe(true);
+    expect((await dup.promise).records.every((r) => r.status !== "completed")).toBe(true);
+  });
+
+  it("stale claim-only crash is recoverable, dispatched crash stays unknown", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "plan-exec-crash-")); dirs.push(dir);
+    const journal = new WorkerJournal(dir);
+    journal.append({ runId: "run-crash", attempt: 1, type: "dispatch_claim", payload: { idempotencyKey: "plan:crash", planExecution: true, planVersion: 1, claimedAt: Date.now() - 10 * 60_000 } });
+    let starts = 0;
+    const runSubtask: SubtaskRunner = identified(async () => { starts++; return { result: goodResult(), usage }; });
+    const retry = new PlanExecutionService({ journal }).submit({ planInput: planInput(), runSubtask, idempotencyKey: "plan:crash", runId: "run-crash-retry" });
+    expect(retry.duplicate).toBe(false); await retry.promise; expect(starts).toBe(3);
+  });
+
+  it("restart reconstructs workers from final settled payload", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "plan-exec-final-")); dirs.push(dir);
+    const journal = new WorkerJournal(dir);
+    journal.append({ runId: "run-final", attempt: 1, type: "dispatch_claim", payload: { idempotencyKey: "plan:final", planExecution: true, planVersion: 1 } });
+    journal.recordPlanVersion({ runId: "run-final", attempt: 1, planVersion: 1, planHash: "h", subtaskIds: ["a", "b", "c"], plan: planInput() as never });
+    const mk = (id: string, status: string, repairTurns = 0) => ({ workerId: id, attemptId: `attempt:run-final:${id}:1${repairTurns ? `:repair:${repairTurns}` : ""}`, attempt: 1, title: `Objective ${id}`, objective: `Objective ${id}`, status, repairTurns, waitingReason: status === "blocked" ? "waiting dep" : undefined, usage: { contextTokens: 5, toolCalls: 1, tokens: 7, wallMs: 9 }, result: { schemaVersion: 1, status: status === "partial" ? "blocked" : status, summary: `s-${id}`, findings: [], filesRead: [], blockers: status === "completed" ? [] : ["b1"], taskId: id, attemptId: `attempt:run-final:${id}:1${repairTurns ? `:repair:${repairTurns}` : ""}` } });
+    journal.append({ runId: "run-final", attempt: 1, type: "worker_state", payload: { planExecutionSettled: true, status: "settled", workers: [mk("a", "completed", 1), mk("b", "blocked"), mk("c", "failed")] } });
+    journal.recordRepairHistory({ runId: "run-final", entry: { schemaVersion: 1, id: "r1", subtaskId: "a", attempt: 1, repairAttempt: 1, failureCategory: "missing-evidence", outcome: "repaired", tokens: 1, latencyMs: 1, checkIds: [], provenanceRef: "p", startedAt: 1, endedAt: 2 } as never });
+    const snap = new PlanExecutionService({ journal: new WorkerJournal(dir) }).snapshot("run-final");
+    expect(snap?.settled).toBe(true);
+    expect(snap?.records.map((r) => r.status)).toEqual(["completed", "blocked", "failed"]);
+    expect(snap?.records[0].attemptId).toContain(":repair:1");
+    expect(snap?.records[0].result?.summary).toBe("s-a");
+    expect(snap?.records[0].repairHistory).toHaveLength(1);
+    expect(snap?.records[1].waitingReason).toBe("waiting dep");
+    expect(snap?.records[2].usage.tokens).toBe(7);
+  });
 });

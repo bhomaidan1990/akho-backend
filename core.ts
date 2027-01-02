@@ -38,6 +38,7 @@ import {
   cancelWorkerById,
 } from "./subagents/orchestrator";
 import { asyncRunRegistry } from "./subagents/registry";
+import { planExecutionService } from "./subagents/sequentialExecutor";
 import {
   abandonPendingDiff,
   applyPendingDiff,
@@ -1864,6 +1865,13 @@ export class Core {
       const found = asyncRunRegistry.inspect(data.runRef);
       return found
         ? { found: true, settled: found.settled, snapshot: found.snapshot }
+        : { found: false };
+    });
+
+    on("subagents/planExecution", ({ data }) => {
+      const snapshot = planExecutionService.snapshot(data.runId);
+      return snapshot
+        ? { found: true, runId: snapshot.runId, planVersion: snapshot.planVersion, settled: snapshot.settled, repairTurns: snapshot.repairTurns, records: snapshot.records, timeline: snapshot.timeline }
         : { found: false };
     });
 
