@@ -663,6 +663,7 @@ export function createHttpHandler(ctx: HttpContext) {
             error: message,
             ...(approvalUrl ? { approvalUrl } : {}),
           });
+          toolLog(`ssh connect failed host=${machine.host} state=${state} models=0 approval=${approvalUrl ? "needed" : "none"}`);
           const blocker = approvalUrl
             ? recordTailscaleApprovalBlocker(machine, approvalUrl)
             : undefined;

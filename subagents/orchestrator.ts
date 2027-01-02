@@ -1715,6 +1715,10 @@ export class SubagentOrchestrator {
     if (state.snapshot.status === "queued" && status !== "cancelled") {
       this.setStatus(state, "running");
     }
+    if ((result.filesRead?.length ?? 0) === 0) {
+      const paths = result.findings.flatMap((finding) => finding.evidence.map((e) => e.path)).filter(Boolean);
+      if (paths.length > 0) result.filesRead = [...new Set(paths)];
+    }
     state.snapshot.result = result;
     if (error) {
       state.snapshot.error = redactSecrets(error).slice(0, 500);
