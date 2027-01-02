@@ -184,18 +184,20 @@ describe("LocalDelegationAdapter", () => {
     let heartbeats = 0;
     let waits = 0;
     const adapter = new LocalDelegationAdapter(async (tool: string) => {
+      if (tool === "list_backends") return { backends: [{ name: "test" }] };
       if (tool === "spawn_task") return { task_id: "ext-live" };
       if (tool === "task_status") return { state: "running" };
       if (tool === "wait_task") return ++waits === 1 ? { state: "running" } : { state: "completed", result: "done" };
       throw new Error(tool);
     }, {}, { onHeartbeat: () => heartbeats++, heartbeatIntervalMs: 10 });
-    const request = { kind: "summarization" as const, prompt: "sum", risk: "low" as const };
+    const request = { kind: "summarization" as const, prompt: "sum", risk: "low" as const, backend: "test" };
     await adapter.submit("w-live", request);
     await expect(adapter.wait("w-live", request, 1000)).resolves.toMatchObject({ ok: true, text: "done" });
     expect(heartbeats).toBeGreaterThanOrEqual(2);
 
     let deadHeartbeats = 0;
     const dead = new LocalDelegationAdapter(async (tool: string) => {
+      if (tool === "list_backends") return { backends: [{ name: "test" }] };
       if (tool === "spawn_task") return { task_id: "ext-dead" };
       if (tool === "task_status") throw new Error("connection refused");
       if (tool === "wait_task") return { state: "running" };
