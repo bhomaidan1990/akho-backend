@@ -1,4 +1,5 @@
 import { ModelRole } from "../config/yaml-schema";
+import { effectiveContextLength } from "../modules/context/window";
 import { fetchwithRequestOptions } from "./openai-adapters/fetch";
 import { findLlmInfo } from "./llm-info";
 import {
@@ -377,13 +378,10 @@ export abstract class BaseLLM implements ILLM {
   }
 
   get effectiveContextLength(): number | undefined {
-    const perSlot = this.routing?.contextPerSlot;
-    const validPerSlot =
-      Number.isSafeInteger(perSlot) && perSlot! > 0 ? perSlot : undefined;
-    if (this._contextLength === undefined) return validPerSlot;
-    return validPerSlot === undefined
-      ? this._contextLength
-      : Math.min(this._contextLength, validPerSlot);
+    return effectiveContextLength(
+      this._contextLength,
+      this.routing?.contextPerSlot,
+    );
   }
 
   getConfigurationStatus() {
