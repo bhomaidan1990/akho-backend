@@ -1,6 +1,5 @@
 import type { ToolExtras } from "../..";
 import {
-  pinnedCorpusIndexTag,
   referenceIndexDirectory,
   resolvePinnedReferenceCorpora,
 } from "../../context/retrieval/referenceCorpora";
@@ -114,15 +113,10 @@ export const cancelReferenceCorpusRefreshImpl: ToolImpl = async (
       `Cannot cancel "${name}" because its configured local path is not absolute and safe.`,
     );
   }
-  const indexTag = pinnedCorpusIndexTag(corpus.commit, corpus.includePaths);
-  if (!indexTag) {
-    throw new Error(
-      `Cannot cancel "${name}" because its configured commit or include-path scope is invalid.`,
-    );
-  }
   const cancelled = extras.codeBaseIndexer.cancelCodebaseIndexRefresh(
     [directory],
-    { [directory]: indexTag },
+    undefined,
+    { localOnly: true },
   );
   return [
     {
