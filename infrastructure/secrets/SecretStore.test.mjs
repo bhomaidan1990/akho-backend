@@ -4,6 +4,7 @@ import {
   mkdtempSync,
   readFileSync,
   statSync,
+  existsSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
@@ -164,4 +165,45 @@ test("simultaneous stale lock reclamation keeps mutual exclusion", async () => {
   assert.equal(env.KEY_B, "b9");
   assert.equal(env.KEY_C, "c9");
   assert.equal(env.KEY_D, "d9");
+});
+
+test("malformed or corrupted key fails closed and preserves ciphertext", () => {
+  for (const bad of ["not-base64!!", Buffer.alloc(16).toString("base64"), ""]) {
+    const dir = mkdtempSync(join(tmpdir(), "akho-secrets-"));
+    const store = new SecretStoreFile(dir, "token");
+    store.set("EXAMPLE_KEY", "value-one");
+    const ciphertext = readFileSync(join(dir, "secrets.json"), "utf8");
+    writeFileSync(join(dir, "secrets.key"), bad + "\n", { mode: 0o600 });
+    assert.throws(() => store.env(), /malformed/);
+    assert.throws(() => store.set("OTHER_KEY", "x"), /malformed/);
+    assert.equal(readFileSync(join(dir, "secrets.json"), "utf8"), ciphertext);
+    assert.equal(readFileSync(join(dir, "secrets.key"), "utf8"), bad + "\n");
+  }
+});
+
+test("missing key with existing ciphertext fails closed without legacy token", async () => {
+  const { rmSync } = await import("node:fs");
+  const dir = mkdtempSync(join(tmpdir(), "akho-secrets-"));
+  new SecretStoreFile(dir, "token").set("EXAMPLE_KEY", "value-one");
+  rmSync(join(dir, "secrets.key"));
+  const store = new SecretStoreFile(dir);
+  assert.throws(() => store.env(), /key is missing/);
+  assert.equal(existsSync(join(dir, "secrets.key")), false);
+});
+
+test("stale lock with live owner is never reclaimed", async () => {
+  const { spawn } = await import("node:child_process");
+  const dir = mkdtempSync(join(tmpdir(), "akho-secrets-"));
+  const sleeper = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"]);
+  try {
+    const lock = join(dir, "secrets.lock");
+    writeFileSync(lock, sleeper.pid + ":owner", { mode: 0o600 });
+    const old = new Date(Date.now() - 60_000);
+    utimesSync(lock, old, old);
+    const store = new SecretStoreFile(dir, "token");
+    assert.throws(() => store.set("EXAMPLE_KEY", "value"), /locked/);
+    assert.equal(readFileSync(lock, "utf8"), sleeper.pid + ":owner");
+  } finally {
+    sleeper.kill();
+  }
 });
