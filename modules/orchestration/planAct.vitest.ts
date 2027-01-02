@@ -1,0 +1,346 @@
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+
+import { afterEach, describe, expect, it } from "vitest";
+
+import { WorkerJournal } from "../../subagents/journal";
+import type { SubtaskRunner } from "../../subagents/sequentialExecutor";
+import {
+  createPlanActCaller,
+  executePlanAct,
+  parsePlanMarkdown,
+  PlanExecutionService,
+} from "./planAct";
+
+const markdown = `# Demo plan
+
+- [ ] a: First task
+- [ ] b: Second task (depends: a)
+`;
+
+describe("plan markdown boundary", () => {
+  it("parses checkbox tasks with dependencies", () => {
+    const plan = parsePlanMarkdown(markdown);
+    expect(plan.title).toBe("Demo plan");
+    expect(plan.tasks.map((task) => task.id)).toEqual(["a", "b"]);
+    expect(plan.tasks[1].dependencies).toEqual(["a"]);
+  });
+
+  it("rejects empty and whitespace-only plans", () => {
+    expect(() => parsePlanMarkdown("")).toThrow(/no tasks/);
+    expect(() => parsePlanMarkdown("  \n\n  ")).toThrow(/no tasks/);
+    expect(() => parsePlanMarkdown("# Title only\n")).toThrow(/no tasks/);
+  });
+
+  it("rejects duplicate, missing, and cyclic dependencies", () => {
+    expect(() =>
+      parsePlanMarkdown("# T\n\n- [ ] a: One\n- [ ] a: Two\n"),
+    ).toThrow();
+    expect(() =>
+      parsePlanMarkdown("# T\n\n- [ ] a: One (depends: missing)\n"),
+    ).toThrow();
+    expect(() =>
+      parsePlanMarkdown(
+        "# T\n\n- [ ] a: One (depends: b)\n- [ ] b: Two (depends: a)\n",
+      ),
+    ).toThrow();
+  });
+
+  it("preserves completion, acceptance, capabilities, kind, and context", () => {
+    const plan = parsePlanMarkdown(`# Demo
+
+- [x] a: First task
+  - acceptance: tests pass; evidence cited
+  - capabilities: read_file, grep_search
+- [ ] b: Implement it (depends: a)
+  - acceptance: behavior verified
+  - capabilities: read_file, edit_file
+  - kind: write
+  - context: Keep the existing permission gate.
+  - vision: true
+`);
+    expect(plan.tasks[0].status).toBe("completed");
+    expect(plan.tasks[0].acceptanceCriteria).toEqual([
+      "tests pass",
+      "evidence cited",
+    ]);
+    expect(plan.tasks[0].requiredCapabilities).toEqual([
+      "read_file",
+      "grep_search",
+    ]);
+    expect(plan.tasks[1].status).toBe("pending");
+    expect(plan.tasks[1].kind).toBe("write");
+    expect(plan.tasks[1].requiresVision).toBe(true);
+    expect(plan.tasks[1].acceptanceCriteria).toEqual(["behavior verified"]);
+    expect(plan.tasks[1].prompt).toContain(
+      "Keep the existing permission gate.",
+    );
+  });
+});
+
+const dirs: string[] = [];
+afterEach(() => {
+  for (const dir of dirs.splice(0)) {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+function tempJournal(): { journal: WorkerJournal; dir: string } {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "plan-act-"));
+  dirs.push(dir);
+  return { journal: new WorkerJournal(dir), dir };
+}
+
+function decompositionPlan() {
+  const subtask = (id: string, dependencies: string[]) => ({
+    id,
+    objective: `Objective ${id}`,
+    acceptanceCriteria: [`evidence for ${id}`],
+    dependencies,
+    requiredReadCapabilities: ["read_file"],
+    risk: "low",
+    budget: { contextTokens: 8000, toolCalls: 8, timeSeconds: 300 },
+  });
+  return {
+    schemaVersion: 1,
+    objective: "Trace plan act",
+    subtasks: [subtask("a", []), subtask("b", ["a"]), subtask("c", [])],
+  };
+}
+
+function recordingRunner(journal?: WorkerJournal) {
+  const calls: Array<{ id: string; prompt: string }> = [];
+  const runningPersisted: boolean[] = [];
+  const runner: SubtaskRunner = async ({ subtask, prompt }) => {
+    calls.push({ id: subtask.id, prompt });
+    if (journal) {
+      runningPersisted.push(
+        journal
+          .readAll()
+          .some(
+            (event) =>
+              event.type === "worker_state" &&
+              event.workerId === subtask.id &&
+              event.payload.status === "running",
+          ),
+      );
+    }
+    return {
+      result: {
+        schemaVersion: 1,
+        status: "completed",
+        summary: `done-${subtask.id}`,
+        findings: [
+          {
+            claim: `claim-${subtask.id}`,
+            evidence: [
+              {
+                path: `${subtask.id}.ts`,
+                line: 3,
+                observation: `evidence-${subtask.id}`,
+                verified: true,
+              },
+            ],
+          },
+        ],
+        filesRead: [`${subtask.id}.ts`],
+        blockers: [],
+      },
+      usage: { contextTokens: 100, toolCalls: 1, tokens: 50, wallMs: 10 },
+    };
+  };
+  return { runner, calls, runningPersisted };
+}
+
+describe("production PlanAct caller", () => {
+  it("executes through the production runner with dependency-scoped context and persisted transitions", async () => {
+    const { journal } = tempJournal();
+    const caller = createPlanActCaller(new PlanExecutionService({ journal }));
+    const { runner, calls, runningPersisted } = recordingRunner(journal);
+    const submission = executePlanAct(
+      {
+        planInput: decompositionPlan(),
+        runSubtask: runner,
+        idempotencyKey: "session:plan:run-1:v1:hash",
+        runId: "run-1",
+        planVersion: 1,
+      },
+      caller,
+    );
+    expect(submission.duplicate).toBe(false);
+    const result = await submission.promise;
+    expect(result.records.map((record) => record.status)).toEqual([
+      "completed",
+      "completed",
+      "completed",
+    ]);
+    expect(calls.map((call) => call.id)).toEqual(["a", "b", "c"]);
+    const dependentPrompt = calls.find((call) => call.id === "b")!.prompt;
+    expect(dependentPrompt).toContain("evidence-a");
+    expect(dependentPrompt).not.toContain("evidence-c");
+    expect(runningPersisted).toEqual([true, true, true]);
+    const events = journal.readAll();
+    expect(events.some((event) => event.type === "dispatch_claim")).toBe(true);
+    expect(events.some((event) => event.type === "plan_version")).toBe(true);
+    expect(
+      events.some((event) => event.payload.planExecutionSettled === true),
+    ).toBe(true);
+    const transitions = events
+      .filter(
+        (event) =>
+          event.type === "worker_state" &&
+          event.payload.planExecution === true &&
+          event.workerId === "a",
+      )
+      .map((event) => event.payload.status);
+    expect(transitions).toContain("running");
+    expect(transitions[transitions.length - 1]).toBe("completed");
+  });
+
+  it("concurrent duplicate submissions execute each task once", async () => {
+    const { journal } = tempJournal();
+    const caller = createPlanActCaller(new PlanExecutionService({ journal }));
+    const { runner, calls } = recordingRunner();
+    const input = {
+      planInput: decompositionPlan(),
+      runSubtask: runner,
+      idempotencyKey: "session:plan:run-2:v1:hash",
+      runId: "run-2",
+      planVersion: 1,
+    };
+    const first = caller.submit(input);
+    const second = caller.submit(input);
+    expect(first.duplicate).toBe(false);
+    expect(second.duplicate).toBe(true);
+    const [firstResult, secondResult] = await Promise.all([
+      first.promise,
+      second.promise,
+    ]);
+    expect(calls.map((call) => call.id)).toEqual(["a", "b", "c"]);
+    expect(secondResult.records.map((record) => record.status)).toEqual(
+      firstResult.records.map((record) => record.status),
+    );
+  });
+
+  it("restart returns the persisted run without redispatching completed tasks", async () => {
+    const { journal, dir } = tempJournal();
+    const first = recordingRunner();
+    const input = {
+      planInput: decompositionPlan(),
+      idempotencyKey: "session:plan:run-3:v1:hash",
+      runId: "run-3",
+      planVersion: 1,
+    };
+    await createPlanActCaller(new PlanExecutionService({ journal })).submit({
+      ...input,
+      runSubtask: first.runner,
+    }).promise;
+    expect(first.calls).toHaveLength(3);
+    const restarted = recordingRunner();
+    const submission = createPlanActCaller(
+      new PlanExecutionService({ journal: new WorkerJournal(dir) }),
+    ).submit({ ...input, runSubtask: restarted.runner });
+    expect(submission.duplicate).toBe(true);
+    const result = await submission.promise;
+    expect(restarted.calls).toEqual([]);
+    expect(result.workersStarted).toBe(0);
+    expect(result.records.map((record) => record.status)).toEqual([
+      "completed",
+      "completed",
+      "completed",
+    ]);
+    expect(result.records[0].result?.findings[0].evidence[0].observation).toBe(
+      "evidence-a",
+    );
+    expect(result.synthesis?.status).toBe("completed");
+  });
+
+  it("interrupted existing run is blocked honestly and never redispatched", async () => {
+    const { journal } = tempJournal();
+    journal.append({
+      runId: "run-4",
+      attempt: 1,
+      type: "dispatch_claim",
+      payload: {
+        idempotencyKey: "session:plan:run-4:v1:hash",
+        planExecution: true,
+        planVersion: 1,
+        runRef: "run-4",
+      },
+    });
+    const record = (id: string, status: string) => ({
+      id,
+      objective: `Objective ${id}`,
+      status,
+      attempt: 1,
+      usage: { contextTokens: 0, toolCalls: 0, tokens: 0, wallMs: 0 },
+      repairTurns: 0,
+    });
+    journal.append({
+      runId: "run-4",
+      workerId: "a",
+      attempt: 1,
+      type: "worker_state",
+      payload: {
+        planExecution: true,
+        status: "completed",
+        record: record("a", "completed"),
+      },
+    });
+    journal.append({
+      runId: "run-4",
+      workerId: "b",
+      attempt: 1,
+      type: "worker_state",
+      payload: {
+        planExecution: true,
+        status: "running",
+        record: record("b", "running"),
+      },
+    });
+    const { runner, calls } = recordingRunner();
+    const submission = createPlanActCaller(
+      new PlanExecutionService({ journal }),
+    ).submit({
+      planInput: decompositionPlan(),
+      runSubtask: runner,
+      idempotencyKey: "session:plan:run-4:v1:hash",
+      runId: "run-4",
+      planVersion: 1,
+    });
+    expect(submission.duplicate).toBe(true);
+    const result = await submission.promise;
+    expect(calls).toEqual([]);
+    expect(result.records.map((entry) => entry.status)).toEqual([
+      "completed",
+      "blocked",
+      "blocked",
+    ]);
+  });
+
+  it("invalid plan does not claim the idempotency key", async () => {
+    const { journal } = tempJournal();
+    const caller = createPlanActCaller(new PlanExecutionService({ journal }));
+    const { runner, calls } = recordingRunner();
+    const invalid = await caller.submit({
+      planInput: { schemaVersion: 1, objective: "x", subtasks: [] },
+      runSubtask: runner,
+      idempotencyKey: "session:plan:run-5:v1:hash",
+      runId: "run-5",
+    }).promise;
+    expect(invalid.workersStarted).toBe(0);
+    expect(
+      journal.readAll().some((event) => event.type === "dispatch_claim"),
+    ).toBe(false);
+    const corrected = caller.submit({
+      planInput: decompositionPlan(),
+      runSubtask: runner,
+      idempotencyKey: "session:plan:run-5:v1:hash",
+      runId: "run-5",
+    });
+    expect(corrected.duplicate).toBe(false);
+    await corrected.promise;
+    expect(calls.map((call) => call.id)).toEqual(["a", "b", "c"]);
+  });
+});
