@@ -156,6 +156,31 @@ describe("LocalDelegationAdapter", () => {
     expect(calls.some(([t]) => t === "spawn_task")).toBe(false);
   });
 
+  it("backend disappearance fails closed, no fallback gap-F", async () => {
+    const calls: string[] = [];
+    const gone = new LocalDelegationAdapter(async (tool: string) => {
+      calls.push(tool);
+      if (tool === "list_backends") return { backends: [{ name: "mine" }, { name: "other" }] };
+      if (tool === "spawn_task") throw new Error("backend mine disappeared");
+      throw new Error(tool);
+    });
+    await expect(gone.submit("w-gone", { kind: "summarization", prompt: "x", risk: "low", backend: "mine" })).rejects.toThrow(/disappeared/);
+    expect(calls.filter((t) => t === "spawn_task")).toHaveLength(1);
+    const vanished = new LocalDelegationAdapter(async (tool: string) => {
+      if (tool === "list_backends") return { backends: [{ name: "mine" }] };
+      if (tool === "spawn_task") return { task_id: "ext-vanish" };
+      if (tool === "task_status") throw new Error("backend mine disappeared");
+      if (tool === "wait_task") return { state: "running" };
+      if (tool === "cancel_task") return {};
+      throw new Error(tool);
+    }, {}, { heartbeatIntervalMs: 10 });
+    const request = { kind: "summarization" as const, prompt: "x", risk: "low" as const, backend: "mine" };
+    await vanished.submit("w-vanish", request);
+    const outcome = await vanished.wait("w-vanish", request, 1000);
+    expect(outcome.ok).toBe(false);
+    expect(outcome.state).not.toBe("completed");
+  });
+
   it("submits once, records external id, waits and validates", async () => {
     const states: string[] = [];
     const callTool = vi.fn(async (tool: string) => {
