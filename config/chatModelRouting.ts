@@ -71,8 +71,20 @@ export function toRoutableModel(model: ILLM): RoutableModel {
     },
     tier: model.routing?.tier,
     pricing: model.routing?.pricing,
-    // Unknown configuration health is not proof of eligibility.
-    healthy: modelHealthy(model) === true && (!endpoint || (endpoint.connected && endpoint.healthy && endpoint.fresh)),
+    // Unknown configuration health is not proof of eligibility. SSH
+    // models are live discovery only: disconnect purges them from
+    // config and the registry, so no connected endpoint is ineligible.
+    // Snapshot age alone is not disconnect for an idle machine.
+    healthy:
+      modelHealthy(model) === true &&
+      (modelOrigin(model) === "ssh"
+        ? Boolean(
+            endpoint &&
+              endpoint.connected &&
+              endpoint.healthy &&
+              !endpoint.identityConflict,
+          )
+        : !endpoint || (endpoint.connected && endpoint.healthy)),
     inferenceScore: route?.score,
     providerRank: providerPriorityRank(model.providerName, model.apiBase, model.origin, model.originName),
   };

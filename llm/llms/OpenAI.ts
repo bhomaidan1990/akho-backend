@@ -17,6 +17,7 @@ import {
   Tool,
 } from "../../index.js";
 import { renderChatMessage } from "../../internal/util/messageContent";
+import { extractInferenceRequestId } from "../../internal/llm/localInference";
 import { BaseLLM } from "../index.js";
 import {
   fromChatCompletionChunk,
@@ -509,6 +510,7 @@ class OpenAI extends BaseLLM {
     });
 
     for await (const value of streamSse(response)) {
+      this.noteRequestId(extractInferenceRequestId({ body: value }));
       if (value.choices?.[0]?.text && value.finish_reason !== "eos") {
         yield value.choices[0].text;
       }
@@ -558,11 +560,13 @@ class OpenAI extends BaseLLM {
         return; // Aborted by user
       }
       const data = await response.json();
+      this.noteRequestId(extractInferenceRequestId({ body: data }));
       yield data.choices[0].message;
       return;
     }
 
     for await (const value of streamSse(response)) {
+      this.noteRequestId(extractInferenceRequestId({ body: value }));
       const chunk = fromChatCompletionChunk(value);
       if (chunk) {
         yield chunk;

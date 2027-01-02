@@ -1,6 +1,16 @@
 import { mergeConfigYamlRequestOptions, ModelConfig } from "../yaml-schema";
 
 import { ContinueConfig, ILLMLogger, LLMOptions } from "../..";
+import {
+  isGenericLocalProviderName,
+  LLAMARACK_SECRET_NAME,
+  resolveLocalInferenceRoute,
+} from "../../internal/llm/localInference";
+import {
+  deriveModelIdentities,
+  isPlaceholderModelAlias,
+  type DiscoveredModelIdentity,
+} from "../../internal/llm/modelSelection";
 import { BaseLLM } from "../../llm";
 import { LLMClasses } from "../../llm/llms";
 
@@ -79,6 +89,7 @@ async function modelConfigToBaseLLM({
   config,
   isFromAutoDetect,
   detectedContextLength,
+  modelIdentity,
 }: {
   model: ModelConfig;
   uniqueId: string;
@@ -86,7 +97,32 @@ async function modelConfigToBaseLLM({
   config: ContinueConfig;
   isFromAutoDetect?: boolean;
   detectedContextLength?: number;
+  modelIdentity?: DiscoveredModelIdentity;
 }): Promise<BaseLLM | undefined> {
+  const route = resolveLocalInferenceRoute(
+    { provider: model.provider, apiBase: model.apiBase, origin: model.origin },
+    process.env,
+  );
+  if (route.localDefault) {
+    const legacyOpenAi = ["openai", "openai-compatible"].includes(
+      String(model.provider).toLowerCase(),
+    );
+    model = {
+      ...model,
+      provider: "llamarack",
+      apiBase: route.apiBase,
+      origin: "local",
+      ...(legacyOpenAi
+        ? process.env[LLAMARACK_SECRET_NAME]?.trim()
+          ? { apiKey: process.env[LLAMARACK_SECRET_NAME]!.trim() }
+          : {}
+        : model.apiKey
+          ? {}
+          : process.env[LLAMARACK_SECRET_NAME]?.trim()
+            ? { apiKey: process.env[LLAMARACK_SECRET_NAME]!.trim() }
+            : {}),
+    } as ModelConfig;
+  }
   const cls = getModelClass(model);
 
   if (!cls) {
@@ -103,8 +139,20 @@ async function modelConfigToBaseLLM({
   const contextLength =
     model.contextLength ?? model.defaultCompletionOptions?.contextLength;
 
+  const defaultLocalUrl = (process.env.AKHO_LLAMARACK_URL ?? "")
+    .trim()
+    .replace(/\/+$/, "");
+  const origin =
+    rest.origin ??
+    (["llamarack", "llama.cpp"].includes(model.provider) &&
+    (!rest.apiBase?.trim() ||
+      (defaultLocalUrl &&
+        rest.apiBase.trim().replace(/\/+$/, "") === defaultLocalUrl))
+      ? "local"
+      : undefined);
   let options: LLMOptions = {
     ...rest,
+    ...(origin ? { origin } : {}),
     contextLength,
     detectedContextLength,
     completionOptions: {
@@ -116,7 +164,8 @@ async function modelConfigToBaseLLM({
     },
     logger: llmLogger,
     uniqueId,
-    title: model.name,
+    title: modelIdentity?.displayName ?? model.name,
+    modelIdentity,
     template: model.promptTemplates?.chat,
     promptTemplates: model.promptTemplates,
     baseAgentSystemMessage: model.chatOptions?.baseAgentSystemMessage,
@@ -230,10 +279,34 @@ async function autodetectModels({
 }): Promise<BaseLLM[]> {
   try {
     const modelNames = await llm.listModels();
+    const detectedIdentities = (
+      llm as { detectedIdentities?: Record<string, DiscoveredModelIdentity> }
+    ).detectedIdentities;
+    const baseIdentities =
+      detectedIdentities ??
+      Object.fromEntries(
+        deriveModelIdentities(
+          modelNames.map((id) => ({ id })),
+          { provider: model.provider, origin: model.origin, originName: model.originName },
+        ).map((identity) => [identity.upstreamId, identity]),
+      );
+    const identities = Object.fromEntries(
+      Object.entries(baseIdentities).map(([id, identity]) => [
+        id,
+        model.legacyModelIds?.length
+          ? {
+              ...identity,
+              legacyAliases: [
+                ...new Set([...identity.legacyAliases, ...model.legacyModelIds]),
+              ],
+            }
+          : identity,
+      ]),
+    );
     const detectedModels = await Promise.all(
       modelNames.map(async (modelName) => {
         // To ensure there are no infinite loops
-        if (modelName === AUTODETECT) {
+        if (modelName === AUTODETECT || identities[modelName]?.publishable === false) {
           return undefined;
         }
         const reported = (
@@ -264,12 +337,21 @@ async function autodetectModels({
               : {}),
             modelOverrides: undefined,
             model: modelName,
-            // Clean model name only: SSH is shown by the yellow icon
-            // and grouping from origin metadata, never in the name.
-            name: modelName,
+            name: identities[modelName]?.displayName ?? modelName,
+            routing: {
+              ...model.routing,
+              ...(identities[modelName]?.metadata.instanceId
+                ? { instanceId: identities[modelName].metadata.instanceId }
+                : {}),
+              ...(identities[modelName]?.metadata.device
+                ? { deviceIds: [identities[modelName].metadata.device] }
+                : {}),
+            },
             capabilities: model.capabilities ?? detectedCapabilities(reported),
           },
-          detectedContextLength,
+          detectedContextLength:
+            detectedContextLength ?? identities[modelName]?.metadata.contextLength,
+          modelIdentity: identities[modelName],
           uniqueId,
           llmLogger,
           config,
@@ -285,7 +367,10 @@ async function autodetectModels({
               user?.uploadImage ??
               (reported ? reported.includes("vision") : false),
             tools:
-              user?.tools ?? (reported ? reported.includes("tools") : false),
+              user?.tools ??
+              (reported
+                ? reported.includes("tools")
+                : detected.capabilities?.tools),
             reasoning:
               user?.reasoning ??
               (reported ? reported.includes("thinking") : false),
@@ -328,11 +413,37 @@ export async function llmsFromModelConfig({
   llmLogger: ILLMLogger;
   config: ContinueConfig;
 }): Promise<BaseLLM[]> {
+  const genericLocalName =
+    model.origin !== "ssh" && isGenericLocalProviderName(model.name);
+  const explicitIdentity =
+    model.model !== AUTODETECT &&
+    (model.legacyModelIds?.length ||
+      isPlaceholderModelAlias(model.model) ||
+      genericLocalName)
+      ? deriveModelIdentities(
+          [
+            {
+              id: model.model,
+              ...(genericLocalName ? {} : { name: model.name }),
+              legacy_ids: [
+                ...(model.legacyModelIds ?? []),
+                ...(genericLocalName ? [model.name] : []),
+              ],
+            },
+          ],
+          {
+            provider: genericLocalName ? "llamarack" : model.provider,
+            origin: genericLocalName ? "local" : model.origin,
+            originName: model.originName,
+          },
+        )[0]
+      : undefined;
   const baseLlm = await modelConfigToBaseLLM({
     model,
     uniqueId,
     llmLogger,
     config,
+    modelIdentity: explicitIdentity?.publishable ? explicitIdentity : undefined,
   });
   if (!baseLlm) {
     return [];
@@ -341,6 +452,14 @@ export async function llmsFromModelConfig({
   if (model.unavailable) {
     // A disconnected machine is not a model. Publish zero models;
     // the picker renders the machine with a Connect action instead.
+    return [];
+  }
+  if (
+    model.model !== AUTODETECT &&
+    isPlaceholderModelAlias(model.model) &&
+    (isPlaceholderModelAlias(model.name) ||
+      model.name.trim().toLowerCase().startsWith(model.model.trim().toLowerCase()))
+  ) {
     return [];
   }
   if (model.model === AUTODETECT) {

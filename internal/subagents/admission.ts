@@ -28,7 +28,14 @@ export interface Reservation {
   id: string;
   holderId: string;
   pools: string[];
-  /** Idempotent. Returns true only for the first release. */
+  generation: number;
+  leaseMs?: number;
+  leaseExpiresAt?: number;
+  expired: boolean;
+  priority?: "interactive" | "background";
+  isCurrent: () => boolean;
+  checkGeneration: (generation: number) => boolean;
+  renew: () => boolean;
   release: () => boolean;
 }
 
@@ -44,6 +51,7 @@ export interface PoolState {
 }
 
 const MAX_POOLS_PER_ACQUIRE = 16;
+export const DEFAULT_WORKER_LEASE_MS = 120_000;
 
 function saneCapacity(value: number): number {
   return Number.isInteger(value) && value >= 1 ? Math.min(value, 64) : 1;
@@ -66,16 +74,47 @@ export class ReservationManager {
     string,
     { capacity: number; holders: Set<string> }
   >();
-  private readonly reservations = new Map<string, Reservation>();
+  private readonly reservations = new Map<
+    string,
+    { reservation: Reservation; expire: () => boolean }
+  >();
   private readonly releaseListeners = new Set<() => void>();
   private sequence = 0;
+  private readonly leaseMs?: number;
+  private readonly now: () => number;
+  private readonly onExpire?: (holderId: string) => void;
+
+  constructor(options?: {
+    leaseMs?: number;
+    now?: () => number;
+    onExpire?: (holderId: string) => void;
+  }) {
+    this.leaseMs =
+      options?.leaseMs && options.leaseMs > 0 ? options.leaseMs : undefined;
+    this.now = options?.now ?? Date.now;
+    this.onExpire = options?.onExpire;
+  }
+
+  expireLeases(): string[] {
+    const now = this.now();
+    const due = [...this.reservations.values()].filter(
+      ({ reservation }) =>
+        !reservation.expired &&
+        reservation.leaseExpiresAt !== undefined &&
+        reservation.leaseExpiresAt <= now,
+    );
+    return due
+      .filter((entry) => entry.expire())
+      .map((entry) => entry.reservation.holderId);
+  }
 
   /**
    * Atomically acquire every required pool or none of them.
    * Duplicate pool keys collapse to the smallest capacity, the
    * conservative reading of inconsistent limits.
    */
-  tryAcquire(holderId: string, requirements: PoolRequirement[]): AcquireResult {
+  tryAcquire(holderId: string, requirements: PoolRequirement[], options?: { leaseMs?: number; priority?: "interactive" | "background"; onExpire?: (reservation: Reservation) => void }): AcquireResult {
+    this.expireLeases();
     const wanted = new Map<string, number>();
     for (const requirement of requirements.slice(0, MAX_POOLS_PER_ACQUIRE)) {
       const poolKey = requirement.poolKey.slice(0, 256);
@@ -122,30 +161,86 @@ export class ReservationManager {
       this.pools.set(poolKey, pool);
     }
     let released = false;
+    let expiryTimer: ReturnType<typeof setTimeout> | undefined;
+    const leaseMs = options?.leaseMs === undefined ? this.leaseMs : options.leaseMs > 0 ? options.leaseMs : undefined;
+    const releaseInternal = (): boolean => {
+      if (released) return false;
+      released = true;
+      if (expiryTimer) clearTimeout(expiryTimer);
+      this.reservations.delete(id);
+      for (const poolKey of reservation.pools) {
+        this.pools.get(poolKey)?.holders.delete(id);
+      }
+      for (const listener of [...this.releaseListeners]) {
+        try {
+          listener();
+        } catch {
+          // A broken waiter must not block release.
+        }
+      }
+      return true;
+    };
+    const expire = (): boolean => {
+      if (released || reservation.expired) return false;
+      reservation.expired = true;
+      try {
+        options?.onExpire?.(reservation);
+      } catch {
+        // Fencing must not block capacity release.
+      }
+      try {
+        this.onExpire?.(holderId);
+      } catch {
+        // Expiry notification must not block capacity release.
+      }
+      releaseInternal();
+      return true;
+    };
     const reservation: Reservation = {
       id,
       holderId,
       pools: [...wanted.keys()],
-      release: () => {
-        if (released) {
+      generation: this.sequence,
+      leaseMs,
+      priority: options?.priority,
+      leaseExpiresAt: leaseMs ? this.now() + leaseMs : undefined,
+      expired: false,
+      isCurrent: () =>
+        !released &&
+        !reservation.expired &&
+        (reservation.leaseExpiresAt === undefined ||
+          reservation.leaseExpiresAt > this.now()),
+      // Commit and external-submit fence: the generation captured
+      // at grant must still be the live, unexpired reservation.
+      checkGeneration: (generation: number) =>
+        generation === reservation.generation && reservation.isCurrent(),
+      renew: () => {
+        if (released || reservation.expired || !leaseMs) return false;
+        if (
+          reservation.leaseExpiresAt !== undefined &&
+          reservation.leaseExpiresAt <= this.now()
+        ) {
+          expire();
           return false;
         }
-        released = true;
-        this.reservations.delete(id);
-        for (const poolKey of reservation.pools) {
-          this.pools.get(poolKey)?.holders.delete(id);
-        }
-        for (const listener of [...this.releaseListeners]) {
-          try {
-            listener();
-          } catch {
-            // A broken waiter must not block release.
-          }
-        }
+        reservation.leaseExpiresAt = this.now() + leaseMs;
         return true;
       },
+      release: () => (reservation.expired ? false : releaseInternal()),
     };
-    this.reservations.set(id, reservation);
+    this.reservations.set(id, { reservation, expire });
+    if (leaseMs) {
+      const armExpiry = () => {
+        const remaining = (reservation.leaseExpiresAt ?? 0) - this.now();
+        expiryTimer = setTimeout(() => {
+          if (released || reservation.expired) return;
+          if ((reservation.leaseExpiresAt ?? 0) <= this.now()) expire();
+          else armExpiry();
+        }, Math.max(1, Math.min(remaining, leaseMs)));
+        expiryTimer.unref?.();
+      };
+      armExpiry();
+    }
     return { ok: true, reservation };
   }
 
@@ -156,6 +251,7 @@ export class ReservationManager {
   }
 
   activeCount(poolKey?: string): number {
+    this.expireLeases();
     if (poolKey !== undefined) {
       return this.pools.get(poolKey)?.holders.size ?? 0;
     }
@@ -163,6 +259,7 @@ export class ReservationManager {
   }
 
   snapshot(): PoolState[] {
+    this.expireLeases();
     return [...this.pools.entries()]
       .sort(([a], [b]) => a.localeCompare(b))
       .map(([poolKey, pool]) => ({
@@ -170,10 +267,10 @@ export class ReservationManager {
         capacity: pool.capacity,
         active: pool.holders.size,
         holders: [...pool.holders]
-          .map((id) => this.reservations.get(id)?.holderId ?? id)
+          .map((id) => this.reservations.get(id)?.reservation.holderId ?? id)
           .slice(0, 64),
       }));
   }
 }
 
-export const globalAdmissionManager = new ReservationManager();
+export const globalAdmissionManager = new ReservationManager({ leaseMs: DEFAULT_WORKER_LEASE_MS });

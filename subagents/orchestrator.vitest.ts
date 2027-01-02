@@ -10,6 +10,7 @@ import {
   cancelAllSubagents,
   cancelSubagentsForSession,
   isLocalModel,
+  fleetMachineForModel,
   modelLocation,
   providerConcurrency,
   registerOrchestrator,
@@ -18,6 +19,8 @@ import {
   WorkerToolExecutor,
 } from "./orchestrator";
 import { resolveModelOrigin } from "../internal/llm/modelOrigin";
+import { deriveAttemptId, deriveRepairAttemptId, parseWorkerRunSnapshot } from "../internal/subagents/workerResult";
+import { inferenceRequestContext } from "../internal/llm/localInference";
 
 type Turn =
   | { text: string }
@@ -117,6 +120,7 @@ function makeOrchestrator(
     journal?: WorkerJournal;
     recordDir?: string;
     runId?: string;
+    fence?: () => boolean;
   } = {},
 ) {
   const snapshots: unknown[] = [];
@@ -132,6 +136,7 @@ function makeOrchestrator(
     submitAfterToolSteps: options.submitAfterToolSteps,
     maxContextTokens: options.maxContextTokens,
     journal: options.journal,
+    fence: options.fence,
     onSnapshot: (snapshot) => snapshots.push(snapshot),
   });
   return { orchestrator, snapshots };
@@ -154,6 +159,41 @@ describe("SubagentOrchestrator", () => {
     expect(worker.result?.findings[0].evidence[0].line).toBe(410);
     expect(worker.toolsCalled).toContain("grep_search");
     expect(worker.toolsAllowed.length).toBeLessThanOrEqual(8);
+  });
+
+  it("stamps attemptId on snapshot result and journal gap-A", async () => {
+    const dir = recordDir();
+    const journal = new WorkerJournal(dir);
+    const { orchestrator, snapshots } = makeOrchestrator([submitTurn], { journal, runId: "run-gap-a" });
+    const snapshot = await orchestrator.startRun([{ workerId: "w1", title: "Trace", prompt: "Find" }], { sessionId: "s-a" });
+    const attemptId = deriveAttemptId("run-gap-a", "w1", 1);
+    expect(snapshot.workers[0].attemptId).toBe(attemptId);
+    expect((snapshot.workers[0].result as { attemptId?: string })?.attemptId).toBe(attemptId);
+    expect((snapshots.at(-1) as typeof snapshot).workers[0].attemptId).toBe(attemptId);
+    const events = journal.readAll().filter((e) => e.type === "worker_state");
+    expect(events.length).toBeGreaterThan(0);
+    expect(events.every((e) => (e.payload.workers as Array<{ attemptId?: string }>)[0].attemptId === attemptId)).toBe(true);
+    expect(deriveRepairAttemptId("run-gap-a", "w1", 1, 1)).not.toBe(attemptId);
+    expect(deriveRepairAttemptId("run-gap-a", "w1", 1, 2)).not.toBe(deriveRepairAttemptId("run-gap-a", "w1", 1, 1));
+  });
+
+  it("defers completed publication until sequential fence acceptance gap-B", async () => {
+    const dir = recordDir();
+    const journal = new WorkerJournal(dir);
+    let current = true;
+    const { orchestrator, snapshots } = makeOrchestrator([submitTurn], { journal, runId: "run-gap-b", fence: () => current });
+    const snapshot = await orchestrator.startRun([{ workerId: "w1", title: "Trace", prompt: "Find" }], { sessionId: "s-b" });
+    expect(snapshot.workers[0].status).toBe("completed");
+    const published = snapshots as Array<typeof snapshot>;
+    expect(published.some((snap) => snap.workers[0].status === "completed")).toBe(false);
+    expect(published.at(-1)?.workers[0].status).toBe("verifying");
+    expect(published.at(-1)?.workers[0].result).toBeUndefined();
+    expect(journal.readAll().some((e) => JSON.stringify(e.payload).includes('"completed"'))).toBe(false);
+    current = false;
+    const expired = makeOrchestrator([submitTurn], { journal, runId: "run-gap-b2", fence: () => current });
+    const unknown = await expired.orchestrator.startRun([{ workerId: "w1", title: "Trace", prompt: "Find" }], { sessionId: "s-b2" });
+    expect(unknown.workers[0].status).toBe("unknown");
+    expect(unknown.workers[0].result?.status).toBe("blocked");
   });
 
   it("does not execute a repeated identical read, it forces submit with gathered evidence", async () => {
@@ -493,30 +533,999 @@ describe("SubagentOrchestrator", () => {
     expect(snapshot.workers[0].toolsCalled).toContain("run_terminal_command");
   });
 
-  it("repairs evidence-required results by reopening read tools", async () => {
-    const { orchestrator } = makeOrchestrator([
-      { tool: "submit_result", args: { summary: "Guessed", findings: [{ claim: "high issue", evidence: [] }], filesRead: [], blockers: [] } },
-      { tool: "read_file", args: { filepath: "backend/tools/callTool.ts" } },
-      submitTurn,
-    ]);
+  it("repairs evidence-required results with a bounded packet after a guessed submit", async () => {
+    const executed: string[] = [];
+    const { orchestrator } = makeOrchestrator(
+      [
+        {
+          tool: "submit_result",
+          args: {
+            summary: "Guessed",
+            findings: [{ claim: "high issue", evidence: [] }],
+            filesRead: [],
+            blockers: [],
+          },
+        },
+        {
+          tool: "submit_result",
+          args: {
+            summary: "Found the dispatch",
+            findings: [
+              {
+                claim: "callTool dispatches built-ins",
+                evidence: [
+                  {
+                    path: "backend/tools/callTool.ts",
+                    line: 1,
+                    observation: "exported function in packet",
+                  },
+                ],
+              },
+            ],
+            filesRead: ["backend/tools/callTool.ts"],
+            blockers: [],
+          },
+        },
+      ],
+      {
+        executeTool: async (name) => {
+          executed.push(name);
+          if (name === "file_glob_search") return "backend/tools/callTool.ts";
+          if (name === "read_file_range")
+            return "export function callTool() {}";
+          return "tool output";
+        },
+      },
+    );
     const snapshot = await orchestrator.startRun([
-      { title: "Review", prompt: "Review backend. Return exact file evidence and severity." },
+      {
+        title: "Review",
+        prompt:
+          "Review backend tools. Return exact file evidence and severity.",
+      },
     ]);
     expect(snapshot.workers[0].status).toBe("completed");
     expect(snapshot.workers[0].validationFailures).toBe(1);
-    expect(snapshot.workers[0].toolsCalled).toContain("read_file");
-    expect(snapshot.workers[0].result?.filesRead).toEqual(["backend/tools/callTool.ts"]);
+    expect(executed).toEqual(["file_glob_search", "read_file_range"]);
+    expect(snapshot.workers[0].toolsCalled).toContain("read_file_range");
+    expect(snapshot.workers[0].result?.filesRead).toEqual([
+      "backend/tools/callTool.ts",
+    ]);
   });
 
-  it("blocks evidence-required results when no files are inspected", async () => {
-    const guessed: Turn = { tool: "submit_result", args: { summary: "Guessed", findings: [{ claim: "high issue", evidence: [] }], filesRead: [], blockers: [] } };
-    const { orchestrator } = makeOrchestrator([guessed, guessed, guessed]);
+  it("gathers packet evidence for GUI Plan wording: with file evidence, cite exact evidence", async () => {
+    const executed: string[] = [];
+    const { orchestrator } = makeOrchestrator(
+      [{ text: "Frontend review pending file evidence. No files inspected yet." }, submitTurn],
+      {
+        executeTool: async (name) => {
+          executed.push(name);
+          if (name === "file_glob_search") return "backend/tools/callTool.ts";
+          if (name === "read_file_range") return "export function callTool() {}";
+          return "tool output";
+        },
+      },
+    );
     const snapshot = await orchestrator.startRun([
-      { title: "Review", prompt: "Review backend. Return exact file evidence and severity." },
+      {
+        title: "Review frontend with file evidence",
+        prompt:
+          "Review frontend with file evidence. Investigate only this slice. Cite exact evidence, severity, and a prioritized recommendation. Acceptance criteria: Exact evidence cited or explicit blocker recorded",
+      },
+    ]);
+    expect(executed).toContain("read_file_range");
+    expect(snapshot.workers[0].toolsCalled).toContain("read_file_range");
+    expect(snapshot.workers[0].result?.filesRead).toEqual([
+      "backend/tools/callTool.ts",
+    ]);
+    expect(snapshot.workers[0].status).toBe("completed");
+  });
+
+  it("blocks evidence-required results when the packet cannot gather evidence", async () => {
+    const guessed: Turn = {
+      tool: "submit_result",
+      args: {
+        summary: "Guessed",
+        findings: [{ claim: "high issue", evidence: [] }],
+        filesRead: [],
+        blockers: [],
+      },
+    };
+    const { orchestrator } = makeOrchestrator([guessed, guessed, guessed], {
+      executeTool: async (name) =>
+        name === "file_glob_search"
+          ? "The glob search returned no results."
+          : "0 entries (files and folders) in . (complete)\nNo files/folders found in .",
+    });
+    const snapshot = await orchestrator.startRun([
+      {
+        title: "Review",
+        prompt: "Review backend. Return exact file evidence and severity.",
+      },
     ]);
     expect(snapshot.workers[0].status).toBe("blocked");
     expect(snapshot.workers[0].result?.status).toBe("blocked");
-    expect(snapshot.workers[0].result?.blockers.join(" ")).toContain("no read or search tool");
+    expect(snapshot.workers[0].result?.findings).toEqual([]);
+    expect(snapshot.workers[0].result?.blockers.join(" ")).toContain(
+      "evidence packet",
+    );
+    expect(snapshot.workers[0].toolsCalled).toContain("file_glob_search");
+  });
+
+  it("discards fabricated citations after a real read and failed repair", async () => {
+    const { orchestrator } = makeOrchestrator(
+      [
+        { tool: "read_file", args: { filepath: "backend/tools/index.ts" } },
+        {
+          tool: "submit_result",
+          args: {
+            summary: "Fabricated",
+            findings: [
+              {
+                claim: "invented",
+                evidence: [
+                  {
+                    path: "backend/tools/never-read.ts",
+                    line: 1,
+                    observation: "invented",
+                  },
+                ],
+              },
+            ],
+            filesRead: ["backend/tools/never-read.ts"],
+            blockers: [],
+          },
+        },
+      ],
+      { executeTool: async () => "real inspected content" },
+    );
+    const snapshot = await orchestrator.startRun([
+      {
+        title: "Review",
+        prompt: "Review backend. Return exact file evidence.",
+      },
+    ]);
+    expect(snapshot.workers[0].status).toBe("completed");
+    expect(snapshot.workers[0].result?.status).toBe("completed");
+    expect(snapshot.workers[0].result?.filesRead).toEqual([
+      "backend/tools/index.ts",
+    ]);
+    expect(JSON.stringify(snapshot.workers[0].result)).not.toContain(
+      "never-read",
+    );
+    expect(snapshot.workers[0].result?.summary).toContain(
+      "no concrete finding",
+    );
+    expect(snapshot.workers[0].result?.blockers).toEqual([]);
+    expect(snapshot.workers[0].validationFailures).toBe(1);
+  });
+
+  it("does not verify a fabricated path that only shares a suffix with a read file", async () => {
+    const { orchestrator } = makeOrchestrator(
+      [
+        { tool: "read_file", args: { filepath: "backend/tools/index.ts" } },
+        {
+          tool: "submit_result",
+          args: {
+            summary: "Fabricated suffix",
+            findings: [
+              {
+                claim: "invented",
+                evidence: [
+                  {
+                    path: "mirror/backend/tools/index.ts",
+                    line: 1,
+                    observation: "invented",
+                  },
+                ],
+              },
+            ],
+            filesRead: ["mirror/backend/tools/index.ts"],
+            blockers: [],
+          },
+        },
+      ],
+      { executeTool: async () => "real inspected content" },
+    );
+    const snapshot = await orchestrator.startRun([
+      {
+        title: "Review",
+        prompt: "Review backend. Return exact file evidence.",
+      },
+    ]);
+    expect(JSON.stringify(snapshot.workers[0].result)).not.toContain(
+      "mirror/backend",
+    );
+    expect(snapshot.workers[0].result?.summary).toContain(
+      "no concrete finding",
+    );
+  });
+
+  it("completes truthfully from inspected files after empty findings and failed repair", async () => {
+    const { orchestrator } = makeOrchestrator(
+      [
+        { tool: "read_file", args: { filepath: "backend/tools/index.ts" } },
+        {
+          tool: "submit_result",
+          args: {
+            summary: "No evidence",
+            findings: [{ claim: "unsupported", evidence: [] }],
+            filesRead: [],
+            blockers: [],
+          },
+        },
+      ],
+      { executeTool: async () => "real inspected content" },
+    );
+    const snapshot = await orchestrator.startRun([
+      {
+        title: "Review",
+        prompt: "Review backend. Return exact file evidence.",
+      },
+    ]);
+    expect(snapshot.workers[0].status).toBe("completed");
+    expect(snapshot.workers[0].result?.filesRead).toEqual([
+      "backend/tools/index.ts",
+    ]);
+    expect(snapshot.workers[0].result?.summary).toContain(
+      "no concrete finding",
+    );
+    expect(snapshot.workers[0].result?.summary).not.toContain(
+      "did not inspect",
+    );
+    expect(snapshot.workers[0].result?.blockers).toEqual([]);
+    expect(snapshot.workers[0].validationFailures).toBe(1);
+  });
+
+  it("strips unverified evidence and marker findings when verified evidence remains", async () => {
+    const { orchestrator } = makeOrchestrator(
+      [
+        { tool: "file_glob_search", args: { pattern: "docs/**/*" } },
+        { tool: "grep_search", args: { query: "adapter" } },
+        {
+          tool: "read_file_range",
+          args: { filepath: "docs/adapter-card-template.md", startLine: 1, endLine: 70 },
+        },
+        {
+          tool: "read_file_range",
+          args: { filepath: "docs/adapters.md", startLine: 1, endLine: 70 },
+        },
+        {
+          tool: "submit_result",
+          args: {
+            summary: "Docs inspected",
+            findings: [
+              {
+                claim: "adapters doc lists adapters",
+                evidence: [
+                  {
+                    path: "docs/adapters.md",
+                    line: 1,
+                    observation: "adapter heading",
+                  },
+                  {
+                    path: "docs/never-read.md",
+                    line: 9,
+                    observation: "invented location",
+                  },
+                ],
+              },
+              {
+                claim: "invented finding",
+                evidence: [
+                  {
+                    path: "docs/never-read.md",
+                    line: 3,
+                    observation: "invented location",
+                  },
+                ],
+              },
+              {
+                claim: "---",
+                evidence: [
+                  {
+                    path: "docs/adapters.md",
+                    line: 2,
+                    observation: "marker noise",
+                  },
+                ],
+              },
+            ],
+            filesRead: ["docs/adapters.md"],
+            blockers: [],
+          },
+        },
+      ],
+      { executeTool: async () => "real inspected docs content" },
+    );
+    const snapshot = await orchestrator.startRun([
+      {
+        title: "Review docs",
+        prompt:
+          "Review docs with file evidence. Acceptance criteria: Exact evidence cited or explicit blocker recorded",
+      },
+    ]);
+    const worker = snapshot.workers[0];
+    expect(worker.status).toBe("completed");
+    expect(worker.result?.status).toBe("completed");
+    expect(worker.result?.filesRead).toEqual([
+      "docs/adapter-card-template.md",
+      "docs/adapters.md",
+    ]);
+    expect(worker.result?.findings).toEqual([
+      {
+        claim: "adapters doc lists adapters",
+        evidence: [
+          {
+            path: "docs/adapters.md",
+            line: 1,
+            observation: "adapter heading",
+            verified: true,
+          },
+        ],
+      },
+    ]);
+    expect(JSON.stringify(worker.result)).not.toContain("never-read");
+    expect(worker.result?.summary).not.toContain("did not inspect");
+    expect(worker.result?.blockers).toEqual([]);
+  });
+
+  it("completes truthfully from inspected files when all evidence is unverified", async () => {
+    const fabricatedSubmit: Turn = {
+      tool: "submit_result",
+      args: {
+        summary: "Docs inspected",
+        findings: [
+          {
+            claim: "invented finding",
+            evidence: [
+              {
+                path: "docs/never-read.md",
+                line: 9,
+                observation: "invented location",
+              },
+            ],
+          },
+        ],
+        filesRead: ["docs/never-read.md"],
+        blockers: [],
+      },
+    };
+    const { orchestrator } = makeOrchestrator(
+      [
+        {
+          tool: "read_file_range",
+          args: { filepath: "docs/adapter-card-template.md", startLine: 1, endLine: 70 },
+        },
+        {
+          tool: "read_file_range",
+          args: { filepath: "docs/adapters.md", startLine: 1, endLine: 70 },
+        },
+        fabricatedSubmit,
+        fabricatedSubmit,
+      ],
+      { executeTool: async () => "real inspected docs content" },
+    );
+    const snapshot = await orchestrator.startRun([
+      {
+        title: "Review docs",
+        prompt:
+          "Review docs with file evidence. Acceptance criteria: Exact evidence cited or explicit blocker recorded",
+      },
+    ]);
+    const worker = snapshot.workers[0];
+    expect(worker.status).toBe("completed");
+    expect(worker.result?.status).toBe("completed");
+    expect(worker.result?.filesRead).toEqual([
+      "docs/adapter-card-template.md",
+      "docs/adapters.md",
+    ]);
+    expect(JSON.stringify(worker.result)).not.toContain("never-read");
+    expect(worker.result?.summary).toContain("no concrete finding");
+    expect(worker.result?.summary).not.toContain("did not inspect");
+    expect(worker.result?.blockers).toEqual([]);
+    expect(worker.result?.findings).toHaveLength(1);
+    expect(
+      worker.result?.findings[0].evidence.map((evidence) => evidence.path),
+    ).toEqual(["docs/adapter-card-template.md", "docs/adapters.md"]);
+    expect(
+      worker.result?.findings[0].evidence.every(
+        (evidence) => evidence.verified === true,
+      ),
+    ).toBe(true);
+  });
+
+  it("forces read tools, then packet evidence, then submit-only after prose", async () => {
+    const offered: string[][] = [];
+    const toolChoices: unknown[] = [];
+    const prompts: string[] = [];
+    const executed: Array<[string, Record<string, unknown>]> = [];
+    let index = 0;
+    const llm = {
+      title: "Fake Small",
+      model: "fake-small",
+      providerName: "llamarack",
+      apiBase: "http://llamarack:8000/v1/",
+      origin: "local",
+      originName: "llamarack",
+      contextLength: 32768,
+      countTokens: (text: string) => Math.ceil(text.length / 4),
+      async *streamChat(messages: unknown, _signal: AbortSignal, options: any) {
+        index++;
+        offered.push(options.tools.map((tool: any) => tool.function.name));
+        toolChoices.push(options.toolChoice);
+        prompts.push(JSON.stringify(messages));
+        if (index === 1) {
+          yield {
+            role: "assistant",
+            content: "I cannot use tools, here is prose.",
+          };
+        } else {
+          yield {
+            role: "assistant",
+            content: "",
+            toolCalls: [
+              {
+                id: "call-submit",
+                type: "function",
+                function: {
+                  name: "submit_result",
+                  arguments: JSON.stringify({
+                    summary: "Orchestrator inspected",
+                    findings: [
+                      {
+                        claim: "Orchestrator file exists",
+                        evidence: [
+                          {
+                            path: "subagents/orchestrator.ts",
+                            line: 1,
+                            observation: "first packet line",
+                          },
+                        ],
+                      },
+                    ],
+                    filesRead: ["subagents/orchestrator.ts"],
+                    blockers: [],
+                  }),
+                },
+              },
+            ],
+          };
+        }
+        return { role: "assistant", content: "" };
+      },
+    } as never;
+    const readTools = [
+      "ls",
+      "grep_search",
+      "file_glob_search",
+      "read_file",
+      "read_file_range",
+    ].map(
+      (name) =>
+        ({ type: "function", function: { name, parameters: {} } }) as never,
+    );
+    const orchestrator = new SubagentOrchestrator({
+      llm,
+      tools: readTools,
+      executeTool: async (name, args) => {
+        executed.push([name, args]);
+        if (name === "file_glob_search")
+          return "subagents/orchestrator.ts\nsubagents/journal.ts";
+        if (name === "read_file_range")
+          return 'import { randomUUID } from "node:crypto";\nsecond line';
+        return "unused";
+      },
+      verifyEvidenceFile: async () => 100,
+      recordDir: recordDir(),
+    });
+    const snapshot = await orchestrator.startRun([
+      {
+        title: "Review subagents",
+        prompt: "Review the subagents folder. Return exact file evidence.",
+      },
+    ]);
+    const worker = snapshot.workers[0];
+    expect(offered[0]).toEqual([
+      "ls",
+      "grep_search",
+      "file_glob_search",
+      "read_file",
+      "read_file_range",
+    ]);
+    expect(toolChoices[0]).toBe("required");
+    expect(offered[1]).toEqual(["submit_result"]);
+    expect(toolChoices[1]).toBe("required");
+    expect(executed[0]).toEqual([
+      "file_glob_search",
+      { pattern: "subagents/**/*" },
+    ]);
+    expect(executed[1][0]).toBe("read_file_range");
+    expect(prompts[1]).toContain("subagents/orchestrator.ts");
+    expect(prompts[1]).toContain("1: import");
+    expect(prompts[1]).toContain("Cite only packet/inspected paths");
+    expect(worker.status).toBe("completed");
+    expect(worker.modelLocation).toBe("Local");
+    expect(worker.fleet?.origin).toBe("local");
+    expect(worker.fleet?.machine).toBe("Local");
+    expect(worker.result?.filesRead).toEqual([
+      "subagents/journal.ts",
+      "subagents/orchestrator.ts",
+    ]);
+    expect(worker.result?.findings[0].evidence[0].verified).toBe(true);
+  });
+
+  it("packet falls back to ls and read when glob is not advertised", async () => {
+    const executed: string[] = [];
+    const llm = fakeLlm([
+      { text: "prose only" },
+      {
+        tool: "submit_result",
+        args: {
+          summary: "Listed",
+          findings: [
+            {
+              claim: "present",
+              evidence: [
+                { path: "src/present.ts", line: 1, observation: "export" },
+              ],
+            },
+          ],
+          filesRead: ["src/present.ts"],
+          blockers: [],
+        },
+      },
+    ]);
+    const orchestrator = new SubagentOrchestrator({
+      llm,
+      tools: ["ls", "read_file_range"].map(
+        (name) =>
+          ({ type: "function", function: { name, parameters: {} } }) as never,
+      ),
+      executeTool: async (name) => {
+        executed.push(name);
+        return name === "ls"
+          ? "1 entries (files and folders) in src (showing 1-1 of 1, complete)\npresent.ts"
+          : "export const present = true;";
+      },
+      recordDir: recordDir(),
+    });
+    const snapshot = await orchestrator.startRun([
+      {
+        title: "Review src",
+        prompt: "Review the src folder. Return exact file evidence.",
+      },
+    ]);
+    expect(executed).toEqual(["ls", "read_file_range"]);
+    expect(snapshot.workers[0].status).toBe("completed");
+    expect(snapshot.workers[0].result?.filesRead).toEqual(["src/present.ts"]);
+  });
+
+  it("packet discovers a present file when the named relevant file is absent", async () => {
+    const executed: string[] = [];
+    const { orchestrator } = makeOrchestrator(
+      [
+        { text: "prose only" },
+        {
+          tool: "submit_result",
+          args: {
+            summary: "Present inspected",
+            findings: [
+              {
+                claim: "present",
+                evidence: [
+                  { path: "src/present.ts", line: 1, observation: "export" },
+                ],
+              },
+            ],
+            filesRead: ["src/present.ts"],
+            blockers: [],
+          },
+        },
+      ],
+      {
+        executeTool: async (name, args) => {
+          executed.push(
+            `${name}:${String(args.filepath ?? args.pattern ?? "")}`,
+          );
+          if (
+            name === "read_file_range" &&
+            args.filepath === "src/missing.ts"
+          ) {
+            return "src/missing.ts does not exist";
+          }
+          if (name === "file_glob_search") return "src/present.ts";
+          return "export const present = true;";
+        },
+      },
+    );
+    const snapshot = await orchestrator.startRun([
+      {
+        title: "Review missing",
+        prompt: "Inspect `src/missing.ts`. Return exact file evidence.",
+      },
+    ]);
+    expect(executed).toEqual([
+      "read_file_range:src/missing.ts",
+      "file_glob_search:**/*",
+      "read_file_range:src/present.ts",
+    ]);
+    expect(snapshot.workers[0].status).toBe("completed");
+    expect(snapshot.workers[0].result?.filesRead).toEqual(["src/present.ts"]);
+  });
+
+  it("reads searched candidates deterministically when an evidence worker never reads", async () => {
+    const executed: Array<[string, Record<string, unknown>]> = [];
+    const emptySubmit: Turn = {
+      tool: "submit_result",
+      args: {
+        summary: "Docs reviewed",
+        findings: [{ claim: "docs look fine", evidence: [] }],
+        filesRead: [],
+        blockers: [],
+      },
+    };
+    const { orchestrator } = makeOrchestrator(
+      [
+        { tool: "ls", args: { dirPath: "docs" } },
+        { tool: "file_glob_search", args: { pattern: "docs/**/*" } },
+        { tool: "ls", args: { dirPath: ".", limit: 5 } },
+        { tool: "grep_search", args: { query: "guide" } },
+        emptySubmit,
+        {
+          tool: "submit_result",
+          args: {
+            summary: "Docs guide inspected",
+            findings: [
+              {
+                claim: "guide documents setup",
+                evidence: [
+                  {
+                    path: "docs/guide.md",
+                    line: 1,
+                    observation: "setup heading",
+                  },
+                ],
+              },
+            ],
+            filesRead: ["docs/guide.md"],
+            blockers: [],
+          },
+        },
+      ],
+      {
+        executeTool: async (name, args) => {
+          executed.push([name, args]);
+          if (name === "ls" && args.dirPath === "docs")
+            return "5 entries (files and folders) in docs (showing 1-5 of 5, complete)\nguide.md\n.env\nimage.png\nsecret-token.json\n../outside.md";
+          if (name === "file_glob_search")
+            return "docs/guide.md\ndocs/.env\ndocs/image.png\n/etc/passwd\nsrc/other.ts";
+          if (name === "ls")
+            return "2 entries (files and folders) in . (showing 1-2 of 2, complete)\ndocs\nsrc";
+          if (name === "grep_search")
+            return "./docs/guide.md\n  # Setup guide\n./docs/secret-token.json\n  token value";
+          if (name === "read_file_range")
+            return "# Setup guide\nInstall steps follow.";
+          return "tool output";
+        },
+      },
+    );
+    const snapshot = await orchestrator.startRun([
+      {
+        title: "Review docs",
+        prompt: "Review docs with file evidence. Acceptance criteria: file evidence cited.",
+        paths: [],
+      },
+    ]);
+    const worker = snapshot.workers[0];
+    const reads = executed.filter(([name]) => name.startsWith("read_file"));
+    expect(worker.status).toBe("completed");
+    expect(worker.result?.filesRead).toEqual(["docs/guide.md"]);
+    expect(worker.result?.findings[0].evidence[0].verified).toBe(true);
+    expect(reads).toEqual([
+      ["read_file_range", { filepath: "docs/guide.md", startLine: 1, endLine: 70 }],
+    ]);
+    expect(worker.toolsCalled).toContain("read_file_range");
+    expect(worker.validationFailures).toBe(1);
+  });
+
+  it("blocks truthfully with searched evidence when no readable candidate exists", async () => {
+    const executed: Array<[string, Record<string, unknown>]> = [];
+    const emptySubmit: Turn = {
+      tool: "submit_result",
+      args: {
+        summary: "Docs reviewed",
+        findings: [{ claim: "docs look fine", evidence: [] }],
+        filesRead: [],
+        blockers: ["cannot inspect docs"],
+      },
+    };
+    const { orchestrator } = makeOrchestrator(
+      [
+        { tool: "ls", args: { dirPath: "docs" } },
+        { tool: "file_glob_search", args: { pattern: "docs/**/*" } },
+        { tool: "grep_search", args: { query: "guide" } },
+        emptySubmit,
+      ],
+      {
+        executeTool: async (name, args) => {
+          executed.push([name, args]);
+          if (name === "ls")
+            return "3 entries (files and folders) in docs (showing 1-3 of 3, complete)\n.env\nimage.png\n../outside.md";
+          if (name === "file_glob_search")
+            return "docs/.env\ndocs/image.png\n/etc/passwd";
+          if (name === "grep_search")
+            return "./docs/secret-token.json\n  token value";
+          return "tool output";
+        },
+      },
+    );
+    const snapshot = await orchestrator.startRun([
+      {
+        title: "Review docs",
+        prompt: "Review docs with file evidence.",
+        paths: [],
+      },
+    ]);
+    const worker = snapshot.workers[0];
+    expect(worker.status).toBe("blocked");
+    expect(worker.result?.filesRead).toEqual([]);
+    expect(worker.result?.findings).toEqual([]);
+    expect(worker.result?.blockers.join(" ")).toContain("searched");
+    expect(
+      executed.filter(([name]) => name.startsWith("read_file")),
+    ).toEqual([]);
+  });
+
+  it("bounds packet reads from searched candidates and prefers the named area", async () => {
+    const reads: string[] = [];
+    const emptySubmit: Turn = {
+      tool: "submit_result",
+      args: {
+        summary: "Billing reviewed",
+        findings: [{ claim: "billing fine", evidence: [] }],
+        filesRead: [],
+        blockers: [],
+      },
+    };
+    const { orchestrator } = makeOrchestrator(
+      [
+        { tool: "file_glob_search", args: { pattern: "**/*" } },
+        emptySubmit,
+        {
+          tool: "submit_result",
+          args: {
+            summary: "Billing inspected",
+            findings: [
+              {
+                claim: "invoice flow present",
+                evidence: [
+                  {
+                    path: "billing/a.ts",
+                    line: 1,
+                    observation: "invoice export",
+                  },
+                ],
+              },
+            ],
+            filesRead: ["billing/a.ts"],
+            blockers: [],
+          },
+        },
+      ],
+      {
+        executeTool: async (name, args) => {
+          if (name === "file_glob_search")
+            return "src/other.ts\nbilling/d.ts\nbilling/c.ts\nbilling/b.ts\nbilling/a.ts\nbilling/a.ts";
+          if (name === "read_file_range") {
+            reads.push(String(args.filepath));
+            return "export const invoice = true;";
+          }
+          return "tool output";
+        },
+      },
+    );
+    const snapshot = await orchestrator.startRun([
+      {
+        title: "Review billing",
+        prompt: "Review billing with file evidence.",
+        paths: [],
+      },
+    ]);
+    expect(snapshot.workers[0].status).toBe("completed");
+    expect(reads).toEqual(["billing/a.ts", "billing/b.ts", "billing/c.ts"]);
+    expect(snapshot.workers[0].result?.filesRead).toEqual(reads);
+  });
+
+  it("original and verify evidence workers both complete from searched candidates", async () => {
+    const llm = {
+      title: "Fake Local",
+      model: "fake-local",
+      providerName: "ollama",
+      apiBase: "http://localhost:11434",
+      contextLength: 32768,
+      countTokens: (text: string) => Math.ceil(text.length / 4),
+      async *streamChat(messages: any) {
+        const text = JSON.stringify(messages);
+        const tool = (name: string, args: Record<string, unknown>) => ({
+          role: "assistant",
+          content: "",
+          toolCalls: [
+            {
+              id: `call-${name}-${text.length}`,
+              type: "function",
+              function: { name, arguments: JSON.stringify(args) },
+            },
+          ],
+        });
+        if (text.includes("Evidence packet gathered")) {
+          yield tool("submit_result", {
+            summary: "Docs guide inspected",
+            findings: [
+              {
+                claim: "guide documents setup",
+                evidence: [
+                  { path: "docs/guide.md", line: 1, observation: "setup" },
+                ],
+              },
+            ],
+            filesRead: ["docs/guide.md"],
+            blockers: [],
+          });
+        } else if (text.includes("docs/guide.md")) {
+          yield tool("submit_result", {
+            summary: "Docs reviewed",
+            findings: [{ claim: "docs fine", evidence: [] }],
+            filesRead: [],
+            blockers: [],
+          });
+        } else {
+          yield tool("file_glob_search", { pattern: "docs/**/*" });
+        }
+        return { role: "assistant", content: "" };
+      },
+    } as never;
+    const orchestrator = new SubagentOrchestrator({
+      llm,
+      tools: [],
+      executeTool: async (name) =>
+        name === "file_glob_search"
+          ? "docs/guide.md"
+          : "# Setup guide\nInstall steps follow.",
+      recordDir: recordDir(),
+    });
+    const snapshot = await orchestrator.startRun([
+      {
+        title: "Review docs",
+        prompt: "Review docs with file evidence.",
+        paths: [],
+        workerId: "docs-original",
+      },
+      {
+        title: "Verify docs",
+        prompt: "Verify docs with file evidence.",
+        paths: [],
+        workerId: "docs-verify",
+      },
+    ]);
+    expect(snapshot.workers.map((worker) => worker.status)).toEqual([
+      "completed",
+      "completed",
+    ]);
+    expect(
+      snapshot.workers.map((worker) => worker.result?.filesRead),
+    ).toEqual([["docs/guide.md"], ["docs/guide.md"]]);
+  });
+
+  it("repairs an empty citation after the packet read searched docs", async () => {
+    const emptySubmit: Turn = {
+      tool: "submit_result",
+      args: {
+        summary: "Docs reviewed",
+        findings: [{ claim: "docs look fine", evidence: [] }],
+        filesRead: [],
+        blockers: [],
+      },
+    };
+    const { orchestrator } = makeOrchestrator(
+      [
+        { tool: "file_glob_search", args: { pattern: "docs/**/*" } },
+        emptySubmit,
+        emptySubmit,
+        {
+          tool: "submit_result",
+          args: {
+            summary: "Docs guide inspected",
+            findings: [
+              {
+                claim: "guide documents setup",
+                evidence: [
+                  {
+                    path: "docs/guide.md",
+                    line: 1,
+                    observation: "setup heading",
+                  },
+                ],
+              },
+            ],
+            filesRead: ["docs/guide.md"],
+            blockers: [],
+          },
+        },
+      ],
+      {
+        executeTool: async (name) =>
+          name === "file_glob_search"
+            ? "docs/guide.md"
+            : "# Setup guide\nInstall steps follow.",
+      },
+    );
+    const snapshot = await orchestrator.startRun([
+      {
+        title: "Review docs",
+        prompt: "Review docs with file evidence.",
+        paths: [],
+      },
+    ]);
+    expect(snapshot.workers[0].status).toBe("completed");
+    expect(snapshot.workers[0].result?.filesRead).toEqual(["docs/guide.md"]);
+    expect(
+      snapshot.workers[0].result?.findings[0].evidence[0].verified,
+    ).toBe(true);
+    expect(snapshot.workers[0].validationFailures).toBe(2);
+  });
+
+  it("does not accept a blocked no-inspect submit after searching docs", async () => {
+    const { orchestrator } = makeOrchestrator(
+      [
+        { tool: "ls", args: { dirPath: "docs" } },
+        {
+          tool: "submit_result",
+          args: {
+            status: "blocked",
+            summary: "No evidence",
+            findings: [],
+            filesRead: [],
+            blockers: ["no verified evidence"],
+          },
+        },
+        {
+          tool: "submit_result",
+          args: {
+            summary: "Docs guide inspected",
+            findings: [
+              {
+                claim: "guide documents setup",
+                evidence: [
+                  {
+                    path: "docs/guide.md",
+                    line: 1,
+                    observation: "setup heading",
+                  },
+                ],
+              },
+            ],
+            filesRead: ["docs/guide.md"],
+            blockers: [],
+          },
+        },
+      ],
+      {
+        executeTool: async (name) =>
+          name === "ls"
+            ? "1 entries (files and folders) in docs (showing 1-1 of 1, complete)\nguide.md"
+            : "# Setup guide\nInstall steps follow.",
+      },
+    );
+    const snapshot = await orchestrator.startRun([
+      {
+        title: "Review docs",
+        prompt: "Review docs with file evidence.",
+        paths: [],
+      },
+    ]);
+    expect(snapshot.workers[0].status).toBe("completed");
+    expect(snapshot.workers[0].result?.filesRead).toEqual(["docs/guide.md"]);
   });
 
   it("repairs invalid JSON twice, then fails clearly", async () => {
@@ -536,7 +1545,9 @@ describe("SubagentOrchestrator", () => {
 
   it("normalizes substantive prose after failed repairs", async () => {
     const { orchestrator } = makeOrchestrator([
-      { text: "Shared GPU contention is high because parallel agents can exhaust VRAM." },
+      {
+        text: "Shared GPU contention is high because parallel agents can exhaust VRAM.",
+      },
       {
         text: "Shared GPU contention is high because parallel agents can exhaust VRAM and queue interactive work.\nStale affinity is medium because restart recovery can re-pin idle sessions safely.",
       },
@@ -549,6 +1560,38 @@ describe("SubagentOrchestrator", () => {
     expect(worker.validationFailures).toBe(3);
     expect(worker.result?.findings).toHaveLength(2);
     expect(worker.result?.blockers).toEqual([]);
+  });
+
+  it("synthesis with dependency evidence cannot complete on prose with no evidence tool call", async () => {
+    const { orchestrator } = makeOrchestrator(
+      [
+        {
+          text: "Synthesis is complete and the frontend is blocked for unrelated reasons.",
+        },
+        {
+          text: "Synthesis remains complete with prioritized findings and no cited files at all.",
+        },
+      ],
+      {
+        executeTool: async () => "Tool error: read tool unavailable",
+      },
+    );
+    const snapshot = await orchestrator.startRun([
+      {
+        title: "Synthesize research",
+        prompt:
+          "Synthesize the research findings and cite exact file evidence. Dependency a typed result (completed): verified finding at src/a.ts:1.",
+      },
+    ]);
+    const worker = snapshot.workers[0];
+    expect(worker.status).toBe("blocked");
+    expect(worker.result?.status).toBe("blocked");
+    expect(worker.result?.findings).toEqual([]);
+    expect(worker.result?.filesRead).toEqual([]);
+    expect(worker.validationFailures).toBeGreaterThan(0);
+    expect(
+      parseWorkerRunSnapshot(JSON.stringify(snapshot)),
+    ).toBeDefined();
   });
 
   it("repairs prose into a submit-only self-contained result", async () => {
@@ -1133,12 +2176,17 @@ describe("evidence validation", () => {
   function evidenceOrch(
     verify: (path: string) => Promise<number | undefined>,
     toolTurn: Turn,
+    citedLine = 410,
   ) {
+    const args = structuredClone(submitArgs) as {
+      findings: { evidence: { line: number }[] }[];
+    };
+    args.findings[0].evidence[0].line = citedLine;
     const llm = llmWith(async function* (call) {
       if (call === 1 && "tool" in toolTurn) {
         yield toolChunk(toolTurn.tool, toolTurn.args);
       } else {
-        yield toolChunk("submit_result", submitArgs, "c2");
+        yield toolChunk("submit_result", args, "c2");
       }
     });
     return orch(llm, { verifyEvidenceFile: verify });
@@ -1169,6 +2217,15 @@ describe("evidence validation", () => {
     expect(result?.filesRead).toEqual(["backend/tools/index.ts"]);
   });
 
+  it("marks suffix-only evidence path unverified", async () => {
+    const o = evidenceOrch(async () => 900, {
+      tool: "read_file",
+      args: { filepath: "other/backend/tools/callTool.ts" },
+    });
+    const snapshot = await o.startRun([{ title: "A", prompt: "a" }]);
+    expect(snapshot.workers[0].result?.findings[0].evidence[0].verified).toBe(false);
+  });
+
   it("marks invalid line numbers unverified", async () => {
     const o = evidenceOrch(async () => 100, {
       tool: "read_file",
@@ -1178,6 +2235,50 @@ describe("evidence validation", () => {
     expect(snapshot.workers[0].result?.findings[0].evidence[0].verified).toBe(
       false,
     );
+  });
+
+  it("marks a line outside the inspected range unverified", async () => {
+    const o = evidenceOrch(
+      async () => 900,
+      {
+        tool: "read_file_range",
+        args: {
+          filepath: "backend/tools/callTool.ts",
+          startLine: 1,
+          endLine: 70,
+        },
+      },
+      410,
+    );
+    const snapshot = await o.startRun([{ title: "A", prompt: "a" }]);
+    expect(snapshot.workers[0].result?.findings[0].evidence[0].verified).toBe(
+      false,
+    );
+  });
+
+  it("verifies range boundaries exactly, endLine in and endLine+1 out", async () => {
+    for (const [line, expected] of [
+      [70, true],
+      [71, false],
+      [1, true],
+    ] as const) {
+      const o = evidenceOrch(
+        async () => 900,
+        {
+          tool: "read_file_range",
+          args: {
+            filepath: "backend/tools/callTool.ts",
+            startLine: 1,
+            endLine: 70,
+          },
+        },
+        line,
+      );
+      const snapshot = await o.startRun([{ title: "A", prompt: "a" }]);
+      expect(
+        snapshot.workers[0].result?.findings[0].evidence[0].verified,
+      ).toBe(expected);
+    }
   });
 
   it("marks unsupported evidence unverified when nothing was accessed", async () => {
@@ -1434,6 +2535,13 @@ describe("canonical worker origin and capacity contract", () => {
     ).toBe(3);
   });
 
+  it("dedupes origin labels instead of Local Local or SSH SSH", () => {
+    expect(modelLocation({ origin: "local", originName: "Local" })).toBe("Local");
+    expect(fleetMachineForModel({ origin: "local", originName: "Local" })).toBe("Local");
+    expect(modelLocation({ origin: "ssh", originName: "SSH gpu-box" })).toBe("SSH gpu-box");
+    expect(fleetMachineForModel({ origin: "ssh", originName: "SSH gpu-box" })).toBe("gpu-box");
+  });
+
   it("preserves remote endpoint classification without provider-name inference", () => {
     const remote = {
       providerName: "ollama",
@@ -1528,9 +2636,7 @@ describe("worker context isolation and measured queue", () => {
       kvCacheBytesPerToken: 131072,
       routing: {
         deviceIds: ["gpu0"],
-        devices: [
-          { id: "gpu0", vramFreeMiB: 5192, vramTotalMiB: 8192 },
-        ],
+        devices: [{ id: "gpu0", vramFreeMiB: 5192, vramTotalMiB: 8192 }],
       },
       countTokens: (text: string) => Math.ceil(text.length / 4),
       async *streamChat(messages: any[], _signal: unknown, options: any) {
@@ -1602,10 +2708,34 @@ describe("worker context isolation and measured queue", () => {
       expect(worker.fleet?.context?.evidence?.measuredSlots).toBe(1);
       expect(worker.modelLocation).toBe("Local");
     }
-    const queued = snapshots.flatMap((entry) => entry.workers).find(
-      (worker) => worker.workerId === "b" && worker.waitingReason,
-    );
+    const queued = snapshots
+      .flatMap((entry) => entry.workers)
+      .find((worker) => worker.workerId === "b" && worker.waitingReason);
     expect(queued?.waitingReason).toContain("32768 token slot");
     expect(queued?.fleet?.context?.queued).toBe(true);
+  });
+});
+
+describe("inference request correlation gap-I", () => {
+  it("journals request id from inference fetch context with run task attempt", async () => {
+    const dir = recordDir();
+    const journal = new WorkerJournal(dir);
+    const llm = {
+      title: "Fake", model: "fake-local", providerName: "llamarack", apiBase: "http://localhost:8888/v1", contextLength: 32768,
+      countTokens: (text: string) => Math.ceil(text.length / 4),
+      async *streamChat(): AsyncGenerator<unknown, unknown> {
+        inferenceRequestContext.getStore()?.onRequestId("req-gap-i");
+        inferenceRequestContext.getStore()?.onRequestId("req-gap-i");
+        yield { role: "assistant", content: "", toolCalls: [{ id: "c1", type: "function", function: { name: "submit_result", arguments: JSON.stringify(submitTurn.args) } }] };
+        return { role: "assistant", content: "" };
+      },
+    } as never;
+    const orchestrator = new SubagentOrchestrator({ llm, tools: [], executeTool: async () => "evidence", recordDir: dir, journal, runId: "run-gap-i" });
+    const snapshot = await orchestrator.startRun([{ workerId: "a", title: "A", prompt: "trace" }], { sessionId: "s", toolCallId: "t" });
+    const events = new WorkerJournal(dir).readAll().filter((e) => e.type === "inference_request");
+    expect(events).toHaveLength(1);
+    expect(events[0].runId).toBe(snapshot.runId);
+    expect(events[0].payload).toMatchObject({ taskId: "a", requestId: "req-gap-i", modelId: "fake-local", endpointId: "llamarack:http%3A%2F%2Flocalhost%3A8888%2Fv1" });
+    expect(events[0].attemptId).toBeTruthy();
   });
 });

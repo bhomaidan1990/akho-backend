@@ -7,8 +7,24 @@ import {
   getAppConfigPath,
   setConfigFilePermissions,
 } from "../util/paths";
+import {
+  isGenericLocalProviderName,
+  isLocalInferenceLoopback,
+  LLAMARACK_SECRET_NAME,
+  localInferenceHasKey,
+  normalizeEndpointApiBase,
+  resolveLocalInferenceRoute,
+} from "../internal/llm/localInference";
+import {
+  deriveModelIdentities,
+  isPlaceholderModelAlias,
+  stableModelIdentityId,
+  type DiscoveredModelIdentity,
+  type ModelIdentityContext,
+} from "../internal/llm/modelSelection";
 import type {
   CustomProviderError,
+  CustomProviderTestInput,
   CustomProviderTestResult,
   AddCustomProviderModelInput,
   AddCustomProviderModelResult,
@@ -42,30 +58,16 @@ export type * from "../internal/contracts/customProvider";
 
 const DEFAULT_TIMEOUT_MS = 10_000;
 
-/** Normalize and validate an apiBase. Throws CustomProviderError-shaped. */
 export function normalizeApiBase(apiBase: string): string {
-  const trimmed = (apiBase ?? "").trim().replace(/\/+$/, "");
-  let url: URL;
-  try {
-    url = new URL(trimmed);
-  } catch {
-    throw invalidUrlError(apiBase);
-  }
-  if (url.protocol !== "http:" && url.protocol !== "https:") {
-    throw invalidUrlError(apiBase);
-  }
-  // Strip credentials/query/fragment: they must never land in app config.
-  url.username = "";
-  url.password = "";
-  url.search = "";
-  url.hash = "";
-  return url.toString().replace(/\/+$/, "");
+  const normalized = normalizeEndpointApiBase(apiBase ?? "");
+  if (!normalized) throw invalidUrlError(apiBase);
+  return normalized;
 }
 
 function invalidUrlError(apiBase: string): CustomProviderError {
   return {
     kind: "invalid_url",
-    message: `Invalid API base URL: "${apiBase}". Expected an http(s) URL such as http://localhost:11434/v1`,
+    message: `Invalid API base URL: "${apiBase}". Expected an http(s) URL such as http://localhost:8888/v1`,
   };
 }
 
@@ -154,17 +156,36 @@ export function classifyFetchError(error: unknown): CustomProviderError {
 }
 
 /** Parse an OpenAI-compatible GET /v1/models payload into model ids. */
-export function parseModelsResponse(payload: unknown): string[] {
+export function parseModelIdentities(
+  payload: unknown,
+  context: ModelIdentityContext = {},
+): DiscoveredModelIdentity[] {
   const list = (payload as any)?.data ?? (payload as any)?.models ?? payload;
-  if (!Array.isArray(list)) {
-    return [];
-  }
-  const ids = list
-    .map((entry: any) =>
-      typeof entry === "string" ? entry : (entry?.id ?? entry?.name),
-    )
-    .filter((id: unknown): id is string => typeof id === "string" && !!id);
-  return [...new Set(ids)].sort((a, b) => a.localeCompare(b));
+  if (!Array.isArray(list)) return [];
+  const entries = list.map((entry: any) =>
+    typeof entry === "string" ? { id: entry } : entry,
+  );
+  const seen = new Set<string>();
+  return deriveModelIdentities(entries, context)
+    .filter((identity) => {
+      if (seen.has(identity.upstreamId)) return false;
+      seen.add(identity.upstreamId);
+      return true;
+    })
+    .sort((a, b) => a.upstreamId.localeCompare(b.upstreamId));
+}
+
+export function parseModelsResponse(payload: unknown): string[] {
+  return parseModelIdentities(payload)
+    .filter((identity) => identity.publishable)
+    .map((identity) => identity.upstreamId);
+}
+
+function placeholderName(name: string, model: string): boolean {
+  return (
+    isPlaceholderModelAlias(name) ||
+    name.trim().toLowerCase().startsWith(model.trim().toLowerCase() + " (")
+  );
 }
 
 function redact(text: string, secret?: string): string {
@@ -173,16 +194,39 @@ function redact(text: string, secret?: string): string {
 }
 
 export async function testCustomProviderConnection(
-  input: { apiBase: string; apiKey?: string; timeoutMs?: number },
+  input: CustomProviderTestInput & { timeoutMs?: number },
   fetchFn: typeof fetch = fetch,
 ): Promise<CustomProviderTestResult> {
+  const route = resolveLocalInferenceRoute(input, process.env);
+  const apiBase = route.apiBase ?? input.apiBase ?? "";
+  const secretName =
+    input.secretName ??
+    (input.secretRef ? parseSecretRefName(input.secretRef) : undefined) ??
+    route.secretName;
+  const envKey =
+    route.localDefault && secretName === LLAMARACK_SECRET_NAME
+      ? process.env[LLAMARACK_SECRET_NAME]?.trim()
+      : undefined;
+  const apiKey = input.apiKey?.trim() || envKey || undefined;
+  const meta = {
+    provider: route.provider,
+    apiBase: apiBase || undefined,
+    hasKey: Boolean(apiKey) || (route.localDefault && localInferenceHasKey()),
+    ...(route.localDefault
+      ? { secretName: LLAMARACK_SECRET_NAME, secretRef: route.secretRef }
+      : {}),
+  };
   let url: string;
   try {
-    url = modelsUrl(input.apiBase);
+    url = modelsUrl(apiBase);
   } catch (error) {
-    return { ok: false, models: [], error: error as CustomProviderError };
+    return {
+      ok: false,
+      models: [],
+      ...meta,
+      error: error as CustomProviderError,
+    };
   }
-
   const controller = new AbortController();
   const timer = setTimeout(
     () => controller.abort(),
@@ -193,25 +237,19 @@ export async function testCustomProviderConnection(
       method: "GET",
       headers: {
         Accept: "application/json",
-        ...(input.apiKey ? { Authorization: `Bearer ${input.apiKey}` } : {}),
+        ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
       },
       signal: controller.signal,
     });
     if (!response.ok) {
       const error = classifyHttpStatus(response.status);
-      // Best-effort body snippet for diagnosis, token redacted.
       try {
-        const body = redact(
-          (await response.text()).slice(0, 200),
-          input.apiKey,
-        );
+        const body = redact((await response.text()).slice(0, 200), apiKey);
         if (body.trim()) {
           error.message = `${error.message} Server said: ${body.trim()}`;
         }
-      } catch {
-        // ignore body read failures
-      }
-      return { ok: false, models: [], error };
+      } catch {}
+      return { ok: false, models: [], ...meta, error };
     }
     let payload: unknown;
     try {
@@ -220,6 +258,7 @@ export async function testCustomProviderConnection(
       return {
         ok: false,
         models: [],
+        ...meta,
         error: {
           kind: "invalid_response",
           message:
@@ -227,9 +266,18 @@ export async function testCustomProviderConnection(
         },
       };
     }
-    return { ok: true, models: parseModelsResponse(payload) };
+    const modelIdentities = parseModelIdentities(payload, {
+      provider: route.provider,
+      origin: input.origin,
+    });
+    return {
+      ok: true,
+      models: modelIdentities.filter((i) => i.publishable).map((i) => i.upstreamId),
+      modelIdentities,
+      ...meta,
+    };
   } catch (error) {
-    return { ok: false, models: [], error: classifyFetchError(error) };
+    return { ok: false, models: [], ...meta, error: classifyFetchError(error) };
   } finally {
     clearTimeout(timer);
   }
@@ -251,24 +299,55 @@ function uniqueName(base: string, taken: Set<string>): string {
 export function addCustomProviderModel(
   input: AddCustomProviderModelInput,
 ): AddCustomProviderModelResult {
-  const requestedName = input.name.trim() || input.model.trim();
+  const route = resolveLocalInferenceRoute(input, process.env);
+  if (route.localDefault && input.origin !== "ssh") {
+    try {
+      migrateLocalProviderModels();
+    } catch {}
+  }
+  const requestedName =
+    input.modelIdentity?.displayName?.trim() ||
+    input.name.trim() ||
+    input.model.trim() ||
+    route.provider;
   let apiBase: string;
   try {
-    apiBase = normalizeApiBase(input.apiBase);
+    apiBase = normalizeApiBase(route.apiBase ?? input.apiBase);
   } catch (error) {
     return {
       added: false,
       name: requestedName,
       hasKey: false,
+      provider: route.provider,
       error: (error as CustomProviderError).message,
     };
   }
-  if (!input.model.trim()) {
+  const autodetect = ["ollama", "llamarack", "llama.cpp"].includes(
+    route.provider,
+  );
+  const model = input.model.trim() || (autodetect ? "AUTODETECT" : "");
+  if (!model) {
     return {
       added: false,
       name: requestedName,
       hasKey: false,
+      provider: route.provider,
+      apiBase,
       error: "Model id is required",
+    };
+  }
+  if (
+    isPlaceholderModelAlias(model) &&
+    placeholderName(requestedName, model)
+  ) {
+    return {
+      added: false,
+      name: requestedName,
+      hasKey: false,
+      provider: route.provider,
+      apiBase,
+      error:
+        "Placeholder model alias has no live model metadata. Rediscover after the inference service reports a meaningful model identity.",
     };
   }
 
@@ -288,6 +367,9 @@ export function addCustomProviderModel(
       };
     }
     secretRef = input.secretRef;
+  } else if (route.localDefault && localInferenceHasKey() && !input.apiKey) {
+    secretName = LLAMARACK_SECRET_NAME;
+    secretRef = route.secretRef;
   } else if (input.apiKey) {
     // Deny: no plaintext fallback to .env or config (ADR-06).
     return {
@@ -303,10 +385,10 @@ export function addCustomProviderModel(
 
   const modelEntry: Record<string, unknown> = {
     name: requestedName,
-    provider: ["ollama", "llamarack", "llama.cpp"].includes(input.provider ?? "")
-      ? input.provider
+    provider: ["ollama", "llamarack", "llama.cpp"].includes(route.provider)
+      ? route.provider
       : "openai",
-    model: input.model.trim(),
+    model,
     apiBase,
     ...(secretRef ? { apiKey: secretRef } : {}),
     ...(input.contextLength && input.contextLength > 0
@@ -314,7 +396,18 @@ export function addCustomProviderModel(
       : {}),
     ...(input.origin === "ssh"
       ? { origin: "ssh", originName: input.originName?.trim() || requestedName }
-      : {}),
+      : route.localDefault
+        ? { origin: "local" }
+        : input.origin === "local" ||
+            input.origin === "remote" ||
+            input.origin === "cloud"
+          ? {
+              origin: input.origin,
+              ...(input.originName?.trim()
+                ? { originName: input.originName.trim() }
+                : {}),
+            }
+          : {}),
     ...(input.origin === "ssh" &&
     ["llamarack", "llama.cpp"].includes(input.provider ?? "")
       ? {
@@ -327,6 +420,17 @@ export function addCustomProviderModel(
           },
         }
       : {}),
+    ...(input.modelIdentity?.legacyAliases?.length
+      ? {
+          legacyModelIds: [
+            ...new Set(
+              input.modelIdentity.legacyAliases.filter(
+                (alias) => alias !== model && !alias.includes(":"),
+              ),
+            ),
+          ].slice(0, 16),
+        }
+      : {}),
     roles: ["chat", "edit", "apply"],
   };
 
@@ -335,12 +439,35 @@ export function addCustomProviderModel(
   const yamlPath = getAppConfigPath();
   const doc = YAML.parseDocument(fs.readFileSync(yamlPath, "utf8"));
   const existing: any[] = doc.toJSON()?.models ?? [];
-  const duplicate = existing.find(
-    (m) =>
-      m?.provider === modelEntry.provider &&
-      m?.model === modelEntry.model &&
-      m?.apiBase === apiBase,
-  );
+  const placeholderCandidates = existing
+    .filter(
+      (m) =>
+        isPlaceholderModelAlias(m?.model) &&
+        (input.modelIdentity?.legacyAliases?.includes(m.model) ||
+          (input.origin === "ssh" &&
+            m?.origin === "ssh" &&
+            String(m?.originName ?? "") === String(modelEntry.originName ?? "")) ||
+          sameApiBase(m?.apiBase, apiBase)),
+    )
+    .sort((a, b) => String(a.model).localeCompare(String(b.model)));
+  const chosenPlaceholder =
+    placeholderCandidates.find((m) =>
+      input.modelIdentity?.legacyAliases?.includes(m.model),
+    ) ?? placeholderCandidates[0];
+  const migratesPlaceholder = (m: any) => m === chosenPlaceholder;
+  const duplicate =
+    existing.find(
+      (m) =>
+        !migratesPlaceholder(m) &&
+        m?.provider === modelEntry.provider &&
+        m?.model === modelEntry.model &&
+        m?.apiBase === apiBase,
+    ) ??
+    (route.localDefault && input.origin !== "ssh" && model !== "AUTODETECT"
+      ? existing.find(
+          (m) => isLocalProviderEntry(m) && m?.model === "AUTODETECT",
+        )
+      : undefined);
   if (duplicate) {
     return {
       added: false,
@@ -348,6 +475,8 @@ export function addCustomProviderModel(
       hasKey: Boolean(secretRef || duplicate.apiKey),
       secretName,
       secretRef,
+      provider: route.provider,
+      apiBase,
       error:
         "This model from this API base is already in app settings" +
         (secretName ? "; the stored token was updated in the keychain." : "."),
@@ -356,13 +485,63 @@ export function addCustomProviderModel(
   // Re-registering an SSH model replaces its stale entry from an
   // older registration shape (for example provider openai with a
   // /v1 base, which never read Ollama model metadata).
+  const isStaleLocal = (m: any) =>
+    route.localDefault &&
+    input.origin !== "ssh" &&
+    isLocalProviderEntry(m) &&
+    (model === "AUTODETECT" ||
+      m?.model === modelEntry.model ||
+      m?.name === requestedName);
   const isStale = (m: any) =>
-    input.origin === "ssh" &&
-    m?.origin === "ssh" &&
-    m?.model === modelEntry.model &&
-    String(m?.originName ?? "") === String(modelEntry.originName ?? "") &&
-    (m?.provider !== modelEntry.provider || m?.apiBase !== apiBase);
+    migratesPlaceholder(m) ||
+    isStaleLocal(m) ||
+    (input.origin === "ssh" &&
+      m?.origin === "ssh" &&
+      m?.model === modelEntry.model &&
+      String(m?.originName ?? "") === String(modelEntry.originName ?? "") &&
+      (m?.provider !== modelEntry.provider || m?.apiBase !== apiBase)) ||
+    (route.localDefault &&
+      ["llamarack", "llama.cpp"].includes(m?.provider) &&
+      m?.origin !== "ssh" &&
+      m?.apiBase !== apiBase &&
+      (m?.name === requestedName || m?.model === modelEntry.model));
   const kept = existing.filter((m) => !isStale(m));
+  const migrated = existing.find((m) => migratesPlaceholder(m));
+  if (migrated) {
+    if (!modelEntry.contextLength && migrated.contextLength) {
+      modelEntry.contextLength = migrated.contextLength;
+    }
+    if (Array.isArray(migrated.roles) && migrated.roles.length) {
+      modelEntry.roles = migrated.roles;
+    }
+    if (!modelEntry.apiKey && migrated.apiKey) {
+      modelEntry.apiKey = migrated.apiKey;
+    }
+  }
+  const staleLocal = existing.filter((m) => isStaleLocal(m));
+  if (staleLocal.length) {
+    const aliases = new Set<string>([
+      ...((modelEntry.legacyModelIds as string[] | undefined) ?? []),
+      ...staleLocal.flatMap((m) => [
+        entryName(m),
+        String(m?.model ?? ""),
+        ...(Array.isArray(m?.legacyModelIds) ? m.legacyModelIds : []),
+      ]),
+    ]);
+    aliases.delete("");
+    aliases.delete("AUTODETECT");
+    aliases.delete(requestedName);
+    aliases.delete(model);
+    if (aliases.size) modelEntry.legacyModelIds = [...aliases].slice(0, 16);
+    for (const stale of staleLocal) {
+      if (!modelEntry.contextLength && stale.contextLength) {
+        modelEntry.contextLength = stale.contextLength;
+      }
+      if (Array.isArray(stale.roles) && stale.roles.length && model === "AUTODETECT") {
+        modelEntry.roles = stale.roles;
+      }
+    }
+  }
   for (let i = existing.length - 1; i >= 0; i--) {
     if (isStale(existing[i])) doc.deleteIn(["models", i]);
   }
@@ -382,6 +561,8 @@ export function addCustomProviderModel(
     hasKey: Boolean(secretRef),
     secretName,
     secretRef,
+    provider: route.provider,
+    apiBase,
   };
 }
 
@@ -399,11 +580,21 @@ export function parseSecretRefName(value: unknown): string | undefined {
 
 function isCustomEntry(entry: any): boolean {
   return (
-    (entry?.provider === "openai" ||
-      (entry?.provider === "ollama" && entry?.origin === "ssh")) &&
+    ["openai", "ollama", "llamarack", "llama.cpp"].includes(entry?.provider) &&
     typeof entry?.apiBase === "string" &&
     entry.apiBase.trim() !== "" &&
     typeof entry?.model === "string"
+  );
+}
+
+function entryRoute(entry: any) {
+  return resolveLocalInferenceRoute(
+    {
+      provider: entry?.provider,
+      apiBase: entry?.apiBase,
+      origin: entry?.origin,
+    },
+    process.env,
   );
 }
 
@@ -421,28 +612,83 @@ function sameApiBase(a: unknown, b: string): boolean {
 }
 
 function matchesIdentity(entry: any, identity: CustomProviderIdentity) {
+  if (!isCustomEntry(entry) && !isLocalProviderEntry(entry)) return false;
+  const route = entryRoute(entry);
+  const legacy = Array.isArray(entry.legacyModelIds) ? entry.legacyModelIds : [];
+  if (
+    route.localDefault &&
+    (legacy.includes(identity.name) || legacy.includes(identity.model))
+  ) {
+    return true;
+  }
   return (
-    isCustomEntry(entry) &&
-    entryName(entry) === identity.name &&
+    (entryName(entry) === identity.name ||
+      (isPlaceholderModelAlias(entry.model) &&
+        placeholderName(entryName(entry), entry.model))) &&
     entry.model === identity.model &&
-    sameApiBase(entry.apiBase, identity.apiBase)
+    (sameApiBase(entry.apiBase, identity.apiBase) ||
+      (route.apiBase ? sameApiBase(route.apiBase, identity.apiBase) : false))
   );
 }
 
 function toInfo(entry: any): CustomProviderModelInfo {
   const apiKey = typeof entry.apiKey === "string" ? entry.apiKey.trim() : "";
+  const route = entryRoute(entry);
+  const origin = route.localDefault ? "local" : entry.origin;
+  const storedName = entryName(entry);
+  const unidentified =
+    isPlaceholderModelAlias(entry.model) &&
+    placeholderName(storedName, entry.model);
+  const genericLocal =
+    route.localDefault && isGenericLocalProviderName(storedName);
+  const displayName = unidentified
+    ? "Unidentified model" + (entry.originName ? " (" + entry.originName + ")" : "")
+    : genericLocal
+      ? entry.model === "AUTODETECT"
+        ? "LlamaRack"
+        : (deriveModelIdentities([{ id: entry.model }], {
+            provider: route.provider,
+            origin: "local",
+          })[0]?.displayName ?? entry.model)
+      : storedName;
   return {
-    name: entryName(entry),
+    name: displayName,
+    displayName,
+    identityId: stableModelIdentityId(entry.model, {
+      provider: route.provider,
+      origin: origin ?? entry.origin,
+      originName: entry.originName,
+    }),
+    legacyAliases: [
+      entry.model,
+      storedName,
+      ...(Array.isArray(entry.legacyModelIds) ? entry.legacyModelIds : []),
+    ],
     model: entry.model,
-    apiBase: entry.apiBase,
-    provider: entry.provider,
+    apiBase: route.apiBase ?? entry.apiBase,
+    provider: route.provider,
     ...(typeof entry.contextLength === "number" && entry.contextLength > 0
       ? { contextLength: entry.contextLength }
       : {}),
-    ...(entry.origin === "ssh"
-      ? { origin: "ssh" as const, originName: String(entry.originName ?? "") }
+    ...(origin === "ssh" ||
+    origin === "local" ||
+    origin === "remote" ||
+    origin === "cloud"
+      ? {
+          origin: origin as "local" | "ssh" | "remote" | "cloud",
+          ...(entry.originName &&
+          String(entry.originName).trim().toLowerCase() !==
+            String(origin).toLowerCase() &&
+          String(entry.originName).trim().toLowerCase() !== "local"
+            ? {
+                originName: String(entry.originName)
+                  .trim()
+                  .replace(/^ssh\s+/i, ""),
+              }
+            : {}),
+        }
       : {}),
-    hasKey: apiKey !== "",
+    hasKey: apiKey !== "" || (route.localDefault && localInferenceHasKey()),
     ...(apiKey !== "" && !parseSecretRefName(apiKey)
       ? { plaintextKey: true }
       : {}),
@@ -491,13 +737,44 @@ function unreferencedSecrets(
   writtenContent: string,
 ): string[] {
   return [...new Set(candidates.filter(Boolean) as string[])].filter(
-    (name) => !writtenContent.includes(`secrets.${name}`),
+    (name) =>
+      name !== LLAMARACK_SECRET_NAME &&
+      !writtenContent.includes(`secrets.${name}`),
   );
 }
 
 /** Custom providers in the primary config, hasKey only (no values/refs). */
 export function listCustomProviderModels(): CustomProviderModelInfo[] {
-  return loadPrimaryConfig().models.filter(isCustomEntry).map(toInfo);
+  const infos = loadPrimaryConfig()
+    .models.filter((entry) => isCustomEntry(entry) || isLocalProviderEntry(entry))
+    .map(toInfo);
+  const local = infos.filter((info) => info.origin === "local");
+  const autodetect = local.find((info) => info.model === "AUTODETECT");
+  if (autodetect && local.length > 1) {
+    for (const info of local) {
+      if (info === autodetect) continue;
+      autodetect.legacyAliases = [
+        ...new Set([...(autodetect.legacyAliases ?? []), ...(info.legacyAliases ?? [])]),
+      ];
+    }
+    return infos.filter((info) => info.origin !== "local" || info === autodetect);
+  }
+  const seen = new Map<string, CustomProviderModelInfo>();
+  return infos.filter((info) => {
+    if (info.origin !== "local") return true;
+    const current = seen.get(info.model);
+    if (!current) {
+      seen.set(info.model, info);
+      return true;
+    }
+    const winner = current.provider === "llamarack" ? current : info;
+    const loser = winner === current ? info : current;
+    winner.legacyAliases = [
+      ...new Set([...(winner.legacyAliases ?? []), ...(loser.legacyAliases ?? [])]),
+    ];
+    seen.set(info.model, winner);
+    return winner === info;
+  });
 }
 
 /**
@@ -516,16 +793,42 @@ export function updateCustomProviderModel(
     hasKey: false,
     error,
   });
-  const name = input.name?.trim() || input.model?.trim() || "";
+  const loaded = loadPrimaryConfig();
+  const index = loaded.models.findIndex((m) =>
+    matchesIdentity(m, input.original),
+  );
+  if (index < 0) {
+    return fail("That custom provider is no longer in config; nothing changed");
+  }
+  const current = loaded.models[index];
+  const route = resolveLocalInferenceRoute(
+    {
+      provider: input.provider ?? current.provider,
+      apiBase: input.apiBase,
+      origin: input.origin ?? current.origin,
+    },
+    process.env,
+  );
+  const name =
+    input.name?.trim() || input.model?.trim() || entryName(current) || "";
   let apiBase: string;
   try {
-    apiBase = normalizeApiBase(input.apiBase);
+    apiBase = normalizeApiBase(route.apiBase ?? input.apiBase);
   } catch (error) {
     return fail((error as CustomProviderError).message);
   }
-  if (!input.model?.trim()) return fail("Model id is required");
+  const autodetect = ["ollama", "llamarack", "llama.cpp"].includes(
+    route.provider,
+  );
+  const model = input.model?.trim() || (autodetect ? "AUTODETECT" : "");
+  if (!model) return fail("Model id is required");
   if (input.clearKey && (input.apiKey || input.secretRef)) {
     return fail("clearKey cannot be combined with a new API token");
+  }
+  if (input.clearKey && route.localDefault && localInferenceHasKey()) {
+    return fail(
+      "The local LlamaRack key is provisioned by secret name in the backend environment or secret store; remove it there to clear it.",
+    );
   }
   let secretName: string | undefined;
   let secretRef: string | undefined;
@@ -535,6 +838,15 @@ export function updateCustomProviderModel(
       return fail("secretRef does not match secretName; model not updated");
     }
     secretRef = input.secretRef;
+  } else if (
+    route.localDefault &&
+    localInferenceHasKey() &&
+    !input.apiKey &&
+    (!current.apiKey ||
+      parseSecretRefName(current.apiKey) === LLAMARACK_SECRET_NAME)
+  ) {
+    secretName = LLAMARACK_SECRET_NAME;
+    secretRef = route.secretRef;
   } else if (input.apiKey) {
     return fail(
       "Refusing to store a plaintext API token. Edit the provider from " +
@@ -543,16 +855,9 @@ export function updateCustomProviderModel(
     );
   }
 
-  const loaded = loadPrimaryConfig();
-  const index = loaded.models.findIndex((m) =>
-    matchesIdentity(m, input.original),
-  );
-  if (index < 0) {
-    return fail("That custom provider is no longer in config; nothing changed");
-  }
-  const current = loaded.models[index];
   if (
     typeof current.apiKey === "string" &&
+    parseSecretRefName(current.apiKey) !== LLAMARACK_SECRET_NAME &&
     current.apiKey.trim() &&
     typeof current.apiBase === "string" &&
     !secretRef &&
@@ -564,7 +869,6 @@ export function updateCustomProviderModel(
       "The server address changed. Enter the API token for the new server, or remove the stored key: it is not sent to a new address.",
     );
   }
-  const model = input.model.trim();
   const clash = loaded.models.some(
     (m, i) =>
       i !== index &&
@@ -588,12 +892,18 @@ export function updateCustomProviderModel(
     next.title = name;
     delete next.name;
   }
-  next.provider =
-    current.provider === "ollama" && current.origin === "ssh"
-      ? "ollama"
-      : "openai";
+  next.provider = ["ollama", "llamarack", "llama.cpp"].includes(route.provider)
+    ? route.provider
+    : "openai";
   next.model = model;
   next.apiBase = apiBase;
+  if (route.localDefault) {
+    next.origin = "local";
+    delete next.originName;
+  } else if (input.origin) {
+    next.origin = input.origin;
+    if (input.originName?.trim()) next.originName = input.originName.trim();
+  }
   if (input.contextLength !== undefined) {
     if (input.contextLength && input.contextLength > 0) {
       next.contextLength = Math.floor(input.contextLength);
@@ -663,6 +973,122 @@ export function removeCustomProviderModel(
     hasKey: false,
     ...(removedSecretNames.length ? { removedSecretNames } : {}),
   };
+}
+
+function isLocalProviderEntry(entry: any): boolean {
+  if (!entry || entry.origin === "ssh") return false;
+  const provider = String(entry.provider ?? "").toLowerCase();
+  if (!["openai", "openai-compatible", "llamarack", "llama.cpp"].includes(provider)) {
+    return false;
+  }
+  if (typeof entry.model !== "string" || !entry.model) return false;
+  const route = entryRoute(entry);
+  if (route.localDefault) return true;
+  if (isLocalInferenceLoopback(entry.apiBase)) return true;
+  return (
+    ["llamarack", "llama.cpp"].includes(provider) &&
+    (!entry.apiBase || isLocalInferenceLoopback(entry.apiBase))
+  );
+}
+
+function localEntryRank(entry: any): number {
+  const provider = String(entry.provider ?? "").toLowerCase();
+  let rank = provider === "llamarack" ? 0 : provider === "llama.cpp" ? 1 : 2;
+  if (entry.model === "AUTODETECT") rank -= 4;
+  if (isGenericLocalProviderName(entryName(entry))) rank += 2;
+  return rank;
+}
+
+
+function foldLocalEntryFields(entry: any, folded: { entry: any }[]): void {
+  for (const { entry: other } of folded) {
+    if (!entry.contextLength && other.contextLength) entry.contextLength = other.contextLength;
+    if (!entry.roles && Array.isArray(other.roles)) entry.roles = other.roles;
+    if (!entry.capabilities && other.capabilities) entry.capabilities = other.capabilities;
+    if (!entry.routing && other.routing) entry.routing = other.routing;
+  }
+}
+
+export function migrateLocalProviderModels(): number {
+
+  const loaded = loadPrimaryConfig();
+  const candidates = loaded.models
+    .map((entry, index) => ({ entry, index }))
+    .filter(({ entry }) => isLocalProviderEntry(entry));
+  if (!candidates.length) return 0;
+  const autodetect = candidates
+    .filter(({ entry }) => entry.model === "AUTODETECT")
+    .sort((a, b) => localEntryRank(a.entry) - localEntryRank(b.entry))[0];
+  const keepers = new Map<string, { entry: any; index: number }>();
+  if (autodetect) {
+    keepers.set("AUTODETECT", autodetect);
+  } else {
+    for (const candidate of candidates) {
+      const current = keepers.get(candidate.entry.model);
+      if (!current || localEntryRank(candidate.entry) < localEntryRank(current.entry)) {
+        keepers.set(candidate.entry.model, candidate);
+      }
+    }
+  }
+  const keeperIndexes = new Set([...keepers.values()].map((k) => k.index));
+  const removed = candidates.filter(({ index }) => !keeperIndexes.has(index));
+  let changed = removed.length > 0;
+  for (const keeper of keepers.values()) {
+    const entry = { ...keeper.entry };
+    const route = entryRoute(entry);
+    const folded = removed.filter(
+      ({ entry: other }) =>
+        autodetect || other.model === entry.model,
+    );
+    const aliases = new Set<string>([
+      ...(Array.isArray(entry.legacyModelIds) ? entry.legacyModelIds : []),
+      ...folded.flatMap(({ entry: other }) => [
+        entryName(other),
+        String(other.model ?? ""),
+        ...(Array.isArray(other.legacyModelIds) ? other.legacyModelIds : []),
+      ]),
+    ]);
+    if (isGenericLocalProviderName(entryName(entry)) && entry.model !== "AUTODETECT") {
+      aliases.add(entryName(entry));
+      entry.name =
+        deriveModelIdentities([{ id: entry.model }], {
+          provider: "llamarack",
+          origin: "local",
+        })[0]?.displayName ?? entry.model;
+    }
+    if (entry.model === "AUTODETECT" && isGenericLocalProviderName(entryName(entry))) {
+      entry.name = "LlamaRack";
+    }
+    aliases.delete("");
+    aliases.delete("AUTODETECT");
+    aliases.delete(entry.name);
+    aliases.delete(entry.model);
+    if (aliases.size) entry.legacyModelIds = [...aliases].slice(0, 16);
+    else delete entry.legacyModelIds;
+    entry.provider = "llamarack";
+    if (
+      route.apiBase &&
+      String(entry.apiBase ?? "").replace(/\/+$/, "") !== route.apiBase
+    ) {
+      entry.apiBase = route.apiBase;
+    }
+    entry.origin = "local";
+    delete entry.originName;
+    if (entry.apiKey && !parseSecretRefName(String(entry.apiKey))) delete entry.apiKey;
+    if (!entry.apiKey && localInferenceHasKey()) {
+      entry.apiKey = secretRefForName(LLAMARACK_SECRET_NAME);
+    }
+    foldLocalEntryFields(entry, folded);
+    if (JSON.stringify(entry) !== JSON.stringify(keeper.entry)) changed = true;
+    if (loaded.kind === "yaml") loaded.doc!.setIn(["models", keeper.index], entry);
+    else loaded.json.models[keeper.index] = entry;
+  }
+  for (const { index } of [...removed].sort((a, b) => b.index - a.index)) {
+    if (loaded.kind === "yaml") loaded.doc!.deleteIn(["models", index]);
+    else loaded.json.models.splice(index, 1);
+  }
+  if (changed) writeLoadedConfig(loaded);
+  return removed.length || (changed ? 1 : 0);
 }
 
 /** SSH model names are live discovery only: purge stored entries. */

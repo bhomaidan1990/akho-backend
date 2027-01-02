@@ -3,10 +3,7 @@ import { isAbsolute, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import type { ContextItem, IDE } from "../../index.js";
-import {
-  retrieveContextItemsFromEmbeddings,
-  type CodebaseRetrievalExtras,
-} from "./retrieval.js";
+import type { CodebaseRetrievalExtras } from "./retrieval.js";
 
 const SEARCH_TIMEOUT_MS = 1_500;
 const MAX_RESULTS_PER_REPOSITORY = 4;
@@ -64,11 +61,17 @@ interface RetrievalConfigWithReferences {
   };
 }
 
-type ContextRetriever = (
+export type ContextRetriever = (
   extras: CodebaseRetrievalExtras,
   options: { nFinal: number },
   filterDirectory: string | undefined,
 ) => Promise<ContextItem[]>;
+
+let registeredRetriever: ContextRetriever | undefined;
+
+export function registerTaskEvidenceRetriever(retrieve: ContextRetriever): void {
+  registeredRetriever = retrieve;
+}
 
 function withTimeout<T>(
   operation: Promise<T>,
@@ -536,10 +539,13 @@ async function workspaceIdentity(
   ]);
   const rootPath = localPath(directory);
   const repository = repositoryValue?.trim();
+  const branch = branchValue.trim();
   const commit = revisionValue[0]?.trim() ?? "";
   if (
     !rootPath ||
     !repository ||
+    !branch ||
+    branch === "NONE" ||
     !/^[a-f0-9]{40}$/i.test(commit)
   ) {
     return undefined;
@@ -548,7 +554,7 @@ async function workspaceIdentity(
     directory,
     rootPath,
     repository,
-    branch: branchValue.trim() || "detached",
+    branch,
     commit: commit.toLowerCase(),
   };
 }
@@ -578,7 +584,8 @@ export async function prefetchTaskEvidence(
   extras: Omit<CodebaseRetrievalExtras, "fullInput">,
   prompt: string,
   contextTokens: number,
-  retrieve: ContextRetriever = retrieveContextItemsFromEmbeddings,
+  retrieve: ContextRetriever | undefined = registeredRetriever,
+  querySource: string = prompt,
 ): Promise<string> {
   const availableChars = Math.min(
     MAX_EVIDENCE_CHARS,
@@ -586,7 +593,9 @@ export async function prefetchTaskEvidence(
   );
   if (availableChars < 500) return prompt;
 
-  const query = buildTaskEvidenceQuery(prompt);
+  if (!retrieve) return prompt;
+  const retriever = retrieve;
+  const query = buildTaskEvidenceQuery(querySource);
   if (!query) return prompt;
 
   const directories = await withTimeout(
@@ -608,7 +617,7 @@ export async function prefetchTaskEvidence(
       ),
     ),
     withTimeout(
-      retrieve(
+      retriever(
         { ...(extras as CodebaseRetrievalExtras), fullInput: query },
         { nFinal },
         undefined,
@@ -704,9 +713,8 @@ export async function prefetchTaskEvidence(
         source.license ? "license=" + source.license : "",
         source.indexTag ? "index=" + source.indexTag : "",
       ].filter(Boolean).join("\n");
-      const section =
-        header + "\n" + String.fromCharCode(96).repeat(3) + "text\n" +
-        group.snippet + "\n" + String.fromCharCode(96).repeat(3);
+      const fence = "`".repeat(Math.max(3, ...[...group.snippet.matchAll(/`+/g)].map((m) => m[0].length + 1)));
+      const section = header + "\n" + fence + "text\n" + group.snippet + "\n" + fence;
       if (used + section.length + 2 > availableChars) break;
       rank++;
       sections.push(section);

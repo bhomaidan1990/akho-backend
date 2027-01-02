@@ -36,6 +36,7 @@ import type {
   AddCustomProviderModelResult,
   CustomProviderIdentity,
   CustomProviderModelInfo,
+  CustomProviderTestInput,
   CustomProviderTestResult,
   RemoveCustomProviderModelResult,
   UpdateCustomProviderModelInput,
@@ -232,7 +233,7 @@ export type ToCoreFromIdeOrWebviewProtocol = {
   // fallback) and forwards only a ${{ secrets.NAME }} reference;
   // testCustomProvider is transient and must never be logged.
   "config/testCustomProvider": [
-    { apiBase: string; apiKey?: string },
+    CustomProviderTestInput,
     CustomProviderTestResult,
   ];
   "config/addCustomProviderModel": [
@@ -538,6 +539,7 @@ export type ToCoreFromIdeOrWebviewProtocol = {
         seq: number;
         runId: string;
         workerId?: string;
+        attemptId?: string;
         attempt: number;
         type: string;
         ts: number;
@@ -554,6 +556,7 @@ export type ToCoreFromIdeOrWebviewProtocol = {
           createdAt: number;
           workers: {
             workerId: string;
+            attemptId?: string;
             title: string;
             status: string;
             applyState?: string;
@@ -606,6 +609,18 @@ export type ToCoreFromIdeOrWebviewProtocol = {
       found: boolean;
       settled?: boolean;
       snapshot?: import("../subagents/workerResult").WorkerRunSnapshot;
+    },
+  ];
+  "subagents/planExecution": [
+    { runId: string },
+    {
+      found: boolean;
+      runId?: string;
+      planVersion?: number;
+      settled?: boolean;
+      repairTurns?: number;
+      records?: import("../subagents/sequentialExecution").SubtaskExecutionRecord[];
+      timeline?: { seq: number; type: string; workerId?: string; attemptId?: string; ts: number }[];
     },
   ];
   "subagents/recoveredWriteRuns": [

@@ -34,12 +34,14 @@ import {
 } from "../security/processExecution";
 import {
   deleteAuthorized,
+  deleteManagedPlanAuthorized,
   listAuthorized,
   readAuthorizedBytes,
   readAuthorizedText,
   renameAuthorized,
   statAuthorized,
   writeAuthorizedText,
+  writeManagedPlanAuthorized,
 } from "../security/safeFs.ts";
 import {
   createWorkspaceFsPolicy,
@@ -142,6 +144,7 @@ export class NodeIde extends FileSystemIde {
    * unchecked path remains reachable through this class.
    */
   private readonly fsPolicy: WorkspaceFsPolicy;
+  private readonly managedPlanPolicy: WorkspaceFsPolicy;
   private readonly readOnlyRoots = defaultContinueReadRoots();
   private readonly readApprovals = new Map<string, Promise<boolean>>();
   readonly userSkillFs: SkillFs;
@@ -156,11 +159,18 @@ export class NodeIde extends FileSystemIde {
   constructor(private readonly workspaceUri: string) {
     super(workspaceUri);
     this.fsPolicy = createWorkspaceFsPolicy({
+      actor: "agent",
       workspaceRoot: workspaceUri,
       workspaceAliasRoot: process.env.AKHO_WORKSPACE_HOST_PATH || undefined,
       readOnlyRoots: this.readOnlyRoots,
     });
+    this.managedPlanPolicy = createWorkspaceFsPolicy({
+      actor: "human",
+      workspaceRoot: workspaceUri,
+      workspaceAliasRoot: process.env.AKHO_WORKSPACE_HOST_PATH || undefined,
+    });
     const skillPolicy = createWorkspaceFsPolicy({
+      actor: "agent",
       workspaceRoot: workspaceUri,
       workspaceAliasRoot: process.env.AKHO_WORKSPACE_HOST_PATH || undefined,
       readOnlyRoots: [
@@ -272,6 +282,14 @@ export class NodeIde extends FileSystemIde {
     // Atomic temp-sibling write with parent-inode re-verification
     // immediately before rename (safeFs, ADR-03 + TOCTOU mitigation).
     await writeAuthorizedText(this.fsPolicy, fileUri, contents);
+  }
+
+  async writeManagedPlanFile(fileUri: string, contents: string): Promise<void> {
+    await writeManagedPlanAuthorized(this.managedPlanPolicy, fileUri, contents);
+  }
+
+  async deleteManagedPlanFile(fileUri: string): Promise<void> {
+    await deleteManagedPlanAuthorized(this.managedPlanPolicy, fileUri);
   }
 
   async removeFile(fileUri: string): Promise<void> {

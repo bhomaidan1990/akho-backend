@@ -4,8 +4,9 @@ import MockLLM from "./llms/Mock";
 import {
   compactSmallContextPlanMessages,
   drainAbortedStream,
+  ensureCreatePlanTool,
   salvageCreatePlanArgs,
-  toolChoiceForSmallContext,
+  toolChoiceForPlanTurn,
   toolsForSmallContext,
   validCreatePlanArgs,
 } from "./streamChat";
@@ -230,7 +231,7 @@ test("small-context Plan defers nonessential tool schemas", () => {
     (sent[0].function.parameters as { properties: { tasks: { minItems: number } } })
       .properties.tasks.minItems,
   ).toBe(3);
-  expect(toolChoiceForSmallContext(sent, "plan", 4096, [])).toBe("required");
+  expect(toolChoiceForPlanTurn(sent, "plan", [], true)).toBe("required");
   const loaded = toolsForSmallContext(tools, "plan", 4096, [
     {
       role: "assistant",
@@ -280,7 +281,7 @@ test("small-context Plan compacts system text and re-forces after empty create_p
     4096,
     messages,
   );
-  expect(toolChoiceForSmallContext(sent, "plan", 4096, messages)).toBe("required");
+  expect(toolChoiceForPlanTurn(sent, "plan", messages, true)).toBe("required");
   const valid = [
     {
       role: "assistant",
@@ -302,7 +303,7 @@ test("small-context Plan compacts system text and re-forces after empty create_p
       ],
     },
   ] as never[];
-  expect(toolChoiceForSmallContext(sent, "plan", 4096, valid)).toBeUndefined();
+  expect(toolChoiceForPlanTurn(sent, "plan", valid, true)).toBeUndefined();
   expect(validCreatePlanArgs("")).toBe(false);
   expect(validCreatePlanArgs('{"tasks":[]}')).toBe(false);
 });
@@ -325,4 +326,63 @@ test("salvageCreatePlanArgs builds tasks from a prose plan with empty tool args"
   expect(args.tasks[4].title).toContain("NOT RUN");
   expect(validCreatePlanArgs(JSON.stringify(args))).toBe(true);
   expect(salvageCreatePlanArgs("short", "Plan")).toBeUndefined();
+});
+
+test("Plan at 32768 with no advertised tools gets native create_plan and forced tool choice", () => {
+  const active = ["ls", "grep_search", "read_file", "create_plan", "delegate_research"];
+  const ensured = ensureCreatePlanTool([], "plan", 32768, active);
+  expect(ensured.injected).toBe(true);
+  expect(ensured.tools?.map((tool) => tool.function.name)).toEqual(["create_plan"]);
+  expect(toolChoiceForPlanTurn(ensured.tools, "plan", [], ensured.injected)).toBe("required");
+  const prior = [
+    {
+      role: "assistant",
+      content: "",
+      toolCalls: [
+        {
+          id: "plan-1",
+          type: "function",
+          function: {
+            name: "create_plan",
+            arguments: JSON.stringify({
+              title: "Review",
+              objective: "Review areas",
+              summary: "Fleet research",
+              tasks: [{ title: "Frontend", description: "Review frontend" }],
+            }),
+          },
+        },
+      ],
+    },
+  ] as never[];
+  expect(toolChoiceForPlanTurn(ensured.tools, "plan", prior, true)).toBeUndefined();
+  const readOnly = [{ type: "function", function: { name: "read_file", parameters: {} } }] as never[];
+  const appended = ensureCreatePlanTool(readOnly, "plan", 32768, active);
+  expect(appended.tools?.map((tool) => tool.function.name)).toEqual([
+    "read_file",
+    "create_plan",
+  ]);
+  const again = ensureCreatePlanTool(appended.tools, "plan", 32768, active);
+  expect(again.injected).toBe(false);
+  expect(again.tools?.filter((tool) => tool.function.name === "create_plan")).toHaveLength(1);
+  expect(ensureCreatePlanTool([], "plan", 32768, ["ls"]).injected).toBe(false);
+  expect(ensureCreatePlanTool([], "plan", 32768, []).tools).toEqual([]);
+  expect(ensureCreatePlanTool([], "chat", 32768, active).injected).toBe(false);
+  expect(ensureCreatePlanTool([], "agent", 32768, active).injected).toBe(false);
+  expect(toolChoiceForPlanTurn(ensured.tools, "chat", [], true)).toBeUndefined();
+  expect(toolChoiceForPlanTurn(ensured.tools, "plan", [], false)).toBeUndefined();
+  const duplicated = ensureCreatePlanTool(
+    [...(appended.tools ?? []), ...(appended.tools ?? [])],
+    "plan",
+    32768,
+    active,
+  );
+  expect(
+    duplicated.tools?.filter((tool) => tool.function.name === "create_plan"),
+  ).toHaveLength(1);
+  const unknownContext = ensureCreatePlanTool([], "plan", undefined, active);
+  expect(unknownContext.injected).toBe(true);
+  expect(
+    JSON.stringify(unknownContext.tools?.[0].function.parameters).length,
+  ).toBeLessThan(JSON.stringify(ensured.tools?.[0].function.parameters).length);
 });

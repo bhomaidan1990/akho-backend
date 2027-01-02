@@ -13,19 +13,15 @@ import { ToolImpl } from ".";
 import { globalFleetScheduler, globalInferenceRegistry } from "../../internal/subagents/multiMachineInference";
 import { readFleetBlockers } from "../../subagents/fleetBlockers";
 
-let restoredFromJournal = false;
 let localRecoveryInflight: Promise<void> | undefined;
 
 /**
- * Startup reconciliation, run once per process on first async
- * control use: restore inspectable runs from the durable journal.
- * Restored runs are never rerun and reject cancel and retry.
+ * Boot and status reconciliation: restore inspectable runs from the
+ * durable journal on every status use. Idempotent: restored entries
+ * update from the journal, live entries win, non-terminal previous
+ * boot workers become interrupted, and nothing is rerun.
  */
 export function ensureRestoredFromJournal(): void {
-  if (restoredFromJournal) {
-    return;
-  }
-  restoredFromJournal = true;
   try {
     asyncRunRegistry.restoreReconciled(reconcileJournal(new WorkerJournal()));
   } catch {
@@ -64,7 +60,6 @@ export const delegateStatusImpl: ToolImpl = async (args, extras) => {
         resolveCallToolForEndpoint: (endpointId, kind) =>
           findLocalSwarmEndpoint(workspaceDirs, kind, endpointId)?.callTool,
       });
-      restoredFromJournal = false;
       ensureRestoredFromJournal();
     })()
       .catch(() => {

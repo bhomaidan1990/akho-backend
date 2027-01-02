@@ -153,3 +153,20 @@ it("non-chat roles block silent legacy fallback when preferred is present but un
   );
   expect(allowed.selectedModelByRole.embed).toBe(legacy);
 });
+
+it("migrates a legacy placeholder selection to the stable identity", () => {
+  const migrated = { title: "Example 1.2B Instruct Q4_K_M CUDA0 32K", model: "example-1-2b", origin: "ssh", originName: "gpu-box", modelIdentity: { id: "model:v1:llamarack:ssh:gpu-box:example-1-2b", upstreamId: "example-1-2b", displayName: "Example 1.2B Instruct Q4_K_M CUDA0 32K", publishable: true, legacyAliases: ["fleet-a", "fleet-a (gpu-box)", "ssh:gpu-box:fleet-a"], metadata: {} } };
+  selections.get.mockReturnValue({ desktop: { chat: "ssh:gpu-box:fleet-a" } });
+  selections.update.mockClear();
+  const result = rectifySelectedModelsFromGlobalContext({ modelsByRole: { chat: [migrated], autocomplete: [], apply: [], edit: [], embed: [], rerank: [] }, selectedModelByRole: {} } as unknown as ContinueConfig, "desktop");
+  expect(result.selectedModelByRole.chat).toBe(migrated);
+  expect(selections.update).toHaveBeenCalledWith("selectedModelsByProfileId", expect.objectContaining({ desktop: expect.objectContaining({ chat: migrated.modelIdentity.id }) }));
+});
+
+it("migrates fleet-b selection to replica 2 by ordinal when no legacy ids are reported", () => {
+  const r1 = { title: "Example CUDA0 32K replica 1", model: "example-ctx32768-p1-cuda0-r1", origin: "ssh", originName: "gpu-box", modelIdentity: { id: "model:v1:llamarack:ssh:gpu-box:example-r1", upstreamId: "example-ctx32768-p1-cuda0-r1", displayName: "Example CUDA0 32K replica 1", publishable: true, legacyAliases: [], metadata: { slot: "replica 1" } } };
+  const r2 = { ...r1, title: "Example CUDA0 32K replica 2", model: "example-ctx32768-p1-cuda0-r2", modelIdentity: { ...r1.modelIdentity, id: "model:v1:llamarack:ssh:gpu-box:example-r2", upstreamId: "example-ctx32768-p1-cuda0-r2", displayName: "Example CUDA0 32K replica 2", metadata: { slot: "replica 2" } } };
+  selections.get.mockReturnValue({ desktop: { chat: "ssh:gpu-box:fleet-b" } });
+  const result = rectifySelectedModelsFromGlobalContext({ modelsByRole: { chat: [r1, r2], autocomplete: [], apply: [], edit: [], embed: [], rerank: [] }, selectedModelByRole: {} } as unknown as ContinueConfig, "desktop");
+  expect(result.selectedModelByRole.chat).toBe(r2);
+});

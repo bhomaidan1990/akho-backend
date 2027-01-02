@@ -17,12 +17,24 @@ import {
   buildAutoDelegationContextMessages,
   buildPlannerPrompt,
   decideAutoDelegationAuthorization,
+  deriveActiveToolNames,
   evaluateAutoDelegationGate,
   hasAutoDelegationInCurrentTurn,
+  isSynthesisPlanPacket,
   maybeAutoDelegate,
+  recordCreatePlanForObjective,
+  runAutoDelegationOnce,
+  shouldSuppressCreatePlanSalvage,
 } from "../subagents/autoDelegation";
 import { callTool } from "../tools/callTool";
-import { bindSessionToolAuthorization } from "../internal/tools/permissions/permissionModes";
+import {
+  bindSessionToolAuthorization,
+  getSessionToolAuthorization,
+} from "../internal/tools/permissions/permissionModes";
+import {
+  isToolAvailableInMode,
+  type ToolModeAccessOverrides,
+} from "../internal/tools/toolSettings";
 import type { ContextItem, Tool, ToolCallDelta } from "../internal/index";
 import {
   loadToolsTool,
@@ -214,22 +226,63 @@ export function toolsForSmallContext(
   ];
 }
 
-export function toolChoiceForSmallContext(
+export function ensureCreatePlanTool(
   tools: Tool[] | undefined,
   mode: string | undefined,
   effectiveContextLength: number | undefined,
+  activeToolNames?: readonly string[],
+  configuredTools?: Tool[],
+  toolModeAccess?: ToolModeAccessOverrides,
+): { tools: Tool[] | undefined; injected: boolean } {
+  if (
+    mode !== "plan" ||
+    (activeToolNames && !activeToolNames.includes("create_plan")) ||
+    !isToolAvailableInMode(createPlanTool, mode, toolModeAccess)
+  ) {
+    return { tools, injected: false };
+  }
+  if (tools?.some((tool) => tool.function.name === "create_plan")) {
+    let seenPlan = false;
+    return {
+      tools: tools.filter((tool) => {
+        if (tool.function.name !== "create_plan") return true;
+        if (seenPlan) return false;
+        seenPlan = true;
+        return true;
+      }),
+      injected: false,
+    };
+  }
+  const configured =
+    configuredTools?.find((tool) => tool.function.name === "create_plan") ??
+    createPlanTool;
+  const planTool =
+    !effectiveContextLength || effectiveContextLength <= 8192
+      ? (toolsForSmallContext(
+          [configured],
+          "plan",
+          effectiveContextLength ?? 4096,
+          [],
+        )?.[0] ?? configured)
+      : configured;
+  return { tools: [...(tools ?? []), planTool], injected: true };
+}
+
+export function toolChoiceForPlanTurn(
+  tools: Tool[] | undefined,
+  mode: string | undefined,
   messages: ChatMessage[],
+  force: boolean,
 ) {
   if (
     mode !== "plan" ||
-    !effectiveContextLength ||
-    effectiveContextLength > 8192 ||
-    !tools?.some((tool) => tool.function.name === "create_plan")
+    !force ||
+    !tools?.some((tool) => tool.function.name === "create_plan") ||
+    hasPriorCreatePlan(messages)
   ) {
     return undefined;
   }
-  const alreadyPlanned = hasPriorCreatePlan(messages);
-  return alreadyPlanned ? undefined : ("required" as const);
+  return "required" as const;
 }
 
 export function validCreatePlanArgs(raw: string): boolean {
@@ -423,7 +476,11 @@ async function maybeRunAutoDelegation(args: {
     toolCallId: string;
     contextItems: ContextItem[];
   }) => void;
-}): Promise<ChatMessage[]> {
+}): Promise<{
+  messages: ChatMessage[];
+  activeToolNames: string[];
+  autoDelegated: boolean;
+}> {
   const {
     data,
     completionOptions,
@@ -439,22 +496,28 @@ async function maybeRunAutoDelegation(args: {
   const configuredDelegateTool = routedConfig.tools?.find(
     (t) => t.function.name === "delegate_research",
   );
-  const gate = evaluateAutoDelegationGate({
-    sessionId: data.sessionId,
-    mode: data.mode,
-    toolAuthorization: data.toolAuthorization,
-    effectiveToolNames: (completionOptions.tools ?? []).map(
-      (t) => t.function.name,
-    ),
-    configuredTool: configuredDelegateTool,
-  });
   const advertisedTools = (completionOptions.tools ?? []).map(
     (t) => t.function.name,
   );
-  const effectiveTools = data.toolAuthorization?.effectiveTools;
-  const activeToolNames = effectiveTools
-    ? advertisedTools.filter((name) => effectiveTools.includes(name))
-    : advertisedTools;
+  const effectiveTools =
+    data.toolAuthorization?.effectiveTools ??
+    getSessionToolAuthorization(data.sessionId)?.effectiveTools;
+  const activeToolNames = deriveActiveToolNames({
+    advertisedToolNames: advertisedTools,
+    configuredToolNames: (routedConfig.tools ?? []).map(
+      (t) => t.function.name,
+    ),
+    effectiveToolNames: effectiveTools,
+  });
+  const gate = evaluateAutoDelegationGate({
+    sessionId: data.sessionId,
+    mode: data.mode,
+    toolAuthorization: data.toolAuthorization
+      ? { ...data.toolAuthorization, effectiveTools }
+      : undefined,
+    effectiveToolNames: activeToolNames,
+    configuredTool: configuredDelegateTool,
+  });
   appendSessionLog(
     "decomposition.auto.gate",
     {
@@ -462,11 +525,13 @@ async function maybeRunAutoDelegation(args: {
       reason: gate.reason,
       mode: data.mode,
       activeTools: activeToolNames,
+      advertisedTools,
       contextLimit: model.effectiveContextLength ?? model.knownContextLength,
     },
     data.sessionId,
   );
   const alreadyDelegated = hasAutoDelegationInCurrentTurn(describedMessages);
+  let autoDelegated = alreadyDelegated;
   const toolCallId = autoDelegationIdForCurrentTurn(
     data.sessionId,
     describedMessages,
@@ -481,9 +546,14 @@ async function maybeRunAutoDelegation(args: {
   ) {
     const toolAuthorization = data.toolAuthorization;
     try {
-      const auto = await maybeAutoDelegate({
+      const { result: auto, duplicate } = await runAutoDelegationOnce(
+        `${data.sessionId}:${toolCallId}`,
+        () =>
+          maybeAutoDelegate({
         flags: routedConfig.experimental ?? {},
         requestText,
+        sessionId: data.sessionId,
+        toolCallId,
         signal: abortController.signal,
         contextTokens: Math.ceil(
           describedMessages.reduce(
@@ -581,10 +651,15 @@ async function maybeRunAutoDelegation(args: {
             modelContent: item.modelContent,
           }));
         },
-        onNotice: (notice) => {
-          void ide.showToast("info", notice).catch(() => undefined);
-        },
-      });
+            onNotice: (notice) => {
+              void ide.showToast("info", notice).catch(() => undefined);
+            },
+          }),
+      );
+      autoDelegated =
+        autoDelegated ||
+        auto.mode === "decomposed" ||
+        auto.dispatchedPlan !== undefined;
       appendSessionLog(
         "decomposition.auto.outcome",
         {
@@ -593,6 +668,7 @@ async function maybeRunAutoDelegation(args: {
           workersStarted: auto.workersStarted,
           failures: auto.failures,
           notice: auto.notice,
+          duplicate,
         },
         data.sessionId,
       );
@@ -613,7 +689,7 @@ async function maybeRunAutoDelegation(args: {
       if (abortController.signal.aborted) throw error;
     }
   }
-  return finalMessages;
+  return { messages: finalMessages, activeToolNames, autoDelegated };
 }
 
 export async function* llmStreamChat(
@@ -706,7 +782,11 @@ export async function* llmStreamChat(
               .map((part) => (part.type === "text" ? part.text : ""))
               .join("\n")
         : "";
-    const finalMessages = await maybeRunAutoDelegation({
+    const {
+      messages: finalMessages,
+      activeToolNames,
+      autoDelegated,
+    } = await maybeRunAutoDelegation({
       data: msg.data,
       completionOptions,
       routedConfig,
@@ -746,51 +826,65 @@ export async function* llmStreamChat(
       model.effectiveContextLength ?? model.knownContextLength,
       messages,
     );
-    const planToolAllowed =
-      !msg.data.toolAuthorization?.effectiveTools ||
-      msg.data.toolAuthorization.effectiveTools.includes("create_plan");
-    if (
-      msg.data.mode === "plan" &&
-      planToolAllowed &&
-      (model.effectiveContextLength ?? model.knownContextLength ?? 0) > 0 &&
-      (model.effectiveContextLength ?? model.knownContextLength ?? 0) <= 8192 &&
-      !completionOptions.tools?.some(
-        (tool) => tool.function.name === "create_plan",
-      )
-    ) {
-      // The GUI sends Plan tools as system text, not native tools, so
-      // a small model has no native create_plan to call and writes
-      // prose instead. Offer the compact native tool directly.
-      completionOptions.tools = toolsForSmallContext(
-        [createPlanTool],
-        "plan",
-        model.effectiveContextLength ?? model.knownContextLength,
-        messages,
-      );
-    }
-    completionOptions.toolChoice =
-      toolChoiceForSmallContext(
-        completionOptions.tools,
-        msg.data.mode,
-        model.effectiveContextLength ?? model.knownContextLength,
-        messages,
-      ) ?? completionOptions.toolChoice;
     const effectiveContextLength =
       model.effectiveContextLength ?? model.knownContextLength;
-    const sentMessages = compactSmallContextPlanMessages(
-      messages,
+    const ensuredPlanTool = ensureCreatePlanTool(
+      completionOptions.tools,
       msg.data.mode,
       effectiveContextLength,
+      activeToolNames,
+      routedConfig.tools,
+      msg.data.toolAuthorization?.toolModeAccess,
     );
+    completionOptions.tools = ensuredPlanTool.tools;
+    const planToolAllowed = activeToolNames.includes("create_plan");
+    const suppressCreatePlan =
+      shouldSuppressCreatePlanSalvage({
+        sessionId: msg.data.sessionId,
+        requestText,
+      }) ||
+      (autoDelegated && hasPriorCreatePlan(messages));
+    if (suppressCreatePlan) {
+      completionOptions.tools = completionOptions.tools?.filter(
+        (tool) => tool.function.name !== "create_plan",
+      );
+      appendSessionLog(
+        "decomposition.plan.salvage.suppressed",
+        {
+          autoDelegated,
+          synthesisPacket: isSynthesisPlanPacket(requestText),
+          requestChars: requestText.length,
+        },
+        msg.data.sessionId,
+      );
+    }
+    const forcePlanTool =
+      !suppressCreatePlan &&
+      (ensuredPlanTool.injected ||
+        autoDelegated ||
+        (!!effectiveContextLength && effectiveContextLength <= 8192));
+    completionOptions.toolChoice =
+      toolChoiceForPlanTurn(
+        completionOptions.tools,
+        msg.data.mode,
+        messages,
+        forcePlanTool,
+      ) ?? completionOptions.toolChoice;
+    const sentMessages = suppressCreatePlan
+      ? messages
+      : compactSmallContextPlanMessages(
+          messages,
+          msg.data.mode,
+          effectiveContextLength,
+        );
     const smallPlanRequired =
+      !suppressCreatePlan &&
       planToolAllowed &&
       msg.data.mode === "plan" &&
-      !!effectiveContextLength &&
-      effectiveContextLength <= 8192 &&
-      (!completionOptions.tools?.length ||
-        completionOptions.tools.some(
-          (tool) => tool.function.name === "create_plan",
-        )) &&
+      forcePlanTool &&
+      completionOptions.tools?.some(
+        (tool) => tool.function.name === "create_plan",
+      ) &&
       !hasPriorCreatePlan(messages);
     const gen = model.streamChat(
       sentMessages,
@@ -837,6 +931,18 @@ export async function* llmStreamChat(
           }
           pending = gen.next();
         }
+        if (isSynthesisPlanPacket(requestText)) {
+          appendSessionLog(
+            "decomposition.synthesis.settled",
+            {
+              status: "blocked",
+              reason: "aborted",
+              completionChars: partialCompletion.length,
+              suppressedCreatePlan: suppressCreatePlan,
+            },
+            msg.data.sessionId,
+          );
+        }
         promptLog = await drainAbortedStream(gen, pending, {
           ...errorPromptLog,
           completion: partialCompletion,
@@ -847,6 +953,35 @@ export async function* llmStreamChat(
       }
       if (next.done) {
         promptLog = next.value;
+        if (isSynthesisPlanPacket(requestText)) {
+          const blockedDependencyDisclosed =
+            /Blocked dependency results/i.test(requestText);
+          appendSessionLog(
+            "decomposition.synthesis.settled",
+            {
+              status: !partialCompletion.trim()
+                ? "blocked"
+                : blockedDependencyDisclosed
+                  ? "partial"
+                  : "completed",
+              synthesisState: {
+                status: !partialCompletion.trim()
+                  ? "blocked"
+                  : blockedDependencyDisclosed
+                    ? "partial"
+                    : "completed",
+                blockedDependencyDisclosed,
+                completedDependencyResults: /Dependency results \(reuse/i.test(
+                  requestText,
+                ),
+              },
+              completionChars: partialCompletion.length,
+              suppressedCreatePlan: suppressCreatePlan,
+              bufferedCreatePlan: Boolean(bufferedPlanCall),
+            },
+            msg.data.sessionId,
+          );
+        }
         if (smallPlanRequired) {
           const salvaged =
             bufferedPlanCall && !validCreatePlanArgs(bufferedPlanCall.arguments)
@@ -858,6 +993,10 @@ export async function* llmStreamChat(
             `akho small-plan salvage buffered=${!!bufferedPlanCall} salvaged=${!!salvaged} partialChars=${partialCompletion.length} tools=${completionOptions.tools?.length ?? 0}`,
           );
           if (bufferedPlanCall || salvaged) {
+            recordCreatePlanForObjective(
+              msg.data.sessionId,
+              requestText,
+            );
             yield {
               role: "assistant",
               content: "",
@@ -890,7 +1029,7 @@ export async function* llmStreamChat(
         }
       }
       if (
-        smallPlanRequired &&
+        (smallPlanRequired || suppressCreatePlan) &&
         next.value.role === "assistant" &&
         next.value.toolCalls?.some(
           (call) => call.function?.name === "create_plan",
@@ -917,6 +1056,16 @@ export async function* llmStreamChat(
           yield { ...next.value, toolCalls: rest } as ChatMessage;
         }
       } else {
+        if (
+          next.value.role === "assistant" &&
+          next.value.toolCalls?.some(
+            (call) =>
+              call.function?.name === "create_plan" &&
+              validCreatePlanArgs(call.function.arguments ?? ""),
+          )
+        ) {
+          recordCreatePlanForObjective(msg.data.sessionId, requestText);
+        }
         yield next.value;
       }
       pending = gen.next();

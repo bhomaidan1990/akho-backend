@@ -21,7 +21,7 @@ import {
   ILLMLogger,
   InternalMcpOptions,
 } from "../..";
-import { dedupeSshDuplicates, markTunnelModels } from "../sshModelDedupe";
+import { dedupeLocalDuplicates, dedupeSshDuplicates, markTunnelModels } from "../sshModelDedupe";
 import { MCPManagerSingleton } from "../../context/mcp/MCPManagerSingleton";
 import TransformersJsEmbeddingsProvider from "../../llm/llms/TransformersJsEmbeddingsProvider";
 import { getAllPromptFiles } from "../../promptFiles/getPromptFiles";
@@ -38,7 +38,7 @@ import { getAllDotContinueDefinitionFiles } from "../loadLocalAssistants";
 import { unrollLocalYamlBlocks } from "./loadLocalYamlBlocks";
 import { LocalPlatformClient } from "./LocalPlatformClient";
 import { llmsFromModelConfig } from "./models";
-import { snapshotProviderModels } from "../../internal/subagents/multiMachineInference";
+import { globalInferenceRegistry, readQualificationArtifact, snapshotProviderModels } from "../../internal/subagents/multiMachineInference";
 import { modelSelectionKey } from "../../internal/llm/modelSelection";
 import {
   convertYamlMcpConfigToInternalMcpOptions,
@@ -292,7 +292,9 @@ export async function configYamlToContinueConfig(options: {
     continueConfig.modelsByRole,
   ) as (keyof typeof continueConfig.modelsByRole)[]) {
     continueConfig.modelsByRole[role] = markTunnelModels(
-      dedupeSshDuplicates(continueConfig.modelsByRole[role] as never[]),
+      dedupeSshDuplicates(
+        dedupeLocalDuplicates(continueConfig.modelsByRole[role] as never[]),
+      ),
     ) as never;
   }
 
@@ -325,6 +327,12 @@ export async function configYamlToContinueConfig(options: {
     undefined,
     Date.now(),
     (model) => modelSelectionKey(model as never),
+    (() => {
+      const artifact = readQualificationArtifact(config.experimental?.workerCapacity?.qualificationArtifactPath);
+      globalInferenceRegistry.setQualificationArtifact(artifact);
+      globalInferenceRegistry.setAllowUnknownQualification(config.experimental?.workerCapacity?.allowUnknownQualification === true);
+      return artifact;
+    })(),
   );
 
   // Trigger MCP server refreshes (Config is reloaded again once connected!)

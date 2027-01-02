@@ -19,7 +19,10 @@ import {
 } from "../internal/subagents/verification";
 import { redactSecrets } from "../internal/util/errorReport";
 import {
+  deriveAttemptId,
   normalizeWorkerFleetContext,
+  workerResultSchema,
+  WorkerResult,
   workerFleetProvenance,
   WorkerFleetProvenance,
   WorkerRoutingTrace,
@@ -61,6 +64,7 @@ const MAX_WORKER_STATE_PAYLOAD_CHARS = 16_384;
 
 export type WorkerEventType =
   | "run_created"
+  | "run_completed"
   | "worker_state"
   | "worker_result"
   | "cancel_requested"
@@ -74,7 +78,9 @@ export type WorkerEventType =
   | "check_provenance"
   | "workspace_state"
   | "checkpoint"
-  | "dispatch_claim";
+  | "dispatch_claim"
+  | "dispatch_claim_resolved"
+  | "inference_request";
 
 export interface WorkerEvent {
   v: typeof WORKER_JOURNAL_SCHEMA_VERSION;
@@ -83,6 +89,7 @@ export interface WorkerEvent {
   ts: number;
   runId: string;
   workerId?: string;
+  attemptId?: string;
   attempt: number;
   type: WorkerEventType;
   payload: Record<string, unknown>;
@@ -137,6 +144,7 @@ export interface OperationRecord {
   operationId: string;
   runId: string;
   workerId?: string;
+  attemptId?: string;
   attempt: number;
   tool: string;
   classification: OperationClass;
@@ -217,6 +225,7 @@ function sleepSync(ms: number): void {
 export interface JournalAppendInput {
   runId: string;
   workerId?: string;
+  attemptId?: string;
   attempt?: number;
   type: WorkerEventType;
   payload?: Record<string, unknown>;
@@ -414,6 +423,7 @@ export class WorkerJournal {
         if (seenEventIds.has(parsed.eventId) || seenSeqs.has(parsed.seq)) {
           continue;
         }
+        if (typeof parsed.attemptId !== "string" || !parsed.attemptId) delete parsed.attemptId;
         seenEventIds.add(parsed.eventId);
         seenSeqs.add(parsed.seq);
         events.push(parsed);
@@ -477,6 +487,15 @@ export class WorkerJournal {
     }
   }
 
+  /**
+   * Atomic check-and-append under the same cross-process lock:
+   * the only single-writer-safe way to claim. A separate readAll
+   * then append races another process doing the same, so claim
+   * callers must use this generic primitive, never that pair.
+   * present decides from the locked event snapshot; when it
+   * returns true nothing is appended and that snapshot is
+   * returned so the caller can recover the winning record.
+   */
   appendIfAbsent(
     input: JournalAppendInput,
     present: (events: WorkerEvent[]) => boolean,
@@ -507,6 +526,7 @@ export class WorkerJournal {
         ts: input.ts ?? Date.now(),
         runId: input.runId,
         workerId: input.workerId,
+        attemptId: input.attemptId ?? (input.workerId ? deriveAttemptId(input.runId, input.workerId, input.attempt ?? 1) : undefined),
         attempt: input.attempt ?? 1,
         type: input.type,
         payload: capPayload(
@@ -667,6 +687,7 @@ export class WorkerJournal {
   recordOperation(input: {
     runId: string;
     workerId?: string;
+    attemptId?: string;
     attempt?: number;
     tool: string;
     args: Record<string, unknown>;
@@ -680,6 +701,7 @@ export class WorkerJournal {
       operationId: randomUUID(),
       runId: input.runId,
       workerId: input.workerId,
+      attemptId: input.attemptId ?? (input.workerId ? deriveAttemptId(input.runId, input.workerId, input.attempt ?? 1) : undefined),
       attempt: input.attempt ?? 1,
       tool: input.tool,
       classification,
@@ -693,6 +715,7 @@ export class WorkerJournal {
     this.append({
       runId: input.runId,
       workerId: input.workerId,
+      attemptId: record.attemptId,
       attempt: record.attempt,
       type: "operation_started",
       payload: { ...record },
@@ -704,6 +727,7 @@ export class WorkerJournal {
     this.append({
       runId: record.runId,
       workerId: record.workerId,
+      attemptId: record.attemptId,
       attempt: record.attempt,
       type: "operation_finished",
       payload: { operationId: record.operationId, ok },
@@ -745,6 +769,36 @@ export class WorkerJournal {
    * version, originating check ids, decision reason, and approval
    * reasons, so the replan is replayable after restart.
    */
+  recordInferenceRequest(input: {
+    runId: string;
+    taskId: string;
+    attemptId: string;
+    attempt: number;
+    requestId?: string;
+    endpointId?: string;
+    modelId?: string;
+  }): WorkerEvent | undefined {
+    const requestId = input.requestId?.trim();
+    if (!requestId || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/.test(requestId)) return undefined;
+    const result = this.appendIfAbsent({
+      runId: input.runId,
+      workerId: input.taskId,
+      attemptId: input.attemptId,
+      attempt: input.attempt,
+      type: "inference_request",
+      payload: {
+        taskId: input.taskId,
+        requestId,
+        ...(input.endpointId ? { endpointId: input.endpointId } : {}),
+        ...(input.modelId ? { modelId: input.modelId } : {}),
+      },
+    }, (events) => events.some((event) =>
+      event.type === "inference_request" && event.runId === input.runId &&
+      event.workerId === input.taskId && event.attemptId === input.attemptId &&
+      event.payload.requestId === requestId));
+    return result.appended ? result.event : undefined;
+  }
+
   recordPlanVersion(input: {
     runId: string;
     attempt?: number;
@@ -762,7 +816,9 @@ export class WorkerJournal {
     // that fails either validation is dropped, never stored raw.
     const plan =
       input.plan &&
-      (validateDecompositionPlan(input.plan).ok ||
+      (validateDecompositionPlan(input.plan, undefined, {
+        allowSingleReadTask: true,
+      }).ok ||
         validateDecompositionPlan(input.plan, undefined, {
           allowWriteTasks: true,
         }).ok)
@@ -975,7 +1031,7 @@ export class WorkerJournal {
               )
             : [],
         );
-      } else if (event.type === "checkpoint") {
+    } else if (event.type === "checkpoint") {
         const checkpoint = event.payload.checkpoint as
           { pendingApproval?: unknown } | undefined;
         if (checkpoint?.pendingApproval === true) {
@@ -1202,6 +1258,7 @@ export function validateCheckpoint(
 
 export interface ReconciledWorker {
   workerId: string;
+  attemptId?: string;
   runId?: string;
   title: string;
   status: string;
@@ -1216,6 +1273,7 @@ export interface ReconciledWorker {
   scheduling?: WorkerSchedulingState;
   routing?: WorkerRoutingTrace;
   fleet?: WorkerFleetProvenance;
+  result?: WorkerResult;
 }
 
 function parseFleet(value: unknown): WorkerFleetProvenance | undefined {
@@ -1232,6 +1290,7 @@ function parseFleet(value: unknown): WorkerFleetProvenance | undefined {
   }
   return workerFleetProvenance({
     agentId: raw.agentId,
+    attemptId: typeof raw.attemptId === "string" ? raw.attemptId : undefined,
     task: raw.task,
     status: (typeof raw.status === "string" ? raw.status : "queued") as never,
     machine: typeof raw.machine === "string" ? raw.machine : undefined,
@@ -1240,6 +1299,7 @@ function parseFleet(value: unknown): WorkerFleetProvenance | undefined {
     deviceId: typeof raw.deviceId === "string" ? raw.deviceId : undefined,
     instanceId: typeof raw.instanceId === "string" ? raw.instanceId : undefined,
     modelId: raw.modelId,
+    modelIdentityId: typeof raw.modelIdentityId === "string" ? raw.modelIdentityId : undefined,
     modelTitle: typeof raw.modelTitle === "string" ? raw.modelTitle : undefined,
     context: normalizeWorkerFleetContext(raw.context as never),
   });
@@ -1403,6 +1463,11 @@ export interface ReconciledRun {
   pendingApproval: boolean;
   unresolvedDiffIds: string[];
   workspaceState?: ReconciledWorkspaceState;
+  completion?: {
+    status: string;
+    workersStarted: number;
+    notice?: string;
+  };
 }
 
 const TERMINAL_STATUSES = new Set([
@@ -1432,7 +1497,7 @@ export function reconcileJournal(journal: WorkerJournal): ReconciledRun[] {
     ReconciledRun & { checkpoint?: unknown; checkpointEventSeq?: number }
   >();
   for (const event of events) {
-    if (event.type === "dispatch_claim") continue;
+    if (event.type === "dispatch_claim" || event.type === "dispatch_claim_resolved" || event.type === "inference_request") continue;
     const key = `${event.runId}:${event.attempt}`;
     let run = runs.get(key);
     if (!run) {
@@ -1470,9 +1535,48 @@ export function reconcileJournal(journal: WorkerJournal): ReconciledRun[] {
               ? (workerIds[index] as string)
               : `w${index + 1}`,
           title: typeof title === "string" ? title : `Worker ${index + 1}`,
+          attemptId: deriveAttemptId(event.runId, Array.isArray(workerIds) && typeof workerIds[index] === "string" && workerIds[index] ? (workerIds[index] as string) : `w${index + 1}`, event.attempt),
           status: "queued",
         }));
       }
+    } else if (event.type === "run_completed") {
+    const workers = event.payload.workers;
+    if (Array.isArray(workers)) {
+      for (const entry of workers as Record<string, unknown>[]) {
+        if (typeof entry.workerId !== "string") continue;
+        const status =
+          typeof entry.status === "string" ? entry.status : "blocked";
+        const existing = run.workers.find(
+          (worker) => worker.workerId === entry.workerId,
+        );
+        if (existing) {
+          if (!TERMINAL_STATUSES.has(existing.status)) {
+            existing.status = status;
+          }
+        } else {
+          run.workers.push({
+            workerId: entry.workerId,
+            attemptId: typeof entry.attemptId === "string" ? entry.attemptId : deriveAttemptId(event.runId, entry.workerId, event.attempt),
+            title: entry.workerId,
+            status,
+          });
+        }
+      }
+    }
+    run.completion = {
+      status:
+        typeof event.payload.status === "string"
+          ? event.payload.status.slice(0, 32)
+          : "blocked",
+      workersStarted:
+        typeof event.payload.workersStarted === "number" &&
+        Number.isFinite(event.payload.workersStarted)
+          ? Math.max(0, Math.floor(event.payload.workersStarted))
+          : 0,
+      ...(typeof event.payload.notice === "string"
+        ? { notice: event.payload.notice.slice(0, 512) }
+        : {}),
+    };
     } else if (event.type === "worker_state") {
       const workers = event.payload.workers;
       if (Array.isArray(workers)) {
@@ -1490,6 +1594,7 @@ export function reconcileJournal(journal: WorkerJournal): ReconciledRun[] {
             if (!TERMINAL_STATUSES.has(existing.status)) {
               existing.status = status;
             }
+            existing.attemptId = typeof entry.attemptId === "string" && entry.attemptId ? entry.attemptId : existing.attemptId ?? deriveAttemptId(event.runId, entry.workerId, event.attempt);
             if (typeof entry.title === "string" && entry.title) {
               existing.title = entry.title;
             }
@@ -1521,6 +1626,7 @@ export function reconcileJournal(journal: WorkerJournal): ReconciledRun[] {
             existing.scheduling =
               parseScheduling(entry.scheduling) ?? existing.scheduling;
             existing.fleet = parseFleet(entry.fleet) ?? existing.fleet;
+            existing.result = (workerResultSchema.safeParse(entry.result).success ? workerResultSchema.parse(entry.result) : undefined) ?? existing.result;
             const routing = parseRouting(entry.routing);
             existing.routing = routing
               ? {
@@ -1533,6 +1639,7 @@ export function reconcileJournal(journal: WorkerJournal): ReconciledRun[] {
           } else {
             run.workers.push({
               workerId: entry.workerId,
+              attemptId: typeof entry.attemptId === "string" && entry.attemptId ? entry.attemptId : deriveAttemptId(event.runId, entry.workerId, event.attempt),
               runId:
                 typeof entry.runId === "string" && entry.runId
                   ? entry.runId.slice(0, 128)
@@ -1564,9 +1671,22 @@ export function reconcileJournal(journal: WorkerJournal): ReconciledRun[] {
               scheduling: parseScheduling(entry.scheduling),
               routing: parseRouting(entry.routing),
               fleet: parseFleet(entry.fleet),
+              result: workerResultSchema.safeParse(entry.result).success ? workerResultSchema.parse(entry.result) : undefined,
             });
           }
         }
+      }
+    } else if (event.type === "worker_result") {
+      const existing = event.workerId ? run.workers.find((w) => w.workerId === event.workerId) : undefined;
+      const baseAttemptId = deriveAttemptId(event.runId, event.workerId!, event.attempt);
+      if (existing && event.payload.accepted === true && event.payload.status === "completed" &&
+          event.payload.provenance === "local-swarm-mcp" &&
+          typeof event.payload.externalTaskId === "string" && event.payload.externalTaskId &&
+          typeof event.payload.resultText === "string" && event.payload.resultText.trim() &&
+          event.payload.attemptId === event.attemptId &&
+          (event.attemptId === baseAttemptId || event.attemptId?.startsWith(`${baseAttemptId}:repair:`))) {
+        existing.status = "completed";
+        existing.attemptId = event.attemptId;
       }
     } else if (event.type === "checkpoint") {
       run.checkpoint = event.payload.checkpoint;
@@ -1591,7 +1711,11 @@ export function reconcileJournal(journal: WorkerJournal): ReconciledRun[] {
         typeof planHash === "string" &&
         planHash
       ) {
-        const planValidation = validateDecompositionPlan(event.payload.plan);
+        const planValidation = validateDecompositionPlan(
+          event.payload.plan,
+          undefined,
+          { allowSingleReadTask: true },
+        );
         const version: ReconciledPlanVersion = {
           planVersion,
           planHash,
@@ -1732,8 +1856,22 @@ export function reconcileJournal(journal: WorkerJournal): ReconciledRun[] {
         checkpointEventSeq,
       }),
     });
+    const completion =
+      rest.completion?.status === "completed" &&
+      (run.workers.length === 0 ||
+        run.workers.some((worker) => worker.status !== "completed"))
+        ? {
+            ...rest.completion,
+            status: run.workers.some(
+              (worker) => worker.status === "completed",
+            )
+              ? "partial"
+              : "blocked",
+          }
+        : rest.completion;
     return {
       ...rest,
+      completion,
       settled,
       classification,
       reason,

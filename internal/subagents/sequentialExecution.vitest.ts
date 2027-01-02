@@ -5,6 +5,7 @@ import {
   validateDecompositionPlan,
 } from "./decompositionPlan";
 import {
+  buildTaskEnvelope,
   checkTypedWorkerResult,
   SubtaskExecutionRecord,
   synthesizeSequentialEvidence,
@@ -61,6 +62,8 @@ const good: WorkerResult = {
   ],
   filesRead: ["backend/config/chatModelRouting.ts"],
   blockers: [],
+  taskId: "a",
+  attemptId: "attempt:test:a:1",
 };
 
 function record(
@@ -80,6 +83,94 @@ function record(
 }
 
 describe("checkTypedWorkerResult", () => {
+  it("envelope and result identity gap-G", () => {
+    const task = plan().subtasks[0];
+    const envelope = buildTaskEnvelope({ runId: "run-1", planVersion: 1, taskId: task.id, attemptId: "attempt:run-1:a:1", objective: task.objective, acceptanceCriteria: task.acceptanceCriteria, inputArtifacts: [], contextBudget: 8000, requiredCapabilities: task.requiredReadCapabilities, allowedTools: ["read_file"], outputSchema: { type: "worker-result" }, timeout: 300 });
+    expect(envelope.attemptId).toContain("attempt:");
+    expect(checkTypedWorkerResult({ ...good, taskId: task.id, attemptId: "attempt:wrong", artifacts: [], tests: [] }, task, envelope).ok).toBe(false);
+    expect(checkTypedWorkerResult({ ...good, taskId: task.id, attemptId: envelope.attemptId, artifacts: ["out.md"], tests: ["vitest PASS"] }, task, envelope).ok).toBe(true);
+    expect(checkTypedWorkerResult({ ...good, blockers: ["blocked"] }, task, envelope).ok).toBe(false);
+    expect(checkTypedWorkerResult({ ...good, taskId: undefined, attemptId: undefined }, task, envelope).ok).toBe(false);
+    expect(checkTypedWorkerResult({ ...good, taskId: task.id, attemptId: undefined }, task, envelope).ok).toBe(false);
+    expect(checkTypedWorkerResult({ ...good, taskId: undefined, attemptId: envelope.attemptId }, task, envelope).ok).toBe(false);
+    expect(checkTypedWorkerResult({ ...good, taskId: "other", attemptId: envelope.attemptId }, task, envelope).ok).toBe(false);
+    expect(checkTypedWorkerResult({ ...good, taskId: task.id, attemptId: "attempt:run-1:a:1:repair:1" }, task, envelope).ok).toBe(false);
+    expect(checkTypedWorkerResult({ ...good, taskId: task.id, attemptId: envelope.attemptId, provenance: { source: "local-swarm-mcp", kind: "summarization", attemptId: "attempt:stale", externalTaskId: "ext-1" } }, task, envelope).ok).toBe(false);
+    expect(checkTypedWorkerResult({ ...good, taskId: task.id, attemptId: envelope.attemptId, provenance: { source: "local-swarm-mcp", kind: "summarization", attemptId: envelope.attemptId } }, task, envelope).ok).toBe(false);
+    expect(checkTypedWorkerResult({ ...good, taskId: undefined, attemptId: undefined }, task).ok).toBe(false);
+    expect(() => buildTaskEnvelope({ ...envelope, contextBudget: 0 })).toThrow();
+    expect(() => buildTaskEnvelope({ ...envelope, attemptId: "attempt:other:a:1" })).toThrow();
+    expect(() => buildTaskEnvelope({ ...envelope, attemptId: "bogus" })).toThrow();
+    const mutableSchema: Record<string, unknown> = { nested: { type: "worker-result" } };
+    const frozen = buildTaskEnvelope({ ...envelope, outputSchema: mutableSchema });
+    (mutableSchema.nested as Record<string, unknown>).type = "mutated";
+    expect((frozen.outputSchema.nested as Record<string, unknown>).type).toBe("worker-result");
+    expect(Object.isFrozen(frozen)).toBe(true);
+    expect(Object.isFrozen(frozen.outputSchema.nested)).toBe(true);
+    expect(Object.isFrozen(frozen.allowedTools)).toBe(true);
+    expect(() => buildTaskEnvelope({ ...envelope, allowedTools: Array(65).fill("read_file") })).toThrow();
+    expect(() => buildTaskEnvelope({ ...envelope, allowedTools: ["read_file", "read_file"] })).toThrow();
+    expect(() => buildTaskEnvelope({ ...envelope, acceptanceCriteria: [""] })).toThrow();
+    expect(() => buildTaskEnvelope({ ...envelope, inputArtifacts: ["../secret"] })).toThrow();
+    expect(() => buildTaskEnvelope({ ...envelope, outputSchema: { big: "x".repeat(10001) } })).toThrow();
+  });
+
+  it("envelope result identity is exact and required gap-G", () => {
+    const task = plan().subtasks[0];
+    const envelope = buildTaskEnvelope({ runId: "run-1", planVersion: 1, taskId: task.id, attemptId: "attempt:run-1:a:1", objective: task.objective, acceptanceCriteria: task.acceptanceCriteria, inputArtifacts: [], contextBudget: 8000, requiredCapabilities: task.requiredReadCapabilities, allowedTools: ["read_file"], outputSchema: { type: "worker-result" }, timeout: 300 });
+    const exact = { ...good, taskId: task.id, attemptId: envelope.attemptId };
+    expect(checkTypedWorkerResult(exact, task, envelope).ok).toBe(true);
+    expect(checkTypedWorkerResult({ ...exact, taskId: undefined }, task, envelope).ok).toBe(false);
+    expect(checkTypedWorkerResult({ ...exact, attemptId: undefined }, task, envelope).ok).toBe(false);
+    expect(checkTypedWorkerResult({ ...good }, task, envelope).ok).toBe(false);
+    expect(checkTypedWorkerResult({ ...exact, taskId: "other-task" }, task, envelope).ok).toBe(false);
+    expect(checkTypedWorkerResult({ ...exact, attemptId: "attempt:run-1:a:0" }, task, envelope).ok).toBe(false);
+    expect(checkTypedWorkerResult({
+      ...exact,
+      provenance: { source: "local-swarm-mcp" as const, externalTaskId: "ext-1", kind: "summarization" },
+    }, task, envelope).ok).toBe(false);
+    expect(checkTypedWorkerResult({
+      ...exact,
+      provenance: { source: "local-swarm-mcp" as const, attemptId: "attempt:stale", externalTaskId: "ext-1", kind: "summarization" },
+    }, task, envelope).ok).toBe(false);
+  });
+
+  it("delegated result identity and provenance are exact gap-G", () => {
+    const task = {
+      ...plan().subtasks[0],
+      requiredReadCapabilities: [],
+      localDelegation: { kind: "summarization" as const },
+    };
+    const delegated: WorkerResult = {
+      schemaVersion: 1,
+      status: "completed",
+      summary: "Delegated summary",
+      findings: [],
+      filesRead: [],
+      blockers: [],
+      taskId: task.id,
+      attemptId: "attempt:run-1:a:1",
+      provenance: {
+        source: "local-swarm-mcp",
+        attemptId: "attempt:run-1:a:1",
+        externalTaskId: "ext-1",
+        kind: "summarization",
+      },
+    };
+    expect(checkTypedWorkerResult(delegated, task).ok).toBe(true);
+    expect(checkTypedWorkerResult({ ...delegated, taskId: undefined }, task).ok).toBe(false);
+    expect(checkTypedWorkerResult({ ...delegated, attemptId: undefined }, task).ok).toBe(false);
+    expect(checkTypedWorkerResult({ ...delegated, taskId: "other-task" }, task).ok).toBe(false);
+    expect(checkTypedWorkerResult({
+      ...delegated,
+      provenance: { ...delegated.provenance!, attemptId: undefined },
+    }, task).ok).toBe(false);
+    expect(checkTypedWorkerResult({
+      ...delegated,
+      provenance: { ...delegated.provenance!, attemptId: "attempt:stale" },
+    }, task).ok).toBe(false);
+  });
+
   it("accepts verified evidence-backed success", () => {
     expect(checkTypedWorkerResult(good, plan().subtasks[0]).ok).toBe(true);
   });
@@ -115,10 +206,29 @@ describe("checkTypedWorkerResult", () => {
         task,
       ).ok,
     ).toBe(false);
+    expect(
+      checkTypedWorkerResult(
+        {
+          ...good,
+          findings: [
+            {
+              claim: "x",
+              evidence: [{ path: "a.ts", line: 1, observation: "y" }],
+            },
+          ],
+          filesRead: ["a.ts"],
+        },
+        task,
+      ).ok,
+    ).toBe(false);
   });
 
   it("accepts a self-contained answer with no workspace claim", () => {
-    const task = plan().subtasks[0];
+    const task = {
+      ...plan().subtasks[0],
+      acceptanceCriteria: ["answer"],
+      requiredReadCapabilities: [],
+    };
     expect(
       checkTypedWorkerResult(
         {
@@ -128,6 +238,8 @@ describe("checkTypedWorkerResult", () => {
           findings: [{ claim: "Sentiment is positive", evidence: [] }],
           filesRead: [],
           blockers: [],
+          taskId: "a",
+          attemptId: "attempt:test:a:1",
         },
         task,
       ).ok,
@@ -142,6 +254,8 @@ describe("checkTypedWorkerResult", () => {
           findings: [{ claim: "Sentiment is positive", evidence: [] }],
           filesRead: [],
           blockers: [],
+          taskId: "a",
+          attemptId: "attempt:test:a:1",
         },
         { ...task, files: ["notes/input.txt"] },
       ).ok,
@@ -175,6 +289,8 @@ describe("checkTypedWorkerResult", () => {
           findings: [],
           filesRead: [],
           blockers: ["tool unavailable"],
+          taskId: "a",
+          attemptId: "attempt:test:a:1",
         },
         task,
       ).ok,
@@ -293,5 +409,60 @@ describe("conflict attribution", () => {
       },
     ]);
     expect(synthesis.conflicts).toEqual([]);
+  });
+});
+
+describe("truthful blocked synthesis", () => {
+  it("read-capable plan subtask cannot complete with no evidence", () => {
+    const task = plan().subtasks[0];
+    expect(
+      checkTypedWorkerResult(
+        {
+          schemaVersion: 1,
+          status: "completed",
+          summary: "Done",
+          findings: [{ claim: "Done", evidence: [] }],
+          filesRead: [],
+          blockers: [],
+        },
+        task,
+      ).ok,
+    ).toBe(false);
+  });
+  it("dependent synthesis subtask cannot complete with no verified evidence", () => {
+    const task = {
+      ...plan().subtasks[1],
+      requiredReadCapabilities: [],
+      files: undefined,
+    };
+    expect(
+      checkTypedWorkerResult(
+        {
+          schemaVersion: 1,
+          status: "completed",
+          summary: "Synthesis done",
+          findings: [{ claim: "Synthesis done", evidence: [] }],
+          filesRead: [],
+          blockers: [],
+        },
+        task as never,
+      ).ok,
+    ).toBe(false);
+  });
+  it("completed record with blocked result synthesizes blocked, not completed", () => {
+    const blocked: WorkerResult = {
+      schemaVersion: 1,
+      status: "blocked",
+      summary: "No evidence",
+      findings: [],
+      filesRead: [],
+      blockers: ["no evidence"],
+    };
+    const synthesis = synthesizeSequentialEvidence(plan(), [
+      record("a", "completed", blocked),
+      record("b", "blocked", blocked),
+    ]);
+    expect(synthesis.status).toBe("blocked");
+    expect(synthesis.subtasks[0].status).toBe("blocked");
   });
 });

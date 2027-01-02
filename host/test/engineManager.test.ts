@@ -648,3 +648,75 @@ test("request queued during restarting settles from the new generation", async (
   assert.equal((await pending).data.content, "ok");
   await manager.stop();
 });
+
+test("restartWhenIdle: busy request settles, concurrent calls coalesce into one restart", async () => {
+  const { manager, children, kills } = harness();
+  const started = manager.start();
+  children[0].ready(1);
+  await started;
+  const msg = { messageType: "llm/streamChat", messageId: "idle-1", data: {} };
+  manager.send(msg);
+  const pending = manager.trackRequest(msg)!;
+  const idle1 = manager.restartWhenIdle();
+  const idle2 = manager.restartWhenIdle();
+  assert.equal(idle1, idle2);
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(children.length, 1);
+  assert.equal(kills.length, 0);
+  assert.equal(manager.state, "busy");
+  const msg2 = { messageType: "chat", messageId: "idle-2", data: {} };
+  manager.send(msg2);
+  const pending2 = manager.trackRequest(msg2)!;
+  children[0].emitLine({
+    messageType: "llm/streamChat",
+    messageId: "idle-1",
+    data: { done: true, content: "delegate evidence", status: "success" },
+    engineGeneration: 1,
+    workspaceId: "ws-1",
+  });
+  assert.equal((await pending).data.content, "delegate evidence");
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(children.length, 1);
+  children[0].emitLine({
+    messageType: "chat",
+    messageId: "idle-2",
+    data: { done: true, content: "ok", status: "success" },
+    engineGeneration: 1,
+    workspaceId: "ws-1",
+  });
+  assert.equal((await pending2).data.content, "ok");
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(children.length, 2);
+  assert.deepEqual(
+    kills.map((k) => k.signal),
+    ["SIGTERM"],
+  );
+  children[1].ready(2);
+  await idle1;
+  assert.equal(manager.engineGeneration, 2);
+  assert.equal(manager.state, "ready");
+  await manager.stop();
+});
+
+test("restartWhenIdle: idle engine restarts at once, stop cancels a deferred restart", async () => {
+  const { manager, children } = harness();
+  const started = manager.start();
+  children[0].ready(1);
+  await started;
+  const idle = manager.restartWhenIdle();
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(children.length, 2);
+  children[1].ready(2);
+  await idle;
+  const msg = { messageType: "chat", messageId: "idle-stop", data: {} };
+  manager.send(msg);
+  const pending = manager.trackRequest(msg)!;
+  const rejection = assert.rejects(pending, /Engine stopped/);
+  const deferred = manager.restartWhenIdle();
+  await manager.stop();
+  await rejection;
+  await deferred;
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(children.length, 2);
+  assert.equal(manager.state, "stopped");
+});

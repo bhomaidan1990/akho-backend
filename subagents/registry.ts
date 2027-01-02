@@ -1,9 +1,16 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 import type { WorkerRunSnapshot } from "../internal/subagents/workerResult";
-import { TERMINAL_WORKER_STATUSES } from "../internal/subagents/workerResult";
+import {
+  deriveAttemptId,
+  parseAttemptId,
+  stampWorkerAttempt,
+  emptyWorkerResult,
+  TERMINAL_WORKER_STATUSES,
+} from "../internal/subagents/workerResult";
 
-import type { ReconciledRun } from "./journal";
+import type { ReconciledRun, WorkerEvent } from "./journal";
+import { WorkerJournal } from "./journal";
 
 /**
  * Async first-class worker registry (issue #442, Phase C slice).
@@ -30,6 +37,7 @@ import type { ReconciledRun } from "./journal";
 export interface AsyncRunRef {
   runRef: string;
   runId?: string;
+  attemptIds: Record<string, string>;
   attempt: number;
   parentRunRef?: string;
   /** Parent chat session that launched the run, when known. */
@@ -58,7 +66,7 @@ interface RegistryEntry {
 }
 
 function cloneRef(ref: AsyncRunRef): AsyncRunRef {
-  return { ...ref, workerIds: [...ref.workerIds] };
+  return { ...ref, workerIds: [...ref.workerIds], attemptIds: { ...ref.attemptIds } };
 }
 
 const RETRYABLE_STATUSES = new Set([
@@ -70,17 +78,128 @@ const RETRYABLE_STATUSES = new Set([
   "interrupted",
 ]);
 
+
+export function durableClaimKey(idempotencyKey: string): string {
+  return idempotencyKey.length <= 180 ? idempotencyKey : `sha256:${createHash("sha256").update(idempotencyKey).digest("hex")}`;
+}
+
+export function findDurableClaim(events: WorkerEvent[], idempotencyKey: string): { claim: WorkerEvent; actualRunId?: string; state: string } | undefined {
+  const stored = durableClaimKey(idempotencyKey);
+  const matches = (value: unknown) => value === stored || value === idempotencyKey;
+  let current: { claim: WorkerEvent; state: string; actualRunId?: string } | undefined;
+  for (const event of events) {
+    if (event.type === "dispatch_claim" && matches(event.payload.idempotencyKey)) {
+      current = { claim: event, state: "claimed" };
+    } else if (current && event.type === "dispatch_claim_resolved" && matches(event.payload.idempotencyKey) && event.payload.runRef === current.claim.payload.runRef) {
+      current.state = typeof event.payload.state === "string" ? event.payload.state : current.state;
+      if (typeof event.payload.actualRunId === "string" && event.payload.actualRunId) current.actualRunId = event.payload.actualRunId;
+    } else if (current && event.type === "run_created" && event.payload.runRef === current.claim.payload.runRef && event.runId !== current.claim.payload.runRef) {
+      current.state = "started";
+      current.actualRunId = event.runId;
+    }
+  }
+  if (!current || current.state === "startup_failed" || current.state === "cancelled") return undefined;
+  return current;
+}
+
+export function claimDispatch(journal: Pick<WorkerJournal, "appendIfAbsent">, input: { idempotencyKey: string; runRef: string; workerIds: string[]; attempt?: number; parentRunRef?: string; parentSessionId?: string }): { appended: boolean; winner?: { claim: WorkerEvent; actualRunId?: string; state: string } } {
+  const result = journal.appendIfAbsent({
+    runId: input.runRef,
+    attempt: input.attempt ?? 1,
+    type: "dispatch_claim",
+    payload: {
+      idempotencyKey: durableClaimKey(input.idempotencyKey),
+      runRef: input.runRef,
+      workerIds: input.workerIds.slice(0, 32),
+      parentRunRef: input.parentRunRef?.slice(0, 128),
+      parentSessionId: input.parentSessionId?.slice(0, 128),
+    },
+  }, (events) => findDurableClaim(events, input.idempotencyKey) !== undefined);
+  return result.appended ? { appended: true } : { appended: false, winner: findDurableClaim(result.events, input.idempotencyKey) };
+}
+
+export function resolveDispatchClaim(journal: Pick<WorkerJournal, "append">, input: { idempotencyKey: string; runRef: string; attempt?: number; state: "startup_failed" | "cancelled" | "started"; actualRunId?: string }): void {
+  journal.append({
+    runId: input.actualRunId ?? input.runRef,
+    attempt: input.attempt ?? 1,
+    type: "dispatch_claim_resolved",
+    payload: { idempotencyKey: durableClaimKey(input.idempotencyKey), runRef: input.runRef, state: input.state, ...(input.actualRunId ? { actualRunId: input.actualRunId } : {}) },
+  });
+}
+
 export class AsyncRunRegistry {
+  private readonly bootAt = Date.now();
   private readonly byKey = new Map<string, RegistryEntry>();
   private readonly byRef = new Map<string, RegistryEntry>();
   private readonly byRunId = new Map<string, RegistryEntry>();
   private readonly maxTerminalRuns: number;
+  private readonly journal?: Pick<WorkerJournal, "append" | "readAll" | "appendIfAbsent">;
 
-  constructor(options?: { maxTerminalRuns?: number }) {
+  constructor(options?: {
+    maxTerminalRuns?: number;
+    journal?: Pick<WorkerJournal, "append" | "readAll" | "appendIfAbsent">;
+  }) {
     this.maxTerminalRuns = Math.max(
       1,
       Math.floor(options?.maxTerminalRuns ?? 50) || 50,
     );
+    this.journal = options?.journal;
+  }
+
+  private durableClaimFrom(events: WorkerEvent[], idempotencyKey: string) {
+    return findDurableClaim(events, idempotencyKey);
+  }
+
+  private restoreDuplicate(
+    durable: { claim: WorkerEvent; actualRunId?: string },
+    idempotencyKey: string,
+    fallbackWorkerIds: string[],
+  ): AsyncRunRef {
+    const claim = durable.claim;
+    const claimRunRef = typeof claim.payload.runRef === "string" ? claim.payload.runRef : claim.runId;
+    const snapshotRunId = durable.actualRunId ?? claimRunRef;
+    const workerIds = Array.isArray(claim.payload.workerIds)
+      ? claim.payload.workerIds.filter((w): w is string => typeof w === "string")
+      : fallbackWorkerIds;
+    const snapshot: WorkerRunSnapshot = {
+      runId: snapshotRunId,
+      createdAt: claim.ts,
+      workers: workerIds.map((workerId) => ({
+        workerId,
+        attemptId: deriveAttemptId(snapshotRunId, workerId, claim.attempt),
+        attempt: claim.attempt,
+        title: workerId,
+        status: "unknown" as never,
+        modelTitle: "unknown (restored)",
+        modelLocation: "unknown",
+        elapsedMs: 0,
+        tokensUsed: 0,
+        contextTokens: 0,
+        toolsAllowed: [],
+        toolsCalled: [],
+        validationFailures: 0,
+      })),
+    };
+    const ref = this.restore({ runRef: claimRunRef, runId: durable.actualRunId, attempt: claim.attempt, snapshot });
+    const entry = this.byRef.get(ref.runRef);
+    if (entry) {
+      entry.idempotencyKey = idempotencyKey;
+      this.byKey.set(idempotencyKey, entry);
+    }
+    return { ...ref, duplicate: true };
+  }
+
+  private resolveClaim(
+    entry: RegistryEntry,
+    state: "startup_failed" | "cancelled" | "started",
+    actualRunId?: string,
+  ): void {
+    if (!entry.idempotencyKey || !this.journal) return;
+    try {
+      resolveDispatchClaim(this.journal, { idempotencyKey: entry.idempotencyKey, runRef: entry.ref.runRef, attempt: entry.ref.attempt, state, actualRunId });
+    } catch {
+      // Unresolved claim stays fail closed on recovery.
+    }
   }
 
   lookupByKey(
@@ -97,6 +216,7 @@ export class AsyncRunRegistry {
 
   launch(input: {
     idempotencyKey?: string;
+    requireDurableClaim?: boolean;
     workerIds: string[];
     attempt?: number;
     parentRunRef?: string;
@@ -105,14 +225,33 @@ export class AsyncRunRegistry {
     cancelWorker: (workerId: string) => boolean;
     relaunch?: (retryWorkerIds: string[]) => AsyncRunRef;
   }): AsyncRunRef {
+    if (input.requireDurableClaim && !input.idempotencyKey) {
+      throw new Error(
+        "Refusing dispatch without a durable idempotency key: session and tool call identity are required so duplicate execution can be ruled out. No worker started.",
+      );
+    }
+    if (input.requireDurableClaim && !this.journal) {
+      throw new Error(
+        "Refusing dispatch without a journal: durable dispatch claim cannot be persisted. No worker started.",
+      );
+    }
     if (input.idempotencyKey) {
       const existing = this.byKey.get(input.idempotencyKey);
       if (existing) {
         return { ...cloneRef(existing.ref), duplicate: true };
       }
+      // Explicit scope: without a journal the key is process-local
+      // only. With a journal, the claim below is atomic across
+      // processes; a journal without appendIfAbsent fails closed.
+      if (this.journal && typeof this.journal.appendIfAbsent !== "function") {
+        throw new Error(
+          "Refusing idempotent launch: journal must provide atomic appendIfAbsent so the dispatch claim is single-writer safe across processes.",
+        );
+      }
     }
     const ref: AsyncRunRef = {
       runRef: randomUUID(),
+      attemptIds: {},
       attempt: input.attempt ?? 1,
       parentRunRef: input.parentRunRef,
       parentSessionId: input.parentSessionId,
@@ -145,11 +284,23 @@ export class AsyncRunRegistry {
     }
     let started: Promise<WorkerRunSnapshot>;
     try {
+      if (input.idempotencyKey && this.journal) {
+        const key = input.idempotencyKey;
+        const claim = claimDispatch(this.journal, { idempotencyKey: key, runRef: ref.runRef, workerIds: ref.workerIds, attempt: ref.attempt, parentRunRef: ref.parentRunRef, parentSessionId: ref.parentSessionId });
+        if (!claim.appended) {
+          this.removeEntry(entry);
+          if (!claim.winner) {
+            throw new Error("Dispatch claim was refused without a winning claim to recover.");
+          }
+          return this.restoreDuplicate(claim.winner, key, input.workerIds);
+        }
+      }
       started = input.start(cloneRef(ref));
     } catch (error) {
-      // Startup failed before execution began: remove the
-      // reservation so no stale or invalid entry remains, and a
-      // later launch with the same key can try again.
+      const cancelled =
+        error instanceof Error &&
+        (error.name === "AbortError" || /cancel/i.test(error.message));
+      this.resolveClaim(entry, cancelled ? "cancelled" : "startup_failed");
       this.removeEntry(entry);
       throw error;
     }
@@ -162,6 +313,11 @@ export class AsyncRunRegistry {
         this.pruneTerminal();
       },
       (error: unknown) => {
+        if (!entry.snapshot) {
+          const cancelled = error instanceof Error && (error.name === "AbortError" || /cancel/i.test(error.message));
+          this.resolveClaim(entry, cancelled ? "cancelled" : "startup_failed");
+          if (entry.idempotencyKey && this.byKey.get(entry.idempotencyKey) === entry) this.byKey.delete(entry.idempotencyKey);
+        }
         entry.settled = true;
         entry.settledAt = Date.now();
         entry.error = error instanceof Error ? error.message : String(error);
@@ -262,9 +418,17 @@ export class AsyncRunRegistry {
       .filter((worker) => known.size === 0 || known.has(worker.workerId))
       .map((worker) => {
         const before = previous.get(worker.workerId);
-        return before && TERMINAL_WORKER_STATUSES.has(before.status)
-          ? before
-          : { ...worker, attempt: entry.ref.attempt };
+        if (before && TERMINAL_WORKER_STATUSES.has(before.status)) return before;
+        const attemptId = worker.attemptId ?? deriveAttemptId(snapshot.runId, worker.workerId, entry.ref.attempt);
+        const parsed = parseAttemptId(worker.attemptId);
+        if ((worker.attemptId && !parsed) || (parsed && (parsed.runId !== snapshot.runId || parsed.workerId !== worker.workerId || parsed.attempt !== entry.ref.attempt))) {
+          return before ?? stampWorkerAttempt({ ...structuredClone(worker), status: "unknown" as never, result: emptyWorkerResult("blocked", "Stale worker result rejected; outcome unknown, never completed.", ["Stale worker result rejected; outcome unknown."]) }, snapshot.runId, entry.ref.attempt);
+        }
+        const verified = worker.result?.status === "completed" && worker.result.taskId === worker.workerId &&
+          worker.result.attemptId === attemptId && worker.result.provenance?.source === "local-swarm-mcp" &&
+          worker.result.provenance.attemptId === attemptId && !!worker.result.provenance.externalTaskId;
+        if (before?.status === "unknown" && worker.status === "completed" && !verified) return before;
+        return stampWorkerAttempt(structuredClone(worker), snapshot.runId, entry.ref.attempt, attemptId);
       });
     for (const workerId of entry.ref.workerIds) {
       const before = previous.get(workerId);
@@ -278,7 +442,12 @@ export class AsyncRunRegistry {
         entry.ref.workerIds.indexOf(b.workerId),
     );
     entry.snapshot = structuredClone({ ...snapshot, workers });
+    const firstRunId = !entry.ref.runId;
     entry.ref.runId = snapshot.runId;
+    if (firstRunId) {
+      this.resolveClaim(entry, "started", snapshot.runId);
+    }
+    entry.ref.attemptIds = Object.fromEntries(workers.map((w) => [w.workerId, w.attemptId ?? deriveAttemptId(snapshot.runId, w.workerId, entry.ref.attempt)]));
     this.byRunId.set(snapshot.runId, entry);
   }
 
@@ -450,19 +619,40 @@ export class AsyncRunRegistry {
    */
   restore(input: {
     runRef?: string;
-    runId: string;
+    runId?: string;
     attempt: number;
     snapshot: WorkerRunSnapshot;
   }): AsyncRunRef {
     const existing =
       (input.runRef ? this.byRef.get(input.runRef) : undefined) ??
-      this.byRunId.get(input.runId);
+      (input.runId ? this.byRunId.get(input.runId) : undefined);
     if (existing) {
+      if (existing.ref.restored && existing.ref.attempt === input.attempt) {
+        const previous = new Map(
+          (existing.snapshot?.workers ?? []).map((w) => [w.workerId, w]),
+        );
+        const workers = input.snapshot.workers.map((worker) => {
+          const before = previous.get(worker.workerId);
+          return before &&
+            ((before.status === "completed" &&
+              worker.status !== "completed") ||
+              (TERMINAL_WORKER_STATUSES.has(before.status) &&
+                !TERMINAL_WORKER_STATUSES.has(worker.status)))
+            ? before
+            : worker;
+        });
+        existing.snapshot = structuredClone({ ...input.snapshot, workers: workers.map((w) => stampWorkerAttempt(structuredClone(w), input.runId ?? input.snapshot.runId, input.attempt, w.attemptId)) });
+        existing.ref.workerIds = workers.map((worker) => worker.workerId);
+        existing.ref.attemptIds = Object.fromEntries(workers.map((w) => [w.workerId, w.attemptId ?? deriveAttemptId(input.runId ?? input.snapshot.runId, w.workerId, input.attempt)]));
+        existing.settled = true;
+        existing.settledAt ??= Date.now();
+      }
       return { ...cloneRef(existing.ref), duplicate: true };
     }
     const ref: AsyncRunRef = {
       runRef: input.runRef ?? randomUUID(),
       runId: input.runId,
+      attemptIds: Object.fromEntries(input.snapshot.workers.map((w) => [w.workerId, w.attemptId ?? deriveAttemptId(input.runId ?? input.snapshot.runId, w.workerId, input.attempt)])),
       attempt: input.attempt,
       workerIds: input.snapshot.workers.map((worker) => worker.workerId),
       duplicate: false,
@@ -470,14 +660,16 @@ export class AsyncRunRegistry {
     };
     const entry: RegistryEntry = {
       ref,
-      snapshot: structuredClone(input.snapshot),
+      snapshot: structuredClone({ ...input.snapshot, workers: input.snapshot.workers.map((w) => stampWorkerAttempt(structuredClone(w), input.runId ?? input.snapshot.runId, input.attempt, w.attemptId)) }),
       settled: true,
       settledAt: Date.now(),
       cancelWorker: () => false,
-      promise: Promise.resolve(structuredClone(input.snapshot)),
+      promise: Promise.resolve(structuredClone({ ...input.snapshot, workers: input.snapshot.workers.map((w) => stampWorkerAttempt(structuredClone(w), input.runId ?? input.snapshot.runId, input.attempt, w.attemptId)) })),
     };
     this.byRef.set(ref.runRef, entry);
-    this.byRunId.set(input.runId, entry);
+    if (input.runId) {
+      this.byRunId.set(input.runId, entry);
+    }
     this.pruneTerminal();
     return cloneRef(ref);
   }
@@ -490,6 +682,12 @@ export class AsyncRunRegistry {
   restoreReconciled(runs: ReconciledRun[]): number {
     let restored = 0;
     for (const run of runs) {
+      const existing =
+        (run.runRef ? this.byRef.get(run.runRef) : undefined) ??
+        this.byRunId.get(run.runId);
+      if (!existing && run.createdAt >= this.bootAt) {
+        continue;
+      }
       const before = this.size;
       this.restore({
         runRef: run.runRef,
@@ -500,11 +698,14 @@ export class AsyncRunRegistry {
           createdAt: run.createdAt,
           workers: run.workers.map((worker) => ({
             workerId: worker.workerId,
+            attemptId: worker.attemptId ?? deriveAttemptId(run.runId, worker.workerId, run.attempt),
             attempt: run.attempt,
             title: worker.title,
             status: (TERMINAL_WORKER_STATUSES.has(worker.status as never)
               ? worker.status
-              : "interrupted") as never,
+              : worker.status === "unknown" || worker.status === "verifying" || run.classification === "unknown-operation" || run.classification === "unrecoverable"
+                ? "unknown"
+                : "interrupted") as never,
             modelTitle:
               worker.modelTitle ??
               worker.fleet?.modelTitle ??
@@ -522,13 +723,31 @@ export class AsyncRunRegistry {
             toolsAllowed: [],
             toolsCalled: [],
             validationFailures: 0,
-            waitingReason: worker.waitingReason,
+            waitingReason: TERMINAL_WORKER_STATUSES.has(
+              worker.status as never,
+            )
+              ? worker.waitingReason
+              : `${worker.status === "unknown" || worker.status === "verifying" || run.classification === "unknown-operation" || run.classification === "unrecoverable" ? "Unknown" : "Interrupted"}: restored from journal after restart. ${run.reason}`,
             scheduling: worker.scheduling,
             routing: worker.routing,
             fleet: worker.fleet,
-            error: run.settled
+            ...(TERMINAL_WORKER_STATUSES.has(worker.status as never)
+              ? {}
+              : {
+                  result: emptyWorkerResult(
+                    "blocked",
+                    "Worker outcome unknown after restart; restored from journal, never completed and never blindly retried.",
+                    [
+                      `${worker.status === "unknown" || worker.status === "verifying" || run.classification === "unknown-operation" || run.classification === "unrecoverable" ? "Unknown" : "Interrupted"}: restored from journal after restart. ${run.reason}`.slice(
+                        0,
+                        400,
+                      ),
+                    ],
+                  ),
+                }),
+            error: TERMINAL_WORKER_STATUSES.has(worker.status as never)
               ? undefined
-              : `Interrupted: restored from journal after restart. ${run.reason}`,
+              : `${worker.status === "unknown" || worker.status === "verifying" || run.classification === "unknown-operation" || run.classification === "unrecoverable" ? "Unknown" : "Interrupted"}: restored from journal after restart. ${run.reason}`,
           })),
         },
       });
@@ -545,4 +764,6 @@ export class AsyncRunRegistry {
 }
 
 /** Process-wide registry for delegate tools. */
-export const asyncRunRegistry = new AsyncRunRegistry();
+export const asyncRunRegistry = new AsyncRunRegistry({
+  journal: new WorkerJournal(),
+});
