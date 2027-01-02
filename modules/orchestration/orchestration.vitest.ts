@@ -219,6 +219,26 @@ describe("orchestration review fixes", () => {
     expect(runner).toHaveBeenCalledOnce();
   });
 
+  it("cancellation rejection is stored as cancelled, not failed", async () => {
+    let reject!: (error: Error) => void;
+    const gate = new Promise<never>((_resolve, rejectPromise) => {
+      reject = rejectPromise;
+    });
+    const runner = vi.fn(async () => gate);
+    const executor = productionAgentExecutor(runner as never);
+    const pending = executor.execute(task("a"), {
+      runId: "r4",
+      planVersion: 1,
+      attemptId: "1",
+      attempt: 1,
+    });
+    await executor.cancel("r4:a:1");
+    reject(new Error("runner aborted"));
+    const result = await pending;
+    expect(result.status).toBe("cancelled");
+    expect(await executor.getStatus("r4:a:1")).toBe("cancelled");
+  });
+
   it("cancellation is authoritative even if the runner returns success", async () => {
     let release!: () => void;
     const gate = new Promise<void>((resolve) => {

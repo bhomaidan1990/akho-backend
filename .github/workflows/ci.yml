@@ -20,6 +20,7 @@ jobs:
       - run: npm run contracts && git diff --exit-code contracts
       - run: npx tsc -p . --noEmit
       - run: npm run build
+      - run: npx vitest run server/bootstrap/httpServices.vitest.ts
       - run: npm run test:server
       - name: Docker build and health
         run: |
