@@ -9,7 +9,11 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  openSync,
+  closeSync,
   renameSync,
+  rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
@@ -33,15 +37,56 @@ function atomicWrite0600(file: string, text: string) {
 export class SecretStoreFile implements SecretStore {
   private file: string;
   private keyFile: string;
+  private lockFile: string;
   private legacyToken?: string;
   constructor(dataDir: string, legacyToken?: string) {
     this.legacyToken = legacyToken;
     this.file = join(dataDir, "secrets.json");
     this.keyFile = join(dataDir, "secrets.key");
+    this.lockFile = join(dataDir, "secrets.lock");
+  }
+
+  private withLock<T>(run: () => T): T {
+    mkdirSync(dirname(this.file), { recursive: true });
+    const token = process.pid + ":" + randomBytes(8).toString("hex");
+    const deadline = Date.now() + 10_000;
+    for (;;) {
+      try {
+        const fd = openSync(this.lockFile, "wx", 0o600);
+        writeFileSync(fd, token);
+        closeSync(fd);
+        break;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+        try {
+          const before = readFileSync(this.lockFile, "utf8");
+          if (Date.now() - statSync(this.lockFile).mtimeMs > 10_000) {
+            if (readFileSync(this.lockFile, "utf8") === before)
+              rmSync(this.lockFile, { force: true });
+            continue;
+          }
+        } catch {
+          continue;
+        }
+        if (Date.now() > deadline) throw new Error("secret store is locked");
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+      }
+    }
+    try {
+      return run();
+    } finally {
+      try {
+        if (readFileSync(this.lockFile, "utf8") === token)
+          rmSync(this.lockFile, { force: true });
+      } catch {}
+    }
   }
   private key(): Buffer {
     try {
-      const raw = Buffer.from(readFileSync(this.keyFile, "utf8").trim(), "base64");
+      const raw = Buffer.from(
+        readFileSync(this.keyFile, "utf8").trim(),
+        "base64",
+      );
       if (raw.length === 32) return raw;
     } catch {}
     const key = randomBytes(32);
@@ -54,9 +99,27 @@ export class SecretStoreFile implements SecretStore {
       : undefined;
   }
   private read(): Record<string, string> {
+    let text: string;
     try {
-      return JSON.parse(readFileSync(this.file, "utf8"));
+      text = readFileSync(this.file, "utf8");
     } catch {
+      return {};
+    }
+    try {
+      const parsed = JSON.parse(text);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
+        throw new Error("not an object");
+      return parsed;
+    } catch {
+      const quarantine =
+        this.file + ".corrupt-" + randomBytes(6).toString("hex");
+      try {
+        renameSync(this.file, quarantine);
+        chmodSync(quarantine, 0o600);
+        console.error(
+          "akho-backend: corrupt secrets file quarantined at " + quarantine,
+        );
+      } catch {}
       return {};
     }
   }
@@ -108,18 +171,24 @@ export class SecretStoreFile implements SecretStore {
     if (!/^[A-Z][A-Z0-9_]{0,127}$/.test(name)) {
       throw new Error("invalid secret name");
     }
-    const all = this.migrateLegacy(this.read());
-    all[name] = this.encrypt(value);
-    this.write(all);
+    this.withLock(() => {
+      const all = this.migrateLegacy(this.read());
+      all[name] = this.encrypt(value);
+      this.write(all);
+    });
   }
   delete(name: string) {
-    const all = this.migrateLegacy(this.read());
-    delete all[name];
-    this.write(all);
+    this.withLock(() => {
+      const all = this.migrateLegacy(this.read());
+      delete all[name];
+      this.write(all);
+    });
   }
   env(): Record<string, string> {
     const out: Record<string, string> = {};
-    for (const [name, packed] of Object.entries(this.migrateLegacy(this.read()))) {
+    for (const [name, packed] of Object.entries(
+      this.migrateLegacy(this.read()),
+    )) {
       try {
         out[name] = this.decrypt(packed, this.key());
       } catch {

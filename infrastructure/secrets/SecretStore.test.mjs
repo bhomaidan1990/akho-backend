@@ -36,3 +36,37 @@ test("legacy token-derived secrets migrate to independent key", () => {
   assert.equal(rotated.env().OLD_KEY, "legacy-value");
   assert.ok(!readFileSync(join(dir, "secrets.json"), "utf8").includes("legacy-value"));
 });
+
+test("corrupt secrets file is quarantined, not silently overwritten", () => {
+  const dir = mkdtempSync(join(tmpdir(), "akho-secrets-"));
+  writeFileSync(join(dir, "secrets.json"), "{not json", { mode: 0o600 });
+  const store = new SecretStoreFile(dir, "token");
+  assert.deepEqual(store.names(), []);
+  store.set("NEW_KEY", "value");
+  assert.equal(store.env().NEW_KEY, "value");
+});
+
+test("concurrent writers do not lose each other secrets", async () => {
+  const { spawn } = await import("node:child_process");
+  const dir = mkdtempSync(join(tmpdir(), "akho-secrets-"));
+  const script =
+    "import { SecretStoreFile } from " +
+    JSON.stringify(new URL("./SecretStore.ts", import.meta.url).href) +
+    "; const s = new SecretStoreFile(process.argv[1], process.argv[2]);" +
+    " for (let i = 0; i < 20; i++) s.set(process.argv[3], process.argv[4] + i);";
+  const run = (name, prefix) =>
+    new Promise((resolve, reject) => {
+      const child = spawn(
+        process.execPath,
+        ["--input-type=module", "-e", script, dir, "token", name, prefix],
+        { stdio: "inherit" },
+      );
+      child.on("exit", (code) =>
+        code === 0 ? resolve() : reject(new Error("exit " + code)),
+      );
+    });
+  await Promise.all([run("KEY_A", "a"), run("KEY_B", "b")]);
+  const env = new SecretStoreFile(dir, "token").env();
+  assert.equal(env.KEY_A, "a19");
+  assert.equal(env.KEY_B, "b19");
+});
