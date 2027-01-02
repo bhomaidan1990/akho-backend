@@ -4,6 +4,7 @@ import {
   deriveModelIdentities,
   formatModelDisplay,
   migrateSlugOnlyRecord,
+  modelMatchesSelection,
   resolveRoutedSlug,
   stableRecordKey,
 } from "./modelSelection";
@@ -40,5 +41,17 @@ describe("stable endpoint plus Instance UUID identity #99", () => {
     expect(migrateSlugOnlyRecord(records[0], identities, "endpoint-a")).toMatchObject({ identityState: "migrated", instanceId: uuid });
     expect(migrateSlugOnlyRecord(records[1], identities, "endpoint-a").identityState).toBe("tolerated-slug-only");
     expect(migrateSlugOnlyRecord(records[2], identities, "endpoint-a").identityState).toBe("stable");
+  });
+  it("generic local names match only an explicit legacy alias, never any local model", () => {
+    const model = {
+      title: "Example",
+      model: "example-1-2b",
+      origin: "local",
+      providerName: "llamarack",
+      modelIdentity: deriveModelIdentities([{ id: "example-1-2b", instance_uuid: uuid }], ctx)[0],
+    };
+    expect(modelMatchesSelection(model, "Local-OpenAI")).toBe(false);
+    expect(modelMatchesSelection(model, "LlamaRack/llama.cpp")).toBe(false);
+    expect(modelMatchesSelection({ ...model, legacyAliases: ["Local-OpenAI"] }, "Local-OpenAI")).toBe(true);
   });
 });

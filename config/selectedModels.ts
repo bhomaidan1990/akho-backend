@@ -104,7 +104,8 @@ export function rectifySelectedModelsFromGlobalContext(
         );
       const allowLegacy =
         continueConfig.experimental?.modelRouting
-          ?.allowLegacyProviderFallback === true;
+          ?.allowLegacyProviderFallback === true ||
+        process.env.AKHO_LEGACY_OLLAMA === "1";
       const preferredPresent =
         models.some((m) => isPreferredProvider(m.providerName)) ||
         (role === "chat" &&
@@ -114,18 +115,21 @@ export function rectifySelectedModelsFromGlobalContext(
       const preferredAvailable = available.some((m) =>
         isPreferredProvider(m.providerName),
       );
-      const pool =
-        preferredPresent && !preferredAvailable && !allowLegacy
-          ? available.filter(
-              (m) =>
-                !isLegacyProvider(m.providerName) &&
-                providerPriorityRank(m.providerName, m.apiBase, m.origin, m.originName) < 3,
-            )
-          : available;
+      const pool = allowLegacy
+        ? available
+        : available.filter(
+            (m) =>
+              !isLegacyProvider(m.providerName) &&
+              (!preferredPresent ||
+                preferredAvailable ||
+                providerPriorityRank(m.providerName, m.apiBase, m.origin, m.originName) < 3),
+          );
       newModel =
         pool[0] ??
         models.find((m) => isPreferredProvider(m.providerName)) ??
-        (preferredPresent && !allowLegacy ? null : models[0]);
+        (allowLegacy
+          ? models[0]
+          : models.find((m) => !isLegacyProvider(m.providerName)) ?? null);
     }
 
     if (
