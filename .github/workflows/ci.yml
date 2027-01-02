@@ -15,16 +15,32 @@ jobs:
           cache: npm
       - run: npm ci --ignore-scripts
       - run: npm rebuild @vscode/sqlite3 node-pty esbuild
+      - run: npm run check:architecture
+      - run: npm run lint:architecture
       - run: npm run contracts && git diff --exit-code contracts
       - run: npx tsc -p . --noEmit
       - run: npm run build
+      - run: npx vitest run server/bootstrap/httpServices.vitest.ts
+      - uses: actions/checkout@v4
+        with:
+          repository: bhomaidan1990/akho-plugins
+          ref: 455e63da2443849fd49534bededbeaf64a18641a
+          path: .ci/akho-plugins
+      - run: node scripts/check-plugin-pin.mjs && node --test scripts/check-plugin-pin.test.mjs
+      - run: test "$(git -C .ci/akho-plugins rev-parse HEAD)" = "455e63da2443849fd49534bededbeaf64a18641a"
+      - run: npm run test:host
+      - run: npx vitest run tools/readSkillCatalog.vitest.ts modules/context/assembly.vitest.ts
+        env:
+          AKHO_PLUGINS_DIR: ${{ github.workspace }}/.ci/akho-plugins
       - run: npm run test:server
       - name: Docker build and health
         run: |
           docker build -t akho-backend:ci .
-          docker run -d --name akho-backend-ci -e AKHO_TOKEN=ci-token -p 127.0.0.1:18080:8080 akho-backend:ci
+          docker run -d --name akho-backend-ci -e AKHO_TOKEN=ci-token -e AKHO_ALLOWED_HOSTS=127.0.0.1:18080 -p 127.0.0.1:18080:8080 akho-backend:ci
           for i in $(seq 1 30); do curl -fsS http://127.0.0.1:18080/healthz && break; sleep 2; done
           curl -fsS http://127.0.0.1:18080/healthz
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/api/workspaces)" = "401"
           curl -fsS -H "Authorization: Bearer ci-token" http://127.0.0.1:18080/api/workspaces
+          test "$(docker exec akho-backend-ci printenv AKHO_PLUGINS_SHA)" = "455e63da2443849fd49534bededbeaf64a18641a"
+          test "$(docker exec akho-backend-ci printenv AKHO_PLUGINS_VERSION)" = "0.1.1"
           docker rm -f akho-backend-ci

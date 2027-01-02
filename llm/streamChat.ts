@@ -8,10 +8,8 @@ import {
 } from "../config/chatModelRouting";
 import { ToCoreProtocol } from "../protocol";
 import { Message } from "../protocol/messenger";
-import {
-  assembleChatContext,
-  preloadedSkills,
-} from "../memory/contextAssembly";
+import { assembleChatContext } from "../context/defaultContextPorts";
+import { preloadedSkills } from "../modules/context/assembly";
 import Ollama from "./llms/Ollama";
 import { describeAttachedImages } from "../tools/implementations/readImage";
 import {
@@ -38,7 +36,10 @@ import {
   type ToolModeAccessOverrides,
 } from "../internal/tools/toolSettings";
 import type { ContextItem, Tool, ToolCallDelta } from "../internal/index";
-import { loadToolsTool, normalizeLoadToolNames } from "../internal/tools/definitions/loadTools";
+import {
+  loadToolsTool,
+  normalizeLoadToolNames,
+} from "../internal/tools/definitions/loadTools";
 import { createPlanTool } from "../internal/tools/definitions/createPlan";
 import { appendSessionLog } from "../util/sessionLog";
 import { fetchwithRequestOptions } from "./openai-adapters/fetch";
@@ -114,8 +115,27 @@ export async function drainAbortedStream(
 
 const SMALL_CONTEXT_TOOLS: Record<string, ReadonlySet<string>> = {
   plan: new Set(["create_plan"]),
-  chat: new Set(["read_file", "read_file_range", "ls", "grep_search", "load_tools"]),
-  agent: new Set(["create_plan", "update_plan", "delegate_research", "delegate_status", "read_file", "read_file_range", "ls", "grep_search", "create_new_file", "edit_existing_file", "run_terminal_command", "load_tools"]),
+  chat: new Set([
+    "read_file",
+    "read_file_range",
+    "ls",
+    "grep_search",
+    "load_tools",
+  ]),
+  agent: new Set([
+    "create_plan",
+    "update_plan",
+    "delegate_research",
+    "delegate_status",
+    "read_file",
+    "read_file_range",
+    "ls",
+    "grep_search",
+    "create_new_file",
+    "edit_existing_file",
+    "run_terminal_command",
+    "load_tools",
+  ]),
 };
 
 export function toolsForSmallContext(
@@ -124,12 +144,17 @@ export function toolsForSmallContext(
   effectiveContextLength: number | undefined,
   messages: ChatMessage[],
 ): Tool[] | undefined {
-  if (!tools?.length || !effectiveContextLength || effectiveContextLength > 8192) {
+  if (
+    !tools?.length ||
+    !effectiveContextLength ||
+    effectiveContextLength > 8192
+  ) {
     return tools;
   }
   const loaded = new Set<string>();
   for (const message of messages) {
-    for (const call of (message as { toolCalls?: ToolCallDelta[] }).toolCalls ?? []) {
+    for (const call of (message as { toolCalls?: ToolCallDelta[] }).toolCalls ??
+      []) {
       if (call.function?.name !== "load_tools") continue;
       try {
         const args = JSON.parse(call.function.arguments || "{}");
@@ -137,10 +162,12 @@ export function toolsForSmallContext(
       } catch {}
     }
   }
-  const essential = SMALL_CONTEXT_TOOLS[mode ?? "agent"] ?? SMALL_CONTEXT_TOOLS.agent;
+  const essential =
+    SMALL_CONTEXT_TOOLS[mode ?? "agent"] ?? SMALL_CONTEXT_TOOLS.agent;
   const kept = tools
     .filter(
-      (tool) => essential.has(tool.function.name) || loaded.has(tool.function.name),
+      (tool) =>
+        essential.has(tool.function.name) || loaded.has(tool.function.name),
     )
     .map((tool) =>
       mode === "plan" && tool.function.name === "create_plan"
@@ -184,7 +211,8 @@ export function toolsForSmallContext(
   const deferred = tools.filter((tool) => !kept.includes(tool));
   if (!deferred.length) return tools;
   if (mode === "plan") return kept;
-  const loader = kept.find((tool) => tool.function.name === "load_tools") ?? loadToolsTool;
+  const loader =
+    kept.find((tool) => tool.function.name === "load_tools") ?? loadToolsTool;
   const catalog = deferred.map((tool) => tool.function.name).join(", ");
   return [
     ...kept.filter((tool) => tool.function.name !== "load_tools"),
@@ -268,10 +296,9 @@ export function validCreatePlanArgs(raw: string): boolean {
           task !== null &&
           typeof task === "object" &&
           typeof (task as { title?: unknown }).title === "string" &&
-          ((task as { title: string }).title.trim().length > 0) &&
-          typeof (task as { description?: unknown }).description ===
-            "string" &&
-          ((task as { description: string }).description.trim().length > 0),
+          (task as { title: string }).title.trim().length > 0 &&
+          typeof (task as { description?: unknown }).description === "string" &&
+          (task as { description: string }).description.trim().length > 0,
       )
     );
   } catch {
@@ -281,8 +308,7 @@ export function validCreatePlanArgs(raw: string): boolean {
 
 export function hasPriorCreatePlan(messages: ChatMessage[]): boolean {
   return messages.some((message) => {
-    const calls =
-      (message as { toolCalls?: ToolCallDelta[] }).toolCalls ?? [];
+    const calls = (message as { toolCalls?: ToolCallDelta[] }).toolCalls ?? [];
     if (
       calls.some(
         (call) =>
@@ -345,7 +371,10 @@ export function salvageCreatePlanArgs(
   requestText: string,
 ): string | undefined {
   if (text.trim().length < 200) return undefined;
-  const lines = text.split(/\n+/).map((line) => line.trim()).filter(Boolean);
+  const lines = text
+    .split(/\n+/)
+    .map((line) => line.trim())
+    .filter(Boolean);
   const numbered: string[] = [];
   const headings: string[] = [];
   const bullets: string[] = [];
@@ -384,7 +413,12 @@ export function salvageCreatePlanArgs(
             : bullets;
   const seen = new Set<string>();
   const tasks = source
-    .filter((item) => item.length >= 8 && !seen.has(item.toLowerCase()) && seen.add(item.toLowerCase()))
+    .filter(
+      (item) =>
+        item.length >= 8 &&
+        !seen.has(item.toLowerCase()) &&
+        seen.add(item.toLowerCase()),
+    )
     .slice(0, 8)
     .map((item) => {
       const split = item.match(/^([^:]{3,80}):\s*(.+)$/);
@@ -399,17 +433,31 @@ export function salvageCreatePlanArgs(
     text.match(new RegExp(`"${name}"\\s*:\\s*"([^"]{3,400})"`))?.[1];
   const titleLine = lines.find((line) => /^#\s+/.test(line));
   const summaryLine = lines.find(
-    (line) => !line.startsWith("#") && !/^[-*\d]/.test(line) && line.length >= 40,
+    (line) =>
+      !line.startsWith("#") && !/^[-*\d]/.test(line) && line.length >= 40,
   );
   return JSON.stringify({
-    title: (jsonField("title") ?? (titleLine ? cleanPlanLine(titleLine.replace(/^#\s+/, "")) : "Structured Plan")).slice(0, 100),
-    objective: (jsonField("objective") ?? requestText.trim()).slice(0, 300) || tasks[0].title,
-    summary: (jsonField("summary") ?? summaryLine ?? tasks.map((task) => task.title).join("; ")).slice(0, 400),
+    title: (
+      jsonField("title") ??
+      (titleLine
+        ? cleanPlanLine(titleLine.replace(/^#\s+/, ""))
+        : "Structured Plan")
+    ).slice(0, 100),
+    objective:
+      (jsonField("objective") ?? requestText.trim()).slice(0, 300) ||
+      tasks[0].title,
+    summary: (
+      jsonField("summary") ??
+      summaryLine ??
+      tasks.map((task) => task.title).join("; ")
+    ).slice(0, 400),
     tasks,
     risks: /offline|not run/i.test(text)
       ? ["Offline or unavailable components stay NOT RUN until verified live."]
       : [],
-    test_strategy: ["Verify each task against its stated outcome before execution."],
+    test_strategy: [
+      "Verify each task against its stated outcome before execution.",
+    ],
   });
 }
 
@@ -665,7 +713,10 @@ export async function* llmStreamChat(
   }
 
   const { messageOptions } = msg.data;
-  const completionOptions = { ...msg.data.completionOptions, affinitySessionId: msg.data.sessionId };
+  const completionOptions = {
+    ...msg.data.completionOptions,
+    affinitySessionId: msg.data.sessionId,
+  };
   if (msg.data.toolAuthorization) {
     bindSessionToolAuthorization(msg.data.sessionId, {
       sessionMode: msg.data.mode,
@@ -844,9 +895,7 @@ export async function* llmStreamChat(
         : messageOptions,
     );
     let partialCompletion = "";
-    let bufferedPlanCall:
-      | { id: string; arguments: string }
-      | undefined;
+    let bufferedPlanCall: { id: string; arguments: string } | undefined;
     let partialUsage: PromptLog["usage"];
     let partialMetrics: PromptLog["metrics"];
     let pending = gen.next();
@@ -935,8 +984,7 @@ export async function* llmStreamChat(
         }
         if (smallPlanRequired) {
           const salvaged =
-            bufferedPlanCall &&
-            !validCreatePlanArgs(bufferedPlanCall.arguments)
+            bufferedPlanCall && !validCreatePlanArgs(bufferedPlanCall.arguments)
               ? salvageCreatePlanArgs(partialCompletion, requestText)
               : !bufferedPlanCall
                 ? salvageCreatePlanArgs(partialCompletion, requestText)
@@ -1033,5 +1081,5 @@ export async function* llmStreamChat(
   } catch (error) {
     // Moved error handling that was here to GUI, keeping try/catch for clean diff
     throw error;
-}
   }
+}
