@@ -810,11 +810,11 @@ describe("local openai loopback migration", () => {
       expect(yaml).toContain("provider: llamarack");
       expect(yaml).toContain("model: AUTODETECT");
       expect(yaml).toContain("apiBase: http://llamarack:8000/v1");
-      expect(yaml).toContain("Local-OpenAI");
+      expect(yaml).not.toContain("Local-OpenAI");
       expect(yaml).toContain("example-remote");
       const listed = mod.listCustomProviderModels();
       expect(listed.filter((m: any) => m.origin === "local")).toHaveLength(1);
-      expect(listed[0].legacyAliases).toContain("Local-OpenAI");
+      expect(listed[0].legacyAliases).not.toContain("Local-OpenAI");
       expect(mod.migrateLocalProviderModels()).toBe(0);
     } finally {
       if (prev === undefined) delete process.env.CONTINUE_GLOBAL_DIR;
@@ -841,7 +841,7 @@ describe("local openai loopback migration", () => {
       const listed = mod.listCustomProviderModels();
       expect(listed).toHaveLength(1);
       expect(listed[0]).toMatchObject({ provider: "llamarack", model: "AUTODETECT", origin: "local" });
-      expect(listed[0].legacyAliases).toContain("Local-OpenAI");
+      expect(listed[0].legacyAliases).not.toContain("Local-OpenAI");
       const explicit = mod.addCustomProviderModel({ name: "Local OpenAI", apiBase: "http://127.0.0.1:8888/v1", model: "example-1-2b-ctx32768-p1-cuda0-r1", provider: "openai", origin: "local" } as any);
       expect(explicit.added).toBe(false);
       expect(mod.listCustomProviderModels()).toHaveLength(1);

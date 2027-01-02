@@ -129,5 +129,22 @@
       "tools/implementations/searchSkills.ts",
       "tools/implementations/skillCatalog.ts"
     ]
+  ],
+  "legacyImporters": [
+    "commands/slash/promptFileSlashCommand.ts",
+    "config/load.ts",
+    "config/profile/doLoadConfig.ts",
+    "config/yaml/loadYaml.ts",
+    "context/retrieval/localRetrieval.vitest.ts",
+    "context/retrieval/pipelines/BaseRetrievalPipeline.ts",
+    "core.ts",
+    "edit/lazy/deterministic.ts",
+    "edit/lazy/replace.ts",
+    "edit/lazy/streamLazyApply.ts",
+    "edit/streamDiffLines.ts",
+    "indexing/CodebaseIndexer.ts",
+    "indexing/chunk/ChunkCodebaseIndex.ts",
+    "indexing/test/indexing.ts",
+    "llm/llms/Inception.ts"
   ]
 }

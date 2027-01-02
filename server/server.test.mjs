@@ -164,6 +164,7 @@ test("backend server health, auth, workspace files, websocket streamChat", async
       AKHO_HOST_PATH: root,
       AKHO_SSH_CONFIG: join(root, "ssh-config"),
       AKHO_DATA_DIR: dataDir,
+      AKHO_LEGACY_OLLAMA: "1",
       OLLAMA_URL: `http://127.0.0.1:${ollama.port}`,
       AKHO_LLAMARACK_URL: "http://llamarack:8000/v1",
       LLAMARACK_INFERENCE_API_KEY: "test-local-secret",

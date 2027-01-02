@@ -71,7 +71,7 @@ export function loadOptions(
   const hostPathPrefix = resolve(
     env.AKHO_HOST_PATH ?? (hostRoot === "/host" ? "/" : hostRoot),
   );
-  const ollamaRaw = env.OLLAMA_URL ?? env.OLLAMA_HOST ?? "";
+  const ollamaRaw = env.AKHO_LEGACY_OLLAMA === "1" ? (env.OLLAMA_URL ?? env.OLLAMA_HOST ?? "") : "";
   const ollamaUrl = ollamaRaw
     ? (/^https?:\/\//.test(ollamaRaw)
         ? ollamaRaw

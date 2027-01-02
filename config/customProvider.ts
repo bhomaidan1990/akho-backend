@@ -530,6 +530,7 @@ export function addCustomProviderModel(
     ]);
     aliases.delete("");
     aliases.delete("AUTODETECT");
+    for (const alias of [...aliases]) if (isGenericLocalProviderName(alias)) aliases.delete(alias);
     aliases.delete(requestedName);
     aliases.delete(model);
     if (aliases.size) modelEntry.legacyModelIds = [...aliases].slice(0, 16);
@@ -661,7 +662,7 @@ function toInfo(entry: any): CustomProviderModelInfo {
     }),
     legacyAliases: [
       entry.model,
-      storedName,
+      ...(genericLocal ? [] : [storedName]),
       ...(Array.isArray(entry.legacyModelIds) ? entry.legacyModelIds : []),
     ],
     model: entry.model,
@@ -1049,7 +1050,6 @@ export function migrateLocalProviderModels(): number {
       ]),
     ]);
     if (isGenericLocalProviderName(entryName(entry)) && entry.model !== "AUTODETECT") {
-      aliases.add(entryName(entry));
       entry.name =
         deriveModelIdentities([{ id: entry.model }], {
           provider: "llamarack",
@@ -1061,6 +1061,7 @@ export function migrateLocalProviderModels(): number {
     }
     aliases.delete("");
     aliases.delete("AUTODETECT");
+    for (const alias of [...aliases]) if (isGenericLocalProviderName(alias)) aliases.delete(alias);
     aliases.delete(entry.name);
     aliases.delete(entry.model);
     if (aliases.size) entry.legacyModelIds = [...aliases].slice(0, 16);
