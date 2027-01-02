@@ -260,6 +260,23 @@ describe("executeSequentialPlan", () => {
     expect(a?.result?.attemptId).toContain(":repair:2");
   });
 
+  it("mismatched task identity is rejected, never restamped gap-G", async () => {
+    let aCalls = 0;
+    const runner: SubtaskRunner = async ({ subtask, attemptId }) => {
+      if (subtask.id !== "a") return { result: { ...goodResult(), taskId: subtask.id, attemptId }, usage };
+      aCalls++;
+      if (aCalls === 1) return { result: { ...goodResult(), taskId: "other", attemptId }, usage };
+      return { result: { ...goodResult(), taskId: "a", attemptId }, usage };
+    };
+    const result = await executeSequentialPlanRaw({ enabled: true, planInput: planInput(), runSubtask: runner });
+    const a = result.records.find((r) => r.id === "a");
+    expect(aCalls).toBe(2);
+    expect(a?.status).toBe("completed");
+    expect(a?.repairTurns).toBe(1);
+    expect(a?.result?.taskId).toBe("a");
+    expect(a?.result?.attemptId).toContain(":repair:1");
+  });
+
   it("repair can succeed on the second bounded attempt", async () => {
     let aCalls = 0;
     const attemptIds: string[] = [];
