@@ -1345,7 +1345,7 @@ export const globalAffinityStore = new ConversationAffinityStore();
 interface FleetEntry<T> {
   request: InferenceRouteRequest;
   holderId: string;
-  run: (route: InferenceRoute, signal: AbortSignal, fence: { generation: number; isCurrent: () => boolean }) => Promise<T>;
+  run: (route: InferenceRoute, signal: AbortSignal, fence: { generation: number; isCurrent: () => boolean; heartbeat: () => void }) => Promise<T>;
   resolve: (v: {
     result: T;
     route: InferenceRoute;
@@ -1442,7 +1442,7 @@ export class FleetScheduler {
   schedule<T>(
     request: InferenceRouteRequest,
     holderId: string,
-    run: (route: InferenceRoute, signal: AbortSignal, fence: { generation: number; isCurrent: () => boolean }) => Promise<T>,
+    run: (route: InferenceRoute, signal: AbortSignal, fence: { generation: number; isCurrent: () => boolean; heartbeat: () => void }) => Promise<T>,
     signal?: AbortSignal,
   ): Promise<{ result: T; route: InferenceRoute; attempts: string[] }> {
     if (request.submitted || request.uncertain)
@@ -1519,6 +1519,7 @@ export class FleetScheduler {
     signal: AbortSignal;
     generation: number;
     isCurrent: () => boolean;
+    heartbeat: () => void;
     release: () => boolean;
     fail: (error: Error, unsubmitted?: boolean, healthy?: boolean) => boolean;
   }> {
@@ -1529,7 +1530,7 @@ export class FleetScheduler {
     let granted = false;
     let finished = false;
     let leaseSignal: AbortSignal | undefined;
-    let leaseFence: { generation: number; isCurrent: () => boolean } | undefined;
+    let leaseFence: { generation: number; isCurrent: () => boolean; heartbeat: () => void } | undefined;
     const grant = new Promise<InferenceRoute>((resolve, reject) => {
       grantRoute = resolve;
       grantError = reject;
@@ -1561,6 +1562,7 @@ export class FleetScheduler {
       signal: leaseSignal ?? new AbortController().signal,
       generation: leaseFence?.generation ?? 0,
       isCurrent: () => !finished && !(leaseSignal?.aborted ?? false) && (leaseFence?.isCurrent() ?? false),
+      heartbeat: () => { if (!finished && !(leaseSignal?.aborted ?? false)) leaseFence?.heartbeat(); },
       release: () => {
         if (finished) return false;
         finished = true;
@@ -1732,16 +1734,12 @@ export class FleetScheduler {
           route.instanceId,
           this.now(),
         );
-        const heartbeatMs = acquired.reservation.leaseMs
-          ? Math.max(10, Math.min(30_000, Math.floor(acquired.reservation.leaseMs / 3)))
-          : 30_000;
-        const heartbeat = setInterval(() => acquired.reservation.renew?.(), heartbeatMs);
-        heartbeat.unref?.();
         try {
           const generation = acquired.reservation.generation;
           const fence = {
             generation,
             isCurrent: () => !leaseExpired && acquired.reservation.checkGeneration(generation),
+            heartbeat: () => { if (!leaseExpired && acquired.reservation.checkGeneration(generation)) acquired.reservation.renew?.(); },
           };
           if (!fence.isCurrent()) {
             throw new Error("Worker lease expired without heartbeat; outcome unknown, never completed.");
@@ -1766,7 +1764,6 @@ export class FleetScheduler {
               this.now(),
               affinityScope,
             );
-          clearInterval(heartbeat);
           acquired.reservation.release();
           this.settle(entry, undefined, {
             result,
@@ -1793,7 +1790,6 @@ export class FleetScheduler {
             );
           if (sessionId && entry.request.expireAffinityOnFailure)
             this.affinity.expireSession(sessionId, affinityScope);
-          clearInterval(heartbeat);
           acquired.reservation.release();
           if (leaseExpired || (error instanceof Error && /lease expired/i.test(error.message))) {
             this.settle(entry, new Error("Worker lease expired without heartbeat; outcome unknown, never completed."));

@@ -329,6 +329,8 @@ export interface DelegationDurableState {
 
 export interface LocalDelegationAdapterOptions {
   fence?: () => boolean;
+  onHeartbeat?: () => void;
+  heartbeatIntervalMs?: number;
   submitTimeoutMs?: number;
   scopeId?: string;
   durableState?: DelegationDurableState;
@@ -596,6 +598,7 @@ export class LocalDelegationAdapter {
       );
     }
     this.safeState(workerId, "running", "Delegated task submitted.");
+    this.options.onHeartbeat?.();
     return externalTaskId;
   }
 
@@ -641,6 +644,7 @@ export class LocalDelegationAdapter {
         return "interrupted";
       }
       const state = mapExternalTaskState(rawState);
+      if (state === "running" || state === "pending") this.options.onHeartbeat?.();
       if (state === "cancelled") this.cancelledSet().add(key);
       this.safeState(workerId, state, "External task status read.");
       return state;
@@ -687,11 +691,27 @@ export class LocalDelegationAdapter {
       : 120_000;
     let result: unknown;
     try {
-      result = await this.waitWithDeadline(
-        externalTaskId,
-        boundedTimeout,
-        signal,
-      );
+      const sliceMs = Math.max(10, Math.min(30_000, this.options.heartbeatIntervalMs ?? 10_000));
+      const deadlineAt = Date.now() + boundedTimeout;
+      for (;;) {
+        const remaining = deadlineAt - Date.now();
+        if (remaining <= 0) throw new Error("local-deadline");
+        try {
+          result = await this.waitWithDeadline(externalTaskId, Math.min(sliceMs, remaining), signal);
+        } catch (error) {
+          if (!(error instanceof Error) || error.message !== "local-deadline" || Date.now() >= deadlineAt) throw error;
+          const state = await this.status(workerId);
+          if (state !== "running" && state !== "pending") throw error;
+          continue;
+        }
+        const raw = fieldFromToolResult(result, "state") || fieldFromToolResult(result, "status");
+        const mapped = raw ? mapExternalTaskState(raw) : undefined;
+        if ((mapped === "running" || mapped === "pending") && Date.now() < deadlineAt) {
+          const state = await this.status(workerId);
+          if (state === "running" || state === "pending") continue;
+        }
+        break;
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       const aborted = signal?.aborted === true || message === "aborted";
@@ -929,6 +949,7 @@ export type LeaseRelease = (() => boolean) & {
   signal: AbortSignal;
   isCurrent: () => boolean;
   generation: number;
+  heartbeat: () => void;
 };
 
 export interface DelegationAdmission {
@@ -1002,11 +1023,9 @@ export class LocalDelegationGate {
         : [];
     const leaseController = new AbortController();
     let released = false;
-    let heartbeat: ReturnType<typeof setInterval> | undefined;
     const finish = (fromExpiry: boolean): boolean => {
       if (released) return false;
       released = true;
-      if (heartbeat) clearInterval(heartbeat);
       this.active--;
       this.activePriorities.set(
         priority,
@@ -1033,16 +1052,12 @@ export class LocalDelegationGate {
       priority,
       (this.activePriorities.get(priority) ?? 0) + 1,
     );
-    const heartbeatMs = result.reservation.leaseMs
-      ? Math.max(10, Math.min(30_000, Math.floor(result.reservation.leaseMs / 3)))
-      : 30_000;
-    heartbeat = setInterval(() => result.reservation.renew?.(), heartbeatMs);
-    heartbeat.unref?.();
     const release = (() => finish(false)) as LeaseRelease;
     release.signal = leaseController.signal;
     release.generation = result.reservation.generation;
     release.isCurrent = () =>
       !released && !leaseController.signal.aborted && result.reservation.checkGeneration(release.generation);
+    release.heartbeat = () => { if (release.isCurrent()) result.reservation.renew?.(); };
     return release;
   }
 
