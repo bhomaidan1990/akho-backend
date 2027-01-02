@@ -148,7 +148,7 @@ export function extractInferenceRequestId(input: {
 }): string | undefined {
   const clean = (value: unknown): string | undefined => {
     const text = Array.isArray(value) ? value[0] : value;
-    return typeof text === "string" && text.trim() && text.trim().length <= 200
+    return typeof text === "string" && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/.test(text.trim())
       ? text.trim()
       : undefined;
   };
@@ -180,9 +180,10 @@ export interface InferenceRequestStore {
 }
 export const inferenceRequestContext = new AsyncLocalStorage<InferenceRequestStore>();
 export function noteInferenceRequestId(requestId: string | undefined, source: "header" | "body" = "body"): void {
-  const id = requestId?.trim().slice(0, 200);
+  const id = requestId?.trim();
+  if (!id || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/.test(id)) return;
   const store = inferenceRequestContext.getStore();
-  if (!id || !store) return;
+  if (!store) return;
   store.seen ??= new Set();
   if (source === "body" && store.headerSeen) return;
   if (store.seen.has(id)) return;

@@ -778,8 +778,8 @@ export class WorkerJournal {
     endpointId?: string;
     modelId?: string;
   }): WorkerEvent | undefined {
-    const requestId = input.requestId?.trim().slice(0, 200);
-    if (!requestId) return undefined;
+    const requestId = input.requestId?.trim();
+    if (!requestId || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/.test(requestId)) return undefined;
     const result = this.appendIfAbsent({
       runId: input.runId,
       workerId: input.taskId,

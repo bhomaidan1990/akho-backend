@@ -1034,5 +1034,12 @@ describe("LlamaRack request correlation gap-I", () => {
     expect(events).toHaveLength(1);
     expect(events[0].payload).toMatchObject({ taskId: "a", requestId: "req-123" });
     expect(events[0].attemptId).toBe("attempt:run-1:a:1");
+    expect(extractInferenceRequestId({ headers: { "x-request-id": "x".repeat(201) } })).toBeUndefined();
+    expect(extractInferenceRequestId({ headers: { "x-request-id": "bad id\nlog" } })).toBeUndefined();
+    journal.recordInferenceRequest({ runId: "run-1", taskId: "a", attemptId: "attempt:run-1:a:2", attempt: 2, requestId: "x".repeat(201) });
+    journal.recordInferenceRequest({ runId: "run-1", taskId: "a", attemptId: "attempt:run-1:a:2", attempt: 2, requestId: "req-123" });
+    const retryEvents = new WorkerJournal(dir).readAll().filter((e) => e.type === "inference_request");
+    expect(retryEvents).toHaveLength(2);
+    expect(retryEvents[1].attemptId).toBe("attempt:run-1:a:2");
   });
 });
