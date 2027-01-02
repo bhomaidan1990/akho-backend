@@ -38,6 +38,7 @@ export interface WebSocketGatewayDeps {
     allowedOrigins: string[];
     host: string;
     port: number;
+    allowedHosts?: string[];
   };
   registry: {
     list(): GatewayWorkspace[];
