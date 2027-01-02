@@ -13,3 +13,4 @@ export * from "./ledgerProjection";
 export * from "./stallDetection";
 export * from "./phaseWorkflow";
 export * from "./phaseWorkflowEntrypoint";
+export * from "./workerIsolation";

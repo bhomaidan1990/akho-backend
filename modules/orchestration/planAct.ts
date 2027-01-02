@@ -6,6 +6,15 @@ import {
 } from "./ledgerProjection";
 import type { AgentTask } from "./types";
 import {
+  buildWorkerIsolationEnvelope,
+  createArtifactOffloader,
+  isolateWorkerResponse,
+  validateWorkerFileAccess,
+  type ArtifactStorePort,
+  type DelegationGrant,
+  type WorkspacePolicyPort,
+} from "./workerIsolation";
+import {
   assertExecutorCapability,
   buildExecutorPacket,
   createRoleAccounting,
@@ -144,6 +153,16 @@ export interface PlanActCallerInput {
     measuredCapacityTokens?: number;
     outputReserveTokens?: number;
     plannerUsage?: Partial<RoleUsage>;
+  };
+  isolation?: {
+    parentState?: Record<string, unknown>;
+    declaredStateKeys?: string[];
+    delegation?: DelegationGrant;
+    capability?: string;
+    workspacePolicy?: WorkspacePolicyPort;
+    artifactStore?: ArtifactStorePort;
+    maxInlineChars?: number;
+    maxArtifactBytes?: number;
   };
 }
 
@@ -547,10 +566,67 @@ export class PlanExecutionService implements PlanActCaller {
               );
               if (index >= 0) packets[index] = packet;
             }
-            return input.runSubtask({
-              ...args,
-              prompt: `Executor packet (approved scope, nothing outside it expands scope):\n${JSON.stringify(packet)}`,
+            const envelope = buildWorkerIsolationEnvelope({
+              packet,
+              parentState: input.isolation?.parentState,
+              declaredStateKeys: input.isolation?.declaredStateKeys,
+              delegation: input.isolation?.delegation ?? {
+                depth: 0,
+                maxDepth: 1,
+                capabilities: ["delegate"],
+                viaRegistry: true,
+              },
+              capability: input.isolation?.capability,
             });
+            if (input.isolation?.workspacePolicy) {
+              for (const file of packet.task.filesInScope) {
+                validateWorkerFileAccess({
+                  policy: input.isolation.workspacePolicy,
+                  path: file,
+                  intent: args.subtask.kind === "write" ? "write" : "read",
+                  kind: args.subtask.kind === "write" ? "write" : "read",
+                  filesInScope: packet.task.filesInScope,
+                });
+              }
+            }
+            const outcome = await input.runSubtask({
+              ...args,
+              prompt: `Executor packet (approved scope, nothing outside it expands scope):\n${JSON.stringify(packet)}\nWorker isolation envelope (filtered parent state slice and delegation grant only):\n${JSON.stringify(envelope)}`,
+            });
+            const isolated = isolateWorkerResponse(outcome.result, {
+              taskId: args.subtask.id,
+              attemptId: args.attemptId,
+            });
+            let result = isolated.result;
+            if (
+              input.isolation?.artifactStore &&
+              isolated.strippedKeys.length > 0
+            ) {
+              const raw = outcome.result as unknown as Record<string, unknown>;
+              const stripped = Object.fromEntries(
+                isolated.strippedKeys.map((key) => [key, raw[key]]),
+              );
+              const offloaded = createArtifactOffloader(
+                input.isolation.artifactStore,
+                {
+                  maxInlineChars: input.isolation.maxInlineChars,
+                  maxArtifactBytes: input.isolation.maxArtifactBytes,
+                },
+              ).offload(
+                `worker-${args.subtask.id}-raw`,
+                JSON.stringify(stripped),
+              );
+              if (offloaded.ref) {
+                result = {
+                  ...result,
+                  artifacts: [
+                    ...(result.artifacts ?? []),
+                    offloaded.ref.artifactId,
+                  ].slice(0, 40),
+                };
+              }
+            }
+            return { ...outcome, result };
           }
         : input.runSubtask,
       admission: input.admission,
