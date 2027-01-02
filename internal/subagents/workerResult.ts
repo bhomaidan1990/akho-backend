@@ -104,7 +104,7 @@ const LEGAL_TRANSITIONS: Record<WorkerStatus, readonly WorkerStatus[]> = {
     "verifying",
     "unknown",
   ],
-  verifying: ["completed", "failed", "blocked", "interrupted", "unknown", "cancelling"],
+  verifying: ["completed", "failed", "blocked", "interrupted", "cancelling"],
   unknown: ["completed", "failed", "blocked", "interrupted", "cancelled"],
   cancelling: ["cancelled", "timed_out", "failed", "interrupted"],
   completed: [],
@@ -221,6 +221,7 @@ export const workerResultSchema = z.object({
     .array(cappedString(RESULT_CAPS.blockerChars))
     .max(RESULT_CAPS.maxBlockers),
   truncated: z.boolean().optional(),
+  truncatedFindings: z.number().int().min(0).max(1000).optional(),
   taskId: z.string().min(1).max(200).optional(),
   attemptId: z.string().min(1).max(512).optional(),
   artifacts: z.array(cappedString(RESULT_CAPS.pathChars)).max(40).optional(),
@@ -469,6 +470,7 @@ function trimOneFinding(result: WorkerResult): boolean {
   }
   if (index === -1) return false;
   result.findings.splice(index, 1);
+  result.truncatedFindings = (result.truncatedFindings ?? 0) + 1;
   return true;
 }
 
@@ -687,6 +689,7 @@ export interface WorkerDiffSummary {
   files: WorkerDiffFile[];
   patchPreview: string;
   truncated?: boolean;
+  truncatedFindings?: number;
   /** Complete-diff content hash rechecked at Apply, issue #24. */
   contentHash?: string;
 }

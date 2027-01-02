@@ -187,10 +187,16 @@ export function repairDecompositionPlan(
         ? rawCapabilities
         : capabilities,
       requiresVision: task.requiresVision === true,
-      kind: task.kind === "write" ? "write" : "read",
-      writeCapabilities: Array.isArray(task.writeCapabilities)
-        ? task.writeCapabilities
-        : [],
+      kind:
+        task.kind === "write" &&
+        Array.isArray(task.writeCapabilities) &&
+        task.writeCapabilities.length > 0
+          ? "write"
+          : "read",
+      writeCapabilities:
+        task.kind === "write" && Array.isArray(task.writeCapabilities)
+          ? task.writeCapabilities
+          : [],
       risk: ["low", "normal", "high"].includes(String(task.risk))
         ? task.risk
         : "low",
@@ -208,7 +214,12 @@ export function repairDecompositionPlan(
           : {}),
       },
       status: "pending",
-      mode: task.kind === "write" ? "write" : "read-only",
+      mode:
+        task.kind === "write" &&
+        Array.isArray(task.writeCapabilities) &&
+        task.writeCapabilities.length > 0
+          ? "write"
+          : "read-only",
     });
     plainReadSubtasks.push(plainRead);
   }
@@ -343,7 +354,13 @@ export function repairDecompositionPlan(
     const original = subtasks[0];
     subtasks.push(verificationSubtask(original.objective as string, original));
   }
+  const overflow = rawSubtasks
+    .slice(DECOMPOSITION_CAPS.maxTasks)
+    .filter((t): t is Record<string, unknown> => Boolean(t) && typeof t === "object")
+    .map((t) => boundedText(t.objective, DECOMPOSITION_CAPS.objectiveChars))
+    .filter((o): o is string => Boolean(o));
   return {
+    ...(overflow.length > 0 ? { continuationObjectives: overflow } : {}),
     schemaVersion: DECOMPOSITION_PLAN_SCHEMA_VERSION,
     objective:
       objective ?? "Investigate the request in independent read-only subtasks",

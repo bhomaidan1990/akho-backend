@@ -661,3 +661,16 @@ describe("unloaded model VRAM admission", () => {
     ]);
   });
 });
+
+describe("#131 lifecycle and trim", () => {
+  it("verifying cannot go unknown and unknown cannot complete unverified", () => {
+    expect(canTransitionWorker("verifying", "unknown")).toBe(false);
+    expect(canTransitionWorker("unknown", "completed")).toBe(false);
+  });
+  it("records truncated findings explicitly", () => {
+    const result = capWorkerResult({ schemaVersion: 1, status: "completed", summary: "s", filesRead: [], blockers: [], findings: Array.from({length: 12}, (_, i) => ({ claim: "c".repeat(600), evidence: [{ path: `f${i}.ts`, line: 1, observation: "o".repeat(400), verified: true }] })) } as never);
+    expect(result.truncated).toBe(true);
+    expect(result.truncatedFindings).toBeGreaterThan(0);
+    expect(result.findings.some((f) => f.evidence.some((e) => e.verified))).toBe(true);
+  });
+});

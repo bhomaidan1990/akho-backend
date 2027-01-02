@@ -102,7 +102,7 @@ describe("shared MCP argument validator (issue 438)", () => {
         },
         { aaaaac: "server-validates-this" },
       ),
-    ).toBeUndefined();
+    ).toContain("explicit per-call approval");
   });
 
   it("does not evaluate catastrophic or unsupported patterns locally", () => {
@@ -131,7 +131,7 @@ describe("shared MCP argument validator (issue 438)", () => {
         },
         { code: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaab" },
       ),
-    ).toBeUndefined();
+    ).toContain("explicit per-call approval");
   });
 
   it("uses JSON Schema presence semantics for required properties", () => {
@@ -218,7 +218,7 @@ describe("shared MCP argument validator (issue 438)", () => {
   });
 
   it("skips non-object root schemas so pinning can ask", () => {
-    expect(validateMcpToolArguments({ type: "string" }, {})).toBeUndefined();
+    expect(validateMcpToolArguments({ type: "string" }, {})).toContain("explicit per-call approval");
   });
 
   it("coerces object values for string fields without mutating input", () => {

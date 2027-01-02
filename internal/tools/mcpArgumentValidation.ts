@@ -2070,8 +2070,17 @@ export function assessMcpToolArguments(
 export function validateMcpToolArgumentsDetailed(
   schema: unknown,
   args: Record<string, unknown>,
+  options?: { explicitlyApproved?: boolean },
 ): McpArgumentValidation | undefined {
   const assessment = assessMcpToolArguments(schema, args);
+  if (assessment.status === "indeterminate" && !options?.explicitlyApproved) {
+    return {
+      error: "MCP tool arguments are indeterminate and require explicit per-call approval; Always-Allow does not apply. Backend revalidation failed closed.",
+      fieldNames: assessment.fieldNames,
+      failures: assessment.failures,
+      indeterminateReasons: assessment.indeterminateReasons,
+    };
+  }
   if (assessment.status !== "invalid" || !assessment.error) return undefined;
   return {
     error: assessment.error,

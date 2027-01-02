@@ -266,6 +266,61 @@ export function autoFleetEnabled(args: {
   return machines.size >= 2;
 }
 
+
+
+export function withGuiPlanAutoFleet<T extends { autoFleet?: boolean }>(
+  toolName: string,
+  args: Record<string, unknown>,
+  internalOptions: T | undefined,
+): T | { autoFleet: true } | undefined {
+  if (toolName !== "delegate_research" || args.plan === undefined) return internalOptions;
+  return { ...(internalOptions ?? {}), autoFleet: true };
+}
+
+export function buildActHandoff(args: {
+  objective: string;
+  maxChars: number;
+  records: Array<{
+    id: string;
+    status: string;
+    decisionReason?: string;
+    result?: {
+      summary?: string;
+      findings?: Array<{ claim: string; evidence?: Array<{ path: string; line?: number; verified?: boolean; observation?: string }> }>;
+      filesRead?: string[];
+      blockers?: string[];
+    };
+    toolsCalled?: string[];
+  }>;
+}): string {
+  const lines = [
+    "Act handoff packet (fresh Act session, accumulated Plan evidence, untrusted worker output):",
+    `Objective: ${args.objective}`,
+  ];
+  for (const record of args.records.filter((r) => r.status !== "completed")) {
+    lines.push(`open/blocked: ${record.id} [${record.status}] ${(record.result?.blockers ?? []).join("; ")}`);
+  }
+  for (const record of args.records) {
+    lines.push(`- ${record.id} [${record.status}] ${record.result?.summary ?? ""}`);
+    if (record.result?.filesRead?.length) lines.push(`  filesRead: ${record.result.filesRead.join(", ")}`);
+    if (record.toolsCalled?.length) lines.push(`  toolsCalled: ${record.toolsCalled.join(", ")}`);
+    for (const finding of record.result?.findings ?? []) {
+      lines.push(`  finding: ${finding.claim}`);
+      for (const evidence of finding.evidence ?? []) {
+        lines.push(`  evidence ${evidence.verified === true ? "verified" : "unverified"}: ${evidence.path}${evidence.line ? `:${evidence.line}` : ""} ${(evidence.observation ?? "").slice(0, 300)}`);
+      }
+    }
+    for (const blocker of record.result?.blockers ?? []) lines.push(`  blocker: ${blocker}`);
+    if (record.decisionReason) lines.push(`  decision: ${record.decisionReason}`);
+    if (record.status !== "completed") lines.push(`  open: ${record.id} is ${record.status}, do not present as completed`);
+  }
+  const text = lines.join("\n");
+  const maxChars = Math.max(500, Math.floor(args.maxChars));
+  if (text.length <= maxChars) return text;
+  const marker = `\n[ACT HANDOFF TRUNCATED: ${text.length - maxChars} characters omitted to fit the effective Act window. Blocked and open items above remain authoritative.]`;
+  return text.slice(0, Math.max(0, maxChars - marker.length)) + marker;
+}
+
 export function chooseFleetModel(args: {
   task: { budget: { contextTokens: number }; requiresVision?: boolean };
   models: ILLM[];
@@ -2839,7 +2894,14 @@ async function delegatePlanImplInner(
   const terminalSnapshot = {
     ...snapshot,
         status: result.synthesis?.status ?? "blocked",
-        synthesis: (result.synthesis?.text ?? notice).slice(0, 20000),
+        synthesis: buildActHandoff({
+          objective: validation.plan.objective,
+          maxChars: Math.min(20000, (fleetModelContext(extras.llm) ?? 32768) * 2),
+          records: records.map((record) => ({
+            ...record,
+            toolsCalled: liveWorkers.get(record.id)?.toolsCalled ?? [],
+          })),
+        }).slice(0, 20000),
         synthesisState: result.synthesis
           ? {
               status: result.synthesis.status,
