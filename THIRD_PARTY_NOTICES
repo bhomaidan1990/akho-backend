@@ -13,3 +13,7 @@ Aider architect/editor routing pattern (Stage 4, issue #101)
 - License: Apache-2.0
 - Use in Akho: concept adaptation only, planner proposes and executor applies inside existing Akho model routing. No upstream code or text copied, no Aider runtime or dependency added. Akho-native TypeScript in internal/llm/modelRouter.ts, config/chatModelRouting.ts, and modules/orchestration/planAct.ts.
 - Akho proprietary license in LICENSE is unchanged and applies to Akho code.
+
+Native phase workflow (Stage 5, issue #102)
+- LangGraph.js was evaluated in a spike and verdict is DROP. No LangGraph or LangChain code, runtime, or dependency is included. The phase workflow is Akho-native TypeScript in modules/orchestration/phaseWorkflow.ts and phaseWorkflowEntrypoint.ts.
+- Akho proprietary license in LICENSE is unchanged and applies to Akho code.
