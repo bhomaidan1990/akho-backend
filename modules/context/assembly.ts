@@ -50,6 +50,7 @@ function memoryLineMetadata(fact: MemoryFact): string {
     session: provenance?.sessionTitle,
     taskId: provenance?.taskId,
     runId: provenance?.runId,
+    quote: provenance?.quote?.slice(0, 240),
   };
   return `${MEMORY_PROVENANCE_MARKER}${JSON.stringify(metadata)}⟧`;
 }
