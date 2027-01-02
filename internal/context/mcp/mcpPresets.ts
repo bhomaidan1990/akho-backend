@@ -92,6 +92,14 @@ export const LOCAL_SWARM_ALLOWED_TOOLS = [
   "compact_context",
   "classify_task_risk",
 ] as const;
+export const LOCAL_SWARM_MODEL_TOOLS = [
+  "list_backends",
+  "health_check",
+  "task_status",
+  "list_tasks",
+  "scratch_get",
+  "scratch_list",
+] as const;
 export const LOCAL_SWARM_MAX_TOOL_OUTPUT_CHARS = 32_000;
 
 export const GITHUB_MCP_URL = "https://api.githubcopilot.com/mcp/";
@@ -393,7 +401,7 @@ export function mcpPresetToolPolicy(server: {
   if (!server.command && server.inference?.kind === "local-swarm") {
     return {
       id: "local-swarm-mcp",
-      allowedTools: LOCAL_SWARM_ALLOWED_TOOLS,
+      allowedTools: LOCAL_SWARM_MODEL_TOOLS,
       maxOutputChars: LOCAL_SWARM_MAX_TOOL_OUTPUT_CHARS,
       callTimeoutMs: 180_000,
       outputNotice:
@@ -455,7 +463,7 @@ export function mcpPresetToolPolicy(server: {
   ) {
     return {
       id: "local-swarm-mcp",
-      allowedTools: LOCAL_SWARM_ALLOWED_TOOLS,
+      allowedTools: LOCAL_SWARM_MODEL_TOOLS,
       maxOutputChars: LOCAL_SWARM_MAX_TOOL_OUTPUT_CHARS,
       callTimeoutMs: 180_000,
       outputNotice:
