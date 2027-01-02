@@ -27,6 +27,7 @@ import {
 import {
   capTotalResults,
   clampMaxWorkers,
+  deriveRepairAttemptId,
   emptyWorkerResult,
   workerFleetProvenance,
   WorkerRunSnapshot,
@@ -1985,6 +1986,7 @@ async function delegatePlanImplInner(
         workerId: task.id,
         subtaskId: task.id,
         attempt: Math.max(1, record?.attempt ?? 1),
+        attemptId: (result as { attemptId?: string } | undefined)?.attemptId ?? live?.attemptId ?? deriveRepairAttemptId(runId, task.id, Math.max(1, record?.attempt ?? 1), record?.repairTurns ?? 0),
         runId,
         title: task.objective.slice(0, 80) || task.id,
         status: effectiveStatus,
@@ -2110,6 +2112,12 @@ async function delegatePlanImplInner(
     },
   ): string => {
     const snapshot = terminal ?? buildSnapshot();
+    for (const worker of snapshot.workers) {
+      worker.attempt = Math.max(1, worker.attempt ?? 1);
+      worker.attemptId = (worker.result as { attemptId?: string } | undefined)?.attemptId ?? worker.attemptId ?? deriveRepairAttemptId(runId, worker.workerId, worker.attempt, worker.repairAttempts ?? 0);
+      worker.runId = runId;
+      if (worker.result) Object.assign(worker.result, { taskId: (worker.result as { taskId?: string }).taskId ?? worker.workerId, attemptId: worker.attemptId });
+    }
     if (journal && !journalError) {
       try {
         journal.append({
@@ -2118,6 +2126,8 @@ async function delegatePlanImplInner(
           payload: {
             workers: snapshot.workers.map((worker) => ({
               workerId: worker.workerId,
+              attemptId: worker.attemptId,
+              attempt: worker.attempt,
               title: worker.title,
               status: worker.status,
               waitingReason: worker.waitingReason,
