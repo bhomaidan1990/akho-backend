@@ -40,7 +40,7 @@ export const getConfigDependentToolDefinitions = async (
   if (params.enableSkillCatalog) {
     tools.push(toolDefinitions.installSkillTool);
   }
-  if (params.config.experimental?.enableAgentReachResearch === true) {
+  if (params.enableAgentReachResearch === true) {
     tools.push(toolDefinitions.agentReachResearchTool);
   }
 
