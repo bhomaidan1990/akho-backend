@@ -1867,6 +1867,8 @@ export interface ExperimentalConfig {
   webReaderMode?: SharedConfigSchema["webReaderMode"];
   enableExperimentalTools?: boolean;
   enableSkillCatalog?: boolean;
+  /** Optional, pinned local Agent-Reach research CLI adapter; off by default. */
+  enableAgentReachResearch?: boolean;
   /** Capability-based model routing for chat selection (issue #12), off by default. Off preserves existing selection exactly. */
   enableModelRouting?: boolean;
   /**
