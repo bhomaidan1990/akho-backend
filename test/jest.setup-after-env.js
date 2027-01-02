@@ -1,7 +1,6 @@
 import { TextDecoder, TextEncoder } from "util";
 
 import { jest } from "@jest/globals";
-import fetch, { Request, Response } from "node-fetch";
 
 if (process.env.DEBUG === "jest") {
   jest.setTimeout(5 * 60 * 1000);
@@ -12,9 +11,8 @@ const globalThis = global;
 globalThis.jest = jest;
 
 // https://github.com/mswjs/msw/issues/1576#issuecomment-1482643055
-globalThis.fetch = fetch;
-globalThis.Request = Request;
-globalThis.Response = Response;
+// Native fetch avoids node-fetch ESM load failures in jest setup.
+if (!globalThis.fetch) throw new Error("Native fetch is required for jest tests");
 globalThis.TextEncoder = TextEncoder;
 globalThis.TextDecoder = TextDecoder;
 
