@@ -121,9 +121,17 @@ export interface TaskEnvelope {
   timeout: number;
 }
 
+function deepFreeze<T>(value: T): T {
+  if (value && typeof value === "object") {
+    for (const child of Object.values(value as Record<string, unknown>)) deepFreeze(child);
+    Object.freeze(value);
+  }
+  return value;
+}
+
 export function buildTaskEnvelope(input: TaskEnvelope): TaskEnvelope {
   const parsedAttempt = parseAttemptId(input.attemptId);
-  if (!input.runId || !input.taskId || !parsedAttempt || parsedAttempt.runId !== input.runId || parsedAttempt.workerId !== input.taskId || !input.objective.trim()) {
+  if (!input.runId || !input.taskId || !parsedAttempt || parsedAttempt.runId !== input.runId || parsedAttempt.workerId !== input.taskId || !input.objective.trim() || input.objective.length > 4000) {
     throw new Error("Task envelope identity and objective are required.");
   }
   if (!Number.isInteger(input.planVersion) || input.planVersion < 1) {
@@ -135,14 +143,33 @@ export function buildTaskEnvelope(input: TaskEnvelope): TaskEnvelope {
   if (!Number.isFinite(input.timeout) || input.timeout < 1) {
     throw new Error("Task envelope timeout must be positive.");
   }
-  return {
+  for (const [name, list] of [["acceptanceCriteria", input.acceptanceCriteria], ["inputArtifacts", input.inputArtifacts], ["requiredCapabilities", input.requiredCapabilities], ["allowedTools", input.allowedTools]] as const) {
+    if (!Array.isArray(list) || list.length > 64 || list.some((entry) => typeof entry !== "string" || !entry.trim() || entry.length > 500) || new Set(list).size !== list.length) {
+      throw new Error(`Task envelope ${name} must be at most 64 unique non-empty entries.`);
+    }
+  }
+  if (input.inputArtifacts.some((artifact) => !isWorkspaceRelativePath(artifact))) {
+    throw new Error("Task envelope inputArtifacts must be workspace-relative paths.");
+  }
+  if (!input.outputSchema || typeof input.outputSchema !== "object" || Array.isArray(input.outputSchema)) {
+    throw new Error("Task envelope outputSchema must be an object.");
+  }
+  let outputSchema: Record<string, unknown>;
+  try {
+    const serialized = JSON.stringify(input.outputSchema);
+    if (!serialized || serialized.length > 10000) throw new Error("oversized");
+    outputSchema = JSON.parse(serialized) as Record<string, unknown>;
+  } catch {
+    throw new Error("Task envelope outputSchema must be bounded JSON.");
+  }
+  return deepFreeze({
     ...input,
     acceptanceCriteria: [...input.acceptanceCriteria],
     inputArtifacts: [...input.inputArtifacts],
     requiredCapabilities: [...input.requiredCapabilities],
     allowedTools: [...input.allowedTools],
-    outputSchema: { ...input.outputSchema },
-  };
+    outputSchema,
+  });
 }
 
 export interface ResultCheck {
