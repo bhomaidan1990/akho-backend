@@ -82,10 +82,10 @@ export const refreshReferenceCorpusImpl: ToolImpl = async (
           ? "Allowed paths: " + resolved.includePaths.join(", ")
           : "Allowed paths: entire pinned checkout",
         state.warnings?.length
-          ? "Indexing warnings:\\n" + state.warnings.join("\\n")
+          ? "Indexing warnings:\n" + state.warnings.join("\n")
           : "",
         "Only local Git metadata and permitted files were read; no clone, fetch, pull, checkout, or remote request was performed.",
-      ].join("\\n"),
+      ].join("\n"),
     },
   ];
 };
