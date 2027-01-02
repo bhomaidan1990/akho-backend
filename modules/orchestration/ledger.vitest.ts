@@ -402,9 +402,14 @@ describe("review fixes stage3", () => {
     journal.append({ runId: "run-prov", workerId: "a", attempt: 1, type: "worker_state", payload: { record: record("a", [
       { claim: "bare claim", evidence: [] },
       { claim: "observation only", evidence: [{ observation: "seen", verified: true }] },
+      { claim: "unverified path", evidence: [{ path: "a.ts", line: 1, observation: "seen" }] },
+      { claim: "absolute path", evidence: [{ path: "/etc/passwd", line: 1, observation: "seen", verified: true }] },
+      { claim: "traversal path", evidence: [{ path: "../outside.ts", line: 1, observation: "seen", verified: true }] },
+      { claim: "", evidence: [{ path: "a.ts", line: 1, observation: "seen", verified: true }] },
+      { claim: "bad line", evidence: [{ path: "a.ts", line: 0, observation: "seen", verified: true }] },
     ]) } });
     journal.append({ runId: "run-prov", workerId: "b", attempt: 1, type: "worker_state", payload: { record: record("b", [
-      { claim: "provenanced", evidence: [{ path: "b.ts", line: 2, observation: "seen", verified: true }] },
+      { claim: "provenanced", evidence: [{ path: "b.ts", line: 2, observation: "seen", verified: true }, { path: "b.ts", line: 2, observation: "seen again", verified: true }] },
     ]) } });
     const progress = projectProgressLedgerFromJournal(journal, "run-prov");
     expect(progress.workers.find((w) => w.workerId === "a")?.evidenceCount).toBe(0);
