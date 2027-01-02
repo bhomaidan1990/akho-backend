@@ -27,6 +27,7 @@ import {
 import {
   capTotalResults,
   clampMaxWorkers,
+  deriveAttemptId,
   deriveRepairAttemptId,
   emptyWorkerResult,
   workerFleetProvenance,
@@ -1030,6 +1031,7 @@ function uncertainPlanItems(
           workerId: task.id,
           subtaskId: task.id,
           attempt: 1,
+          attemptId: deriveAttemptId(runId, task.id, 1),
           runId,
           title: task.objective.slice(0, 80) || task.id,
           status: "blocked",
@@ -1298,7 +1300,7 @@ async function delegatePlanImpl(
       existing.resumeCount += 1;
       const retry = await delegatePlanImplInner(retryPlan, extras, {
         ...options,
-        resume: false,
+        resume: true,
         runId: `${typeof parsed?.runId === "string" ? parsed.runId : "plan"}-resume-${existing.resumeCount}`,
       });
       const merged = mergeResumeItems(original, retry, extras.toolCallId);
@@ -1378,6 +1380,7 @@ async function delegatePlanImplInner(
     ? repairDecompositionPlan(planInput, {
         activeToolNames,
         minContextTokens: workerMinContextTokens(extras.config),
+        allowSingleReadTask: options.resume === true,
       })
     : planInput;
   const repairedCount =
@@ -1394,8 +1397,11 @@ async function delegatePlanImplInner(
     maxToolCalls: Math.max(120, repairedCount * 10),
     maxTimeSeconds: Math.max(1800, repairedCount * 300),
   };
+  const validationOptions = {
+    allowSingleReadTask: options.resume === true,
+  };
   const initialValidation = enabled
-    ? validateDecompositionPlan(repairedPlan, planLimits)
+    ? validateDecompositionPlan(repairedPlan, planLimits, validationOptions)
     : undefined;
   appendSessionLog(
     initialValidation?.ok
@@ -1404,7 +1410,7 @@ async function delegatePlanImplInner(
     {
       enabled,
       subtasks: repairedCount,
-      activeTools: activeToolNames,
+      activeToolCount: activeToolNames?.length ?? 0,
       budgets:
         repairedPlan &&
         typeof repairedPlan === "object" &&
@@ -1445,7 +1451,7 @@ async function delegatePlanImplInner(
         })
       : undefined;
   const validation = allocatedPlan
-    ? validateDecompositionPlan(allocatedPlan, planLimits)
+    ? validateDecompositionPlan(allocatedPlan, planLimits, validationOptions)
     : initialValidation;
   if (!enabled || !validation?.ok) {
     const notice = !enabled
@@ -1489,6 +1495,7 @@ async function delegatePlanImplInner(
             workerId: task.id,
             subtaskId: task.id,
             attempt: 1,
+            attemptId: deriveAttemptId(fallbackRunId, task.id, 1),
             runId: fallbackRunId,
             title: task.objective.slice(0, 80) || task.id,
             status: "blocked",
@@ -2295,9 +2302,11 @@ async function delegatePlanImplInner(
   let executionError: string | undefined;
   try {
     result = await executeSequentialPlan({
+    runId,
     enabled: true,
     planInput: validation.plan,
     limits: planLimits,
+    validationOptions,
     runSubtask: runner,
     admission: {
       pools: [],
