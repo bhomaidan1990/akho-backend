@@ -68,7 +68,7 @@ import {
   PhaseASubtaskModelAssignment,
 } from "../../subagents/sequentialExecutor";
 import { prefetchTaskEvidence } from "../../context/retrieval/taskEvidence.js";
-import { reconcileJournal, WorkerJournal } from "../../subagents/journal";
+import { journalDir, reconcileJournal, WorkerJournal } from "../../subagents/journal";
 import {
   createLocalDelegationSubtaskRunner,
   findLocalSwarmEndpoint,
@@ -93,7 +93,11 @@ import {
   selectRoutedChatConfigWithApproval,
   type PlannerExecutorRouting,
 } from "../../config/chatModelRouting";
-import { PlanExecutionService as ModulePlanExecutionService } from "../../modules/orchestration/planAct";
+import {
+  PlanExecutionService as ModulePlanExecutionService,
+  type PlanActCallerInput,
+} from "../../modules/orchestration/planAct";
+import { runProductionPhaseWorkflow } from "../../modules/orchestration/phaseWorkflowEntrypoint";
 import {
   createMemoryArtifactStore,
   issueDelegationGrant,
@@ -104,6 +108,7 @@ import {
   createWorkerToolExecutor,
   isOutsideWorkspacePath,
   resolvesInsideWorkspace,
+  workerPathEscapesWorkspace,
   workerToolDefinitions,
 } from "../../subagents/toolExecutor";
 
@@ -677,8 +682,12 @@ export const delegateResearchImpl: ToolImpl = async (args, extras) => {
           journal,
           attempt,
           verifyEvidenceFile: async (relativePath) => {
+            if (isOutsideWorkspacePath(relativePath)) return undefined;
             try {
               const dirs = await extras.ide.getWorkspaceDirs();
+              if (await workerPathEscapesWorkspace(relativePath, dirs)) {
+                return undefined;
+              }
               for (const dir of dirs) {
                 try {
                   const uri = `${dir.replace(/\/$/, "")}/${relativePath}`;
@@ -2595,8 +2604,12 @@ async function delegatePlanImplInner(
     journal,
     minContextTokens: workerMinContextTokens(extras.config),
     verifyEvidenceFile: async (relativePath) => {
+      if (isOutsideWorkspacePath(relativePath)) return undefined;
       try {
         const dirs = await extras.ide.getWorkspaceDirs();
+        if (await workerPathEscapesWorkspace(relativePath, dirs)) {
+          return undefined;
+        }
         for (const dir of dirs) {
           try {
             const uri = `${dir.replace(/\/$/, "")}/${relativePath}`;
@@ -2757,68 +2770,81 @@ async function delegatePlanImplInner(
       emit();
     },
     };
-    result = await (
-      plannerRouting
-        ? new ModulePlanExecutionService({ journal }).submit({
-            ...submitInput,
-            plannerExecutor: {
-              planner: plannerRouting.planner,
-              executor: plannerRouting.executor,
-              architectureDecisions: plannerDecisions,
-              constraints: plannerConstraints,
-              plannerUsage,
-              plannerConfig: plannerRouting.plannerConfig,
-              executorConfig: plannerRouting.executorConfig,
-              minContextTokens: workerMinContextTokens(extras.config),
-              outputReserveTokens: WORKER_MAX_OUTPUT_TOKENS,
+    const plannerExtra: Partial<PlanActCallerInput> = plannerRouting ? {
+        plannerExecutor: {
+          planner: plannerRouting.planner,
+          executor: plannerRouting.executor,
+          architectureDecisions: plannerDecisions,
+          constraints: plannerConstraints,
+          plannerUsage,
+          plannerConfig: plannerRouting.plannerConfig,
+          executorConfig: plannerRouting.executorConfig,
+          minContextTokens: workerMinContextTokens(extras.config),
+          outputReserveTokens: WORKER_MAX_OUTPUT_TOKENS,
+        },
+        isolation: {
+          delegation: issueDelegationGrant({
+            sessionId: extras.sessionId ?? "",
+            capability: "delegate",
+            capabilities: ["delegate"],
+            maxDepth: 1,
+          }),
+          workspacePolicy: {
+            authorize: (target: string) => {
+              if (
+                isOutsideWorkspacePath(target) ||
+                !resolvesInsideWorkspace(target, localWorkspaceDirs)
+              )
+                throw new Error(
+                  `Worker file access denied: ${target} is outside the workspace`,
+                );
+              return target;
             },
-            isolation: {
-              delegation: issueDelegationGrant({
-                sessionId: extras.sessionId ?? "",
-                capability: "delegate",
-                capabilities: ["delegate"],
-                maxDepth: 1,
-              }),
-              workspacePolicy: {
-                authorize: (target: string) => {
-                  if (
-                    isOutsideWorkspacePath(target) ||
-                    !resolvesInsideWorkspace(target, localWorkspaceDirs)
-                  )
-                    throw new Error(
-                      `Worker file access denied: ${target} is outside the workspace`,
-                    );
-                  return target;
-                },
-              },
-              artifactStore: createMemoryArtifactStore(),
-            },
-            replan: {
-              maxReplans: 2,
-              propose: async ({ stall, records: priorRecords, nextPlanVersion }) => {
-                const invoked = await invokePlannerConfig(plannerRouting!, {
-                  signal: extras.abortSignal,
-                  maxTokens: 4096,
-                  prompt: [
-                    "You are the planner replanning a stalled approved decomposition. Return a revised task graph for the remaining work only. Do not change the objective, do not redispatch completed tasks, do not add write tasks.",
-                    `Objective: ${validation.plan.objective}`,
-                    `Stall signals: ${JSON.stringify(stall.signals)}`,
-                    `Records: ${JSON.stringify(priorRecords.map((record) => ({ id: record.id, status: record.status, summary: record.result?.summary, blockers: record.result?.blockers })))}`,
-                    `Next plan version: ${nextPlanVersion}`,
-                    'Return JSON only, a decomposition plan: {"schemaVersion":1,"objective":"...","subtasks":[{"id":"...","objective":"...","acceptanceCriteria":["..."],"dependencies":[],"requiredReadCapabilities":["read_file"],"files":["..."],"risk":"low","budget":{"contextTokens":8000,"toolCalls":8,"timeSeconds":300}}]}',
-                  ].join("\n"),
-                });
-                const start = invoked.text.indexOf("{");
-                const end = invoked.text.lastIndexOf("}");
-                if (start < 0 || end <= start)
-                  throw new Error("Planner replan returned no JSON task graph");
-                const parsed = JSON.parse(invoked.text.slice(start, end + 1)) as Record<string, unknown>;
-                return parsed.plan ?? parsed;
-              },
-            },
-          })
-        : planActCaller.submit(submitInput)
-    ).promise;
+          },
+          artifactStore: createMemoryArtifactStore(),
+        },
+        replan: {
+          maxReplans: 2,
+          propose: async ({ stall, records: priorRecords, nextPlanVersion }) => {
+            const invoked = await invokePlannerConfig(plannerRouting!, {
+              signal: extras.abortSignal,
+              maxTokens: 4096,
+              prompt: [
+                "You are the planner replanning a stalled approved decomposition. Return a revised task graph for the remaining work only. Do not change the objective, do not redispatch completed tasks, do not add write tasks.",
+                `Objective: ${validation.plan.objective}`,
+                `Stall signals: ${JSON.stringify(stall.signals)}`,
+                `Records: ${JSON.stringify(priorRecords.map((record) => ({ id: record.id, status: record.status, summary: record.result?.summary, blockers: record.result?.blockers })))}`,
+                `Next plan version: ${nextPlanVersion}`,
+                'Return JSON only, a decomposition plan: {"schemaVersion":1,"objective":"...","subtasks":[{"id":"...","objective":"...","acceptanceCriteria":["..."],"dependencies":[],"requiredReadCapabilities":["read_file"],"files":["..."],"risk":"low","budget":{"contextTokens":8000,"toolCalls":8,"timeSeconds":300}}]}',
+              ].join("\n"),
+            });
+            const start = invoked.text.indexOf("{");
+            const end = invoked.text.lastIndexOf("}");
+            if (start < 0 || end <= start)
+              throw new Error("Planner replan returned no JSON task graph");
+            const parsed = JSON.parse(invoked.text.slice(start, end + 1)) as Record<string, unknown>;
+            return parsed.plan ?? parsed;
+          },
+        },
+    } : {};
+    const { workflow, execution } = await runProductionPhaseWorkflow({
+      runId,
+      planVersion,
+      plan: validation.plan,
+      planHash: validation.planHash,
+      idempotencyKey: submitInput.idempotencyKey,
+      claimsPath: journalDir() + "/phase-claims.sqlite",
+      planAct: plannerRouting ? new ModulePlanExecutionService({ journal }) : planActCaller,
+      planActInput: () => {
+        const { planInput: _planInput, idempotencyKey: _key, runId: _runId, planVersion: _version, ...rest } = submitInput;
+        return { ...rest, ...plannerExtra };
+      },
+      onPhase: (phase) => appendSessionLog("decomposition.phase", { runId, phase }, extras.sessionId),
+    });
+    if (!execution) {
+      throw new Error(`Native phase workflow ${workflow.status}: ${workflow.errors.join("; ") || "no execution result"}`);
+    }
+    result = execution;
   } catch (error) {
     const executionMessage = (
       error instanceof Error ? error.message : String(error)

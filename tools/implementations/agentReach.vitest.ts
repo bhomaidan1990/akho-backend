@@ -46,4 +46,19 @@ describe("agentReach adapter", () => {
     await expect(runAgentReach({ channel: "reddit", action: "search", queryOrUrl: "q" }, { runner })).rejects.toThrow(/do not retry/);
     expect(runs).toBe(1);
   });
+  it("exact version, flag injection, backend gate and envelope mismatch fail closed", async () => {
+    expect(() => validateAgentReachRequest({ channel: "youtube", action: "search", queryOrUrl: "--import-existing" })).toThrow(/flag/);
+    const nearVersion = async () => ({ stdout: "agent-reach 1.6.30", stderr: "", exitCode: 0 });
+    await expect(runAgentReach({ channel: "youtube", action: "search", queryOrUrl: "q" }, { runner: nearVersion })).rejects.toThrow(/version drift/);
+    const noBackend = async (argv: string[]) => argv[1] === "version"
+      ? { stdout: "1.6.3", stderr: "", exitCode: 0 }
+      : { stdout: "reddit search read subreddit", stderr: "", exitCode: 0 };
+    await expect(runAgentReach({ channel: "reddit", action: "search", queryOrUrl: "q" }, { runner: noBackend })).rejects.toThrow(/backend gate/);
+    const mismatch = async (argv: string[]) => argv[1] === "version"
+      ? { stdout: "1.6.3", stderr: "", exitCode: 0 }
+      : argv[1] === "channels"
+        ? { stdout: "youtube search backend limit", stderr: "", exitCode: 0 }
+        : { stdout: JSON.stringify({ ok: true, channel: "reddit", action: "search", items: [] }), stderr: "", exitCode: 0 };
+    await expect(runAgentReach({ channel: "youtube", action: "search", queryOrUrl: "q" }, { runner: mismatch })).rejects.toThrow(/channel mismatch/);
+  });
 });

@@ -1400,7 +1400,9 @@ Alternatively set them in ~/.continue/.env or the process environment.`,
     if (options?.internal !== MCP_INTERNAL_CALL && policy?.allowedTools && !policy.allowedTools.includes(name)) {
       throw new McpError(
         ErrorCode.InvalidRequest,
-        `Tool "${name}" is not allowed for this MCP preset. Allowed tools: ${policy.allowedTools.join(", ")}`,
+        policy.disabledTools?.find((tool) => tool.name === name)
+          ? `Tool "${name}" is disabled for this MCP preset. ${policy.disabledTools.find((tool) => tool.name === name)!.reason}`
+          : `Tool "${name}" is not allowed for this MCP preset. Allowed tools: ${policy.allowedTools.join(", ")}`,
       );
     }
     const check = this.toolChecks.get(name);

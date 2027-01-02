@@ -1405,6 +1405,30 @@ export class SubagentOrchestrator {
     return marked;
   }
 
+  private effectiveToolAllowlist(): readonly string[] {
+    if (this.deps.mode === "write") {
+      return (
+        this.deps.toolAllowlist ??
+        this.deps.tools.map((tool) => tool.function.name)
+      );
+    }
+    return WORKER_TOOL_ALLOWLIST.filter(
+      (name) =>
+        !this.deps.toolAllowlist || this.deps.toolAllowlist.includes(name),
+    );
+  }
+
+  private advertisedWorkerTools(): Tool[] {
+    const allowlist = this.effectiveToolAllowlist();
+    const seen = new Set<string>();
+    return this.deps.tools.filter((tool) => {
+      const name = tool.function.name;
+      if (seen.has(name) || !allowlist.includes(name)) return false;
+      seen.add(name);
+      return true;
+    });
+  }
+
   private async run(
     tasks: WorkerTask[],
     context: {
@@ -1420,7 +1444,7 @@ export class SubagentOrchestrator {
     const maxTools =
       this.deps.maxToolsPerWorker ?? SUBAGENT_PHASE_A_LIMITS.maxToolsPerWorker;
     const toolsAllowed = [
-      ...this.deps.tools.map((tool) => tool.function.name),
+      ...this.advertisedWorkerTools().map((tool) => tool.function.name),
       SUBMIT_RESULT_TOOL_NAME,
     ].slice(0, maxTools);
 
@@ -1459,7 +1483,7 @@ export class SubagentOrchestrator {
         );
         const toolTokens = this.countTokens(
           llm,
-          JSON.stringify([...this.deps.tools, submitResultTool]),
+          JSON.stringify([...this.advertisedWorkerTools(), submitResultTool]),
         );
         const taskTokens = this.countTokens(
           llm,
@@ -1767,7 +1791,7 @@ export class SubagentOrchestrator {
     this.setStatus(state, "running");
     this.emit(snapshot);
 
-    const tools = [...this.deps.tools, submitResultTool].slice(
+    const tools = [...this.advertisedWorkerTools(), submitResultTool].slice(
       0,
       this.deps.maxToolsPerWorker ?? SUBAGENT_PHASE_A_LIMITS.maxToolsPerWorker,
     );
@@ -1852,7 +1876,7 @@ export class SubagentOrchestrator {
       }
       executedCalls.add(callSignature);
       worker.toolsCalled.push(name);
-      const allowlist = this.deps.toolAllowlist ?? WORKER_TOOL_ALLOWLIST;
+      const allowlist = this.effectiveToolAllowlist();
       if (!allowlist.includes(name)) {
         return `Blocked: tool "${name}" is not available to this worker. Allowed tools: ${allowlist.join(", ")}, ${SUBMIT_RESULT_TOOL_NAME}. Record this as a blocker if it prevents the task.`;
       }
@@ -1942,8 +1966,15 @@ export class SubagentOrchestrator {
               /^(.+?)[:-](\d+)[:-] /gm,
             )) {
               const line = Number(match[2]);
-              if (Number.isInteger(line) && line >= 1) {
-                recordInspected(match[1].trim(), line, line);
+              const cited = match[1].trim().replace(/\\/g, "/");
+              const outside =
+                cited.startsWith("/") ||
+                cited.startsWith("~") ||
+                /^[a-zA-Z]:/.test(cited) ||
+                /%(2e|2f|5c)/i.test(cited) ||
+                cited.split("/").includes("..");
+              if (!outside && Number.isInteger(line) && line >= 1) {
+                recordInspected(cited, line, line);
               }
             }
           }
@@ -1975,9 +2006,9 @@ export class SubagentOrchestrator {
       }
       packetAttempted = true;
       worker.validationFailures++;
-      const allowlist = this.deps.toolAllowlist ?? WORKER_TOOL_ALLOWLIST;
+      const allowlist = this.effectiveToolAllowlist();
       const advertised = new Set(
-        this.deps.tools.map((tool) => tool.function.name),
+        this.advertisedWorkerTools().map((tool) => tool.function.name),
       );
       const available = new Set(
         EVIDENCE_TOOL_NAMES.filter(
@@ -2257,7 +2288,7 @@ export class SubagentOrchestrator {
         }
         let turn: CollectedTurn;
         try {
-          const allowlist = this.deps.toolAllowlist ?? WORKER_TOOL_ALLOWLIST;
+          const allowlist = this.effectiveToolAllowlist();
           turn = await inferenceRequestContext.run(
             {
               onRequestId: (requestId) => {

@@ -78,6 +78,7 @@ export interface PhaseWorkflowDeps {
     result: SequentialExecutionResult,
   ): Promise<{ pass: boolean; ref: string }>;
   claims?: PhaseClaimStore;
+  idempotencyKey?(ctx: PhaseContext): string;
   onPhase?(phase: PhaseName, ctx: PhaseContext): void;
 }
 
@@ -240,7 +241,9 @@ export async function executePlanPhase(
   const submission = deps.planAct.submit({
     ...deps.planActInput(ctx, planInput),
     planInput,
-    idempotencyKey: `phase-workflow:${ctx.attemptId}:executePlan`,
+    idempotencyKey:
+      deps.idempotencyKey?.(ctx) ??
+      `phase-workflow:${ctx.attemptId}:executePlan`,
     runId: ctx.runId,
     planVersion: ctx.planVersion,
   });

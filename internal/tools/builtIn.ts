@@ -37,6 +37,7 @@ export enum BuiltInToolNames {
   ExpandToolOutput = "expand_tool_output",
   LoadTools = "load_tools",
   DelegateResearch = "delegate_research",
+  SpawnAgentTask = "spawn_agent_task",
   DelegateWrite = "delegate_write",
   DelegateStatus = "delegate_status",
   BrowserListTabs = "browser_list_tabs",

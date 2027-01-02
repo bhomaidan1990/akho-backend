@@ -39,6 +39,7 @@ export { createPlanTool } from "./createPlan";
 export { expandToolOutputTool } from "./expandToolOutput";
 export { loadToolsTool } from "./loadTools";
 export { delegateResearchTool } from "./delegateResearch";
+export { spawnAgentTaskTool } from "./spawnAgentTask";
 export { delegateWriteTool } from "./delegateWrite";
 export { updatePlanTool } from "./updatePlan";
 

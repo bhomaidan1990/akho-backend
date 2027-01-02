@@ -101,6 +101,7 @@ export const getConfigDependentToolDefinitions = async (
   });
   if (orchestration.researchWorkers.active) {
     tools.push(toolDefinitions.delegateResearchTool);
+    tools.push(toolDefinitions.spawnAgentTaskTool);
   }
   if (orchestration.writeWorkers.active) {
     tools.push(toolDefinitions.delegateWriteTool);

@@ -18,7 +18,7 @@ import {
   type PhaseWorkflowInput,
   type PhaseWorkflowResult,
 } from "./phaseWorkflow";
-import { PHASE_WORKFLOW_PRODUCTION_ADOPTION, runPhaseWorkflow } from "./phaseWorkflowEntrypoint";
+import { PHASE_WORKFLOW_PRODUCTION_ADOPTION, runPhaseWorkflow, runProductionPhaseWorkflow } from "./phaseWorkflowEntrypoint";
 import { PlanExecutionService } from "./planAct";
 
 const dirs: string[] = [];
@@ -402,10 +402,59 @@ describe("native-only phase workflow", () => {
 });
 
 
-describe("review2 production adoption decision", () => {
-  it("is native-only and explicitly not wired without a production consumer", () => {
-    expect(PHASE_WORKFLOW_PRODUCTION_ADOPTION.status).toBe("not-wired");
+describe("production adoption proof", () => {
+  it("is native-only, LangGraph dropped, wired to delegateResearch plan dispatch", () => {
+    expect(PHASE_WORKFLOW_PRODUCTION_ADOPTION.status).toBe("wired");
     expect(PHASE_WORKFLOW_PRODUCTION_ADOPTION.engine).toBe("native-only");
-    expect(PHASE_WORKFLOW_PRODUCTION_ADOPTION.reason).toContain("No production consumer");
+    expect(PHASE_WORKFLOW_PRODUCTION_ADOPTION.consumer).toContain("delegateResearch");
+    expect(PHASE_WORKFLOW_PRODUCTION_ADOPTION.reason).toContain("DROP");
+  });
+  it("runs the production adapter end to end on PlanExecutionService exactly once", async () => {
+    const h = harness();
+    const phases: PhaseName[] = [];
+    const { workflow, execution } = await runProductionPhaseWorkflow({
+      runId: "production-native", planVersion: 3,
+      plan: decompositionPlan("Production proof"), planHash: "hash-1",
+      planAct: h.deps.planAct,
+      planActInput: () => h.deps.planActInput(
+        { runId: "production-native", planVersion: 3, attempt: 1, attemptId: "production-native:v3:a1" },
+        decompositionPlan("Production proof")),
+      onPhase: (phase) => phases.push(phase),
+    });
+    expect(workflow.status).toBe("passed");
+    expect(workflow.planRef).toBe("plan:production-native:v3:hash-1");
+    expect(phases).toEqual(["inventory", "synthesizePlan", "validateGraph", "humanApproval", "executePlan", "finalReview"]);
+    expect(execution?.records.every((record) => record.status === "completed")).toBe(true);
+    expect(h.counts.executeRunner).toBe(2);
+  });
+  it("durable claims prevent sequential duplicate production execution", async () => {
+    const h = harness();
+    const input = {
+      runId: "production-duplicate", planVersion: 1,
+      plan: decompositionPlan("Duplicate proof"), planHash: "hash-dup",
+      claimsPath: h.claimsPath,
+      planAct: h.deps.planAct,
+      planActInput: () => h.deps.planActInput(
+        { runId: "production-duplicate", planVersion: 1, attempt: 1, attemptId: "production-duplicate:v1:a1" },
+        decompositionPlan("Duplicate proof")),
+    };
+    const first = await runProductionPhaseWorkflow(input);
+    const second = await runProductionPhaseWorkflow(input);
+    expect(first.workflow.status).toBe("passed");
+    expect(second.workflow.status).toBe("passed");
+    expect(h.counts.executeRunner).toBe(2);
+  });
+  it("invalid production plan fails graph validation with zero execution", async () => {
+    const h = harness();
+    const { workflow, execution } = await runProductionPhaseWorkflow({
+      runId: "production-invalid", planVersion: 1,
+      plan: { schemaVersion: 1, objective: "bad", subtasks: [] },
+      planAct: h.deps.planAct,
+      planActInput: () => h.deps.planActInput(
+        { runId: "production-invalid", planVersion: 1, attempt: 1, attemptId: "production-invalid:v1:a1" }, {}),
+    });
+    expect(workflow.status).toBe("invalid-graph");
+    expect(execution).toBeUndefined();
+    expect(h.counts.executeRunner).toBe(0);
   });
 });

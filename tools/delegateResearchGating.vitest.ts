@@ -47,6 +47,16 @@ test("delegate_research is advertised once when the flag is on, within the paren
   );
 });
 
+test("spawn_agent_task native replacement follows the Phase A gate, advertised once", async () => {
+  const off = await getConfigDependentToolDefinitions({ ...baseParams });
+  expect(off.find((tool) => tool?.function?.name === BuiltInToolNames.SpawnAgentTask)).toBeUndefined();
+  const on = await getConfigDependentToolDefinitions({ ...baseParams, enableSubagentsPhaseA: true });
+  const matches = on.filter((tool) => tool?.function?.name === BuiltInToolNames.SpawnAgentTask);
+  expect(matches).toHaveLength(1);
+  expect(matches[0].readonly).toBe(true);
+  expect(matches[0].defaultToolPolicy).toBe("allowedWithoutPermission");
+});
+
 test("delegate_write is not advertised when Phase B flag is off, advertised once when on", async () => {
   for (const enableSubagentsPhaseB of [undefined, false]) {
     const tools = await getConfigDependentToolDefinitions({
