@@ -402,7 +402,11 @@ export class BrowserBroker {
     this.pendingPairing = undefined;
   }
 
-  async start(): Promise<void> {
+  get installationId(): string {
+    return this.options.installationId;
+  }
+
+  async prepareTransport(): Promise<void> {
     this.stopped = true;
     try {
       await this.options.secretStore.set("BROWSER_STOP_LATCH", "true", {
@@ -417,7 +421,44 @@ export class BrowserBroker {
     } catch {
       /* Pairing remains unavailable without persistent OS keychain storage. */
     }
+  }
+
+  async start(): Promise<void> {
+    await this.prepareTransport();
     await this.bridge.start();
+  }
+
+  async handleMessage(
+    message: Record<string, unknown>,
+    client: BrowserBridgeClient,
+  ): Promise<void> {
+    if (message.type === "bridge:discover") {
+      this.client = client;
+      this.openPairingWindow();
+      client.send({
+        type: "bridge:instances",
+        instances: [{ installationId: this.options.installationId, pid: process.pid }],
+      });
+      return;
+    }
+    if (message.type === "bridge:connect") {
+      if (message.installationId !== this.options.installationId) {
+        client.send({ type: "pair:denied", reason: "stale-installation" });
+        client.close();
+        return;
+      }
+      this.client = client;
+      client.send({
+        type: "bridge:connected",
+        installationId: this.options.installationId,
+      });
+      return;
+    }
+    await this.handleBridgeMessage(message, client);
+  }
+
+  disconnected(client: BrowserBridgeClient): void {
+    if (this.client === client) this.handleDisconnect();
   }
 
   async stopAllSessions(): Promise<void> {

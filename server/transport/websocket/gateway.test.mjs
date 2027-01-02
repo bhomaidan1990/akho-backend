@@ -39,6 +39,14 @@ async function startGateway() {
       }
     },
     schemaVersion: 1,
+    browserExtension: {
+      installationId: "install-1",
+      handleMessage: async (message, client) => {
+        if (message.type === "bridge:discover") client.send({ type: "bridge:instances", instances: [{ installationId: "install-1" }] });
+        if (message.type === "bridge:connect" && message.installationId !== "install-1") { client.send({ type: "pair:denied", reason: "stale-installation" }); client.close(); }
+      },
+      disconnected: () => undefined,
+    },
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   options.port = server.address().port;
@@ -137,6 +145,34 @@ test("gateway accepts browser subprotocol auth and rejects wrong token", async (
       wrong,
     ]);
     assert.equal(duplicate.opened, false);
+  } finally {
+    for (const client of wss.clients) client.terminate();
+    wss.close();
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test("browser extension endpoint requires exact extension origin and rejects stale installation", async () => {
+  const { server, wss, port } = await startGateway();
+  const connectBrowser = (origin) => new Promise((resolve) => {
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/api/browser-extension`, { headers: { origin } });
+    const messages = [];
+    ws.on("message", (data) => messages.push(JSON.parse(String(data))));
+    ws.on("open", () => resolve({ ws, messages, opened: true }));
+    ws.on("error", () => resolve({ ws, messages, opened: false }));
+  });
+  try {
+    const bad = await connectBrowser("http://evil.example");
+    assert.equal(bad.opened, false);
+    const good = await connectBrowser("chrome-extension://pjnnfabgdliijhdadaiaagbagjgehfnf");
+    assert.equal(good.opened, true);
+    good.ws.send(JSON.stringify({ type: "bridge:discover" }));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(good.messages[0].instances[0].installationId, "install-1");
+    good.ws.send(JSON.stringify({ type: "bridge:connect", installationId: "stale" }));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(good.messages[1].reason, "stale-installation");
   } finally {
     for (const client of wss.clients) client.terminate();
     wss.close();

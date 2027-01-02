@@ -56,6 +56,11 @@ export interface WebSocketGatewayDeps {
   clients: Map<string, Set<WebSocket>>;
   requestClients: Map<string, WebSocket>;
   managerFor(entry: GatewayWorkspace): GatewayManager;
+  browserExtension?: {
+    installationId: string;
+    handleMessage(message: Record<string, unknown>, client: { send(message: Record<string, unknown>): void; close(): void }): Promise<void>;
+    disconnected(client: { send(message: Record<string, unknown>): void; close(): void }): void;
+  };
   validateEnvelope(
     raw: string,
     opts: { workspaceId: string },
@@ -72,6 +77,7 @@ export function createWebSocketGateway(deps: WebSocketGatewayDeps) {
     requestClients,
     managerFor,
     validateEnvelope,
+    browserExtension,
   } = deps;
   const IPC_SCHEMA_VERSION = deps.schemaVersion;
   const wss = new WebSocketServer({
@@ -95,9 +101,40 @@ export function createWebSocketGateway(deps: WebSocketGatewayDeps) {
       socket.destroy();
       return;
     }
-    if (origin && !isAllowedOrigin(origin, options.allowedOrigins)) {
+    const extensionOrigin = "chrome-extension://pjnnfabgdliijhdadaiaagbagjgehfnf";
+    if (
+      origin &&
+      !isAllowedOrigin(origin, options.allowedOrigins) &&
+      !(url.pathname === "/api/browser-extension" && origin === extensionOrigin)
+    ) {
       socket.write("HTTP/1.1 403 Forbidden\r\n\r\n");
       socket.destroy();
+      return;
+    }
+    if (url.pathname === "/api/browser-extension") {
+      if (!browserExtension || origin !== extensionOrigin) {
+        socket.write("HTTP/1.1 403 Forbidden\r\n\r\n");
+        socket.destroy();
+        return;
+      }
+      wss.handleUpgrade(req, socket, head, (client) => {
+        const bridgeClient = {
+          send: (message: Record<string, unknown>) => {
+            if (client.readyState === client.OPEN) client.send(JSON.stringify(message));
+          },
+          close: () => client.close(),
+        };
+        client.on("message", (raw) => {
+          let message: unknown;
+          try { message = JSON.parse(String(raw)); } catch { client.close(1003, "invalid-json"); return; }
+          if (!message || typeof message !== "object" || Array.isArray(message)) {
+            client.close(1003, "invalid-message");
+            return;
+          }
+          void browserExtension.handleMessage(message as Record<string, unknown>, bridgeClient).catch(() => client.close(1011, "broker-error"));
+        });
+        client.on("close", () => browserExtension.disconnected(bridgeClient));
+      });
       return;
     }
     if (url.pathname !== "/ws" || !authorizedWs(req, options.token)) {

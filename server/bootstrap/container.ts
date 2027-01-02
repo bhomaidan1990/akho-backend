@@ -8,6 +8,7 @@ import {
   createDecipheriv,
   createHash,
   randomBytes,
+  randomUUID,
   timingSafeEqual,
 } from "node:crypto";
 import { spawn, type ChildProcess } from "node:child_process";
@@ -87,6 +88,7 @@ import {
 } from "./providerServices";
 import { SecretStoreFile } from "../../infrastructure/secrets/SecretStore";
 import { createHttpHandler } from "./httpServices";
+import { BrowserBroker } from "../../host/main/browser/browserBroker";
 import { normalizePairingCode } from "../transport/http/middleware";
 export * from "../../modules/workspaces/registry";
 export * from "./providerServices";
@@ -635,9 +637,42 @@ export function createBackendServer(options: ServerOptions) {
     void httpHandler(req, res);
   });
 
+  const installationPath = join(options.dataDir, "browser-installation-id");
+  let installationId = existsSync(installationPath)
+    ? readFileSync(installationPath, "utf8").trim()
+    : "";
+  if (!/^[0-9a-f-]{36}$/i.test(installationId)) {
+    installationId = randomUUID();
+    writeFileSync(installationPath, installationId + "\n", { mode: 0o600 });
+  }
+  const browserBroker = new BrowserBroker({
+    installationId,
+    desktopVersion: "akho-backend",
+    secretStore: {
+      canPersist: true,
+      get: (name: string) => secrets.env()[name],
+      set: async (name: string, value: string) => secrets.set(name, value),
+      names: () => secrets.names(),
+      delete: (name: string) => secrets.delete(name),
+    } as never,
+    appendAudit: async () => undefined,
+    showPairingCode: async ({ sas, signal }) => {
+      toolLog(`browser pairing code ${sas}`);
+      await new Promise<void>((resolve) => {
+        if (signal.aborted) resolve();
+        else signal.addEventListener("abort", () => resolve(), { once: true });
+      });
+    },
+    confirmPairing: async () => true,
+    confirmAction: async () => false,
+  });
+  void browserBroker.prepareTransport().catch((error) => {
+    toolLog(`browser broker unavailable: ${String(error?.message ?? error)}`);
+  });
   const wss = createWebSocketGateway({
     server,
     options,
+    browserExtension: browserBroker,
     registry,
     clients,
     requestClients,
@@ -658,6 +693,7 @@ export function createBackendServer(options: ServerOptions) {
         : options.port;
     },
     async close() {
+      await browserBroker.stop().catch(() => undefined);
       for (const manager of managers.values())
         await manager.stop().catch(() => undefined);
       for (const client of wss.clients) client.terminate();
