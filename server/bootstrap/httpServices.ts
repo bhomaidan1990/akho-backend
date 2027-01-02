@@ -38,6 +38,7 @@ import { workspaceIdForPath } from "../../shared/contracts/workspaceId";
 import { EngineManager } from "../../runtime/engine/EngineManager";
 import type { EngineMessage } from "../../shared/contracts/envelope";
 import { installBundledSkills } from "../../host/main/bundledSkills";
+import { mergeLogLines } from "../../util/sessionLog";
 import { handleGitRequest, type GitRequest } from "../../host/main/gitService";
 import {
   ShellRunManager,
@@ -708,19 +709,13 @@ export function createHttpHandler(ctx: HttpContext) {
         return sendJson(res, 200, toolStatus());
       }
       if (url.pathname === "/api/logs" && req.method === "GET") {
-        let sessionLogs = "";
-        try {
-          sessionLogs = readFileSync(
-            join(options.dataDir, "global", "logs", "session-debug.log"),
-            "utf8",
-          )
-            .split(/\n/)
-            .filter(Boolean)
-            .slice(-500)
-            .join("\n");
-        } catch {}
+        const readLines = (file: string) => {
+          try {
+            return readFileSync(file, "utf8").split(/\n/).filter(Boolean).slice(-500);
+          } catch { return []; }
+        };
         return sendJson(res, 200, {
-          logs: [toolLogs.join("\n"), sessionLogs].filter(Boolean).join("\n"),
+          logs: mergeLogLines([toolLogs, readLines(join(options.dataDir, "ssh-journal.log")), readLines(join(options.dataDir, "global", "logs", "session-debug.log"))]),
         });
       }
       if (url.pathname === "/api/workspaces" && req.method === "GET") {
