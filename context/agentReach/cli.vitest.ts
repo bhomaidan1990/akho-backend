@@ -294,10 +294,12 @@ describe("Agent-Reach local research adapter", () => {
       extras(),
       runner,
     );
-    expect(calls.map(({ args }) => args[2] ?? args.slice(2))).toEqual([
-      [],
-      ["reddit"],
+    expect(calls.map(({ args }) => args)).toEqual([
+      ["version"],
+      ["channels", "reddit"],
       [
+        "reddit",
+        "read",
         "https://www.reddit.com/r/agents/comments/abc123/example/",
         "--backend",
         "public-web",
