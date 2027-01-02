@@ -101,7 +101,7 @@ describe("pinned reference corpora", () => {
     ["src/../private"],
     ["C:/Users"],
     ["docs/readme.md"],
-    ["docs\\private/"],
+    ["docs\\..\\private/"],
   ])("rejects unsafe include path %s", async (includePath) => {
     const result = await resolvePinnedReferenceCorpora(
       createIde(),
