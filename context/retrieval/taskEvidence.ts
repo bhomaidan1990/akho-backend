@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { isAbsolute, relative, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 import type { ContextItem } from "../../index.js";
 import {
@@ -96,30 +96,87 @@ function safeRelativePath(value: string): string | undefined {
   return normalized;
 }
 
-function evidenceGroup(item: ContextItem, directory: string): SearchGroup | undefined {
-  const uri = item.uri?.value;
-  if (typeof uri !== "string" || item.hidden) return undefined;
-  const rootPath = localPath(directory);
-  const sourcePath = localPath(uri);
-  if (!rootPath || !sourcePath) return undefined;
+function evidenceGroup(
+  pathValue: string,
+  lineValues: string[],
+  uri: string,
+): SearchGroup | undefined {
+  const path = safeRelativePath(pathValue);
+  const lineNumbers = lineValues.flatMap((line) => {
+    const match = line.match(/^\s*(\d+)(?::|-)/);
+    return match ? [Number(match[1])] : [];
+  });
+  if (!path || lineNumbers.length === 0) return undefined;
 
-  const path = safeRelativePath(relative(resolve(rootPath), resolve(sourcePath)));
-  const lineRange = item.name.match(/\((\d+)-(\d+)\)$/);
-  if (!path || !lineRange) return undefined;
-
-  const snippet = item.content
-    .replace(/^\s*```[^\n]*\n/, "")
-    .replace(/\n```\s*$/, "")
-    .slice(0, 900);
+  const snippet = lineValues.slice(0, 12).join("\\n").slice(0, 900);
   if (!snippet.trim()) return undefined;
-
   return {
     path,
-    startLine: Number(lineRange[1]),
-    endLine: Number(lineRange[2]),
+    startLine: Math.min(...lineNumbers),
+    endLine: Math.max(...lineNumbers),
     snippet,
     uri,
   };
+}
+
+function evidenceGroups(item: ContextItem, directory: string): SearchGroup[] {
+  if (item.hidden) return [];
+  const rootPath = localPath(directory);
+  if (!rootPath) return [];
+
+  const uri = item.uri?.value;
+  if (typeof uri === "string") {
+    const sourcePath = localPath(uri);
+    if (!sourcePath) return [];
+    const relativePath = relative(resolve(rootPath), resolve(sourcePath));
+    const lineRange = item.name.match(/\((\d+)-(\d+)\)$/);
+    if (!lineRange) return [];
+    const snippet = item.content
+      .replace(/^\s*```[^\n]*\n/, "")
+      .replace(/\n```\s*$/, "")
+      .slice(0, 900);
+    if (!snippet.trim()) return [];
+    const group = evidenceGroup(
+      relativePath,
+      snippet.split("\\n"),
+      uri,
+    );
+    return group ? [group] : [];
+  }
+
+  // The existing retrieval pipeline can fall back to bounded live grep when
+  // indexing is disabled or unavailable. Preserve those path/line citations.
+  if (item.name !== "Live code search") return [];
+  const content = item.content.replace(
+    /^Live keyword matches(?: \\(truncated\\))?:\\n/,
+    "",
+  );
+  const groups: SearchGroup[] = [];
+  let currentPath: string | undefined;
+  let currentLines: string[] = [];
+  const flush = () => {
+    if (!currentPath) return;
+    const relativePath = safeRelativePath(currentPath);
+    if (relativePath) {
+      const uri = pathToFileURL(resolve(rootPath, relativePath)).href;
+      const group = evidenceGroup(relativePath, currentLines, uri);
+      if (group) groups.push(group);
+    }
+    currentPath = undefined;
+    currentLines = [];
+  };
+  for (const line of content.split(/\\r?\\n/)) {
+    if (line.startsWith("./")) {
+      flush();
+      currentPath = line.slice(2).trim();
+    } else if (line === "--") {
+      flush();
+    } else if (currentPath) {
+      currentLines.push(line);
+    }
+  }
+  flush();
+  return groups;
 }
 
 async function repositoryEvidence(
@@ -148,8 +205,7 @@ async function repositoryEvidence(
   if (!repository || !/^[a-f0-9]{40}$/i.test(revision)) return undefined;
 
   const groups = items
-    .map((item) => evidenceGroup(item, directory))
-    .filter((item): item is SearchGroup => item !== undefined)
+    .flatMap((item) => evidenceGroups(item, directory))
     .slice(0, MAX_RESULTS_PER_REPOSITORY);
   if (!groups.length) return undefined;
 
