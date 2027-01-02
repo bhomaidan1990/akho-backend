@@ -196,6 +196,7 @@ export class SequentialPlanExecutor {
   private schedulerWake?: () => void;
   private aggregate: SubtaskUsage = { ...ZERO_USAGE, costUsd: 0 };
   workersStarted = 0;
+  private currentFence?: () => boolean;
 
   constructor(args: {
     plan: DecompositionPlan;
@@ -969,6 +970,7 @@ export class SequentialPlanExecutor {
           outcome = { result: failedResult, usage: { ...ZERO_USAGE } };
         } finally {
           fenceToken.live = false;
+          if (this.currentFence === attemptFence) this.currentFence = undefined;
         }
         const outcomeAttempt = parseAttemptId(outcome.worker?.attemptId ?? (outcome.result as { attemptId?: string }).attemptId);
         if (outcomeAttempt && (outcomeAttempt.runId !== this.runId || outcomeAttempt.workerId !== id || outcomeAttempt.attempt !== record.attempt || outcomeAttempt.repairTurn !== record.repairTurns)) {
