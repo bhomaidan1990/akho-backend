@@ -52,6 +52,7 @@ describe("pinned reference corpora", () => {
           commit,
           license: "Apache-2.0",
           branch: "devel",
+          indexTag: `devel@${commit}`,
         },
       ],
       skipped: [],
