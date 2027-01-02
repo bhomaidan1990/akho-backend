@@ -30,7 +30,10 @@ export function parseAttemptId(attemptId: string | undefined): { runId: string; 
   const match = /^attempt:([^:]+):([^:]+):(\d+)(?::repair:(\d+))?$/.exec(attemptId ?? "");
   if (!match) return undefined;
   try {
-    return { runId: decodeURIComponent(match[1]), workerId: decodeURIComponent(match[2]), attempt: Number(match[3]), repairTurn: Number(match[4] ?? 0) };
+    const parsed = { runId: decodeURIComponent(match[1]), workerId: decodeURIComponent(match[2]), attempt: Number(match[3]), repairTurn: Number(match[4] ?? 0) };
+    if (!parsed.runId || !parsed.workerId || parsed.attempt < 1 || (match[4] !== undefined && parsed.repairTurn < 1)) return undefined;
+    if (deriveRepairAttemptId(parsed.runId, parsed.workerId, parsed.attempt, parsed.repairTurn) !== attemptId) return undefined;
+    return parsed;
   } catch { return undefined; }
 }
 
@@ -38,8 +41,11 @@ export function stampWorkerAttempt<T extends { workerId: string; attempt?: numbe
   const targetAttempt = Math.max(1, Math.floor(attempt) || 1);
   const candidate = attemptId ?? worker.attemptId;
   const parsed = parseAttemptId(candidate);
-  const stale = parsed !== undefined && (parsed.runId !== runId || parsed.workerId !== worker.workerId || parsed.attempt !== targetAttempt);
+  const stale = candidate !== undefined && (!parsed || parsed.runId !== runId || parsed.workerId !== worker.workerId || parsed.attempt !== targetAttempt);
   if (stale) return worker;
+  const expectedId = candidate ?? deriveAttemptId(runId, worker.workerId, targetAttempt);
+  const existing = worker.result && typeof worker.result === "object" ? worker.result as { taskId?: string; attemptId?: string; provenance?: { attemptId?: string } } : undefined;
+  if ((existing?.taskId && existing.taskId !== worker.workerId) || (existing?.attemptId && existing.attemptId !== expectedId) || (existing?.provenance?.attemptId && existing.provenance.attemptId !== expectedId) || (worker.fleet?.attemptId && worker.fleet.attemptId !== expectedId)) return worker;
   worker.attempt = targetAttempt;
   worker.attemptId = candidate ?? deriveAttemptId(runId, worker.workerId, worker.attempt);
   worker.runId = runId;
@@ -234,6 +240,19 @@ export const workerResultSchema = z.object({
     .optional(),
 });
 export type WorkerResult = z.infer<typeof workerResultSchema>;
+export const executionWorkerResultSchema = workerResultSchema.extend({
+  taskId: z.string().min(1).max(200),
+  attemptId: z.string().min(1).max(512),
+}).superRefine((result, ctx) => {
+  const parsed = parseAttemptId(result.attemptId);
+  if (!parsed || parsed.workerId !== result.taskId) {
+    ctx.addIssue({ code: "custom", path: ["attemptId"], message: "attemptId must be canonical for taskId" });
+  }
+  if (result.provenance && (result.provenance.attemptId !== result.attemptId || !result.provenance.externalTaskId)) {
+    ctx.addIssue({ code: "custom", path: ["provenance"], message: "provenance attempt and external task identity are required" });
+  }
+});
+export type ExecutionWorkerResult = z.infer<typeof executionWorkerResultSchema>;
 
 export function normalizeProseWorkerResult(
   text: string,

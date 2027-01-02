@@ -1004,11 +1004,24 @@ describe("attempt identity (issue #45)", () => {
   });
 });
 
+describe("journal recovery verification", () => {
+  it("accepted flag alone never promotes unknown to completed", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "journal-forge-"));
+    const journal = new WorkerJournal(dir);
+    journal.append({ runId: "r-forge", type: "run_created", payload: { titles: ["T"], workerIds: ["w1"] } });
+    journal.append({ runId: "r-forge", workerId: "w1", attempt: 1, type: "worker_state", payload: { workers: [{ workerId: "w1", status: "unknown" }] } });
+    journal.append({ runId: "r-forge", workerId: "w1", attempt: 1, type: "worker_result", payload: { accepted: true, externalTaskId: "ext-1" } });
+    expect(reconcileJournal(new WorkerJournal(dir))[0].workers[0].status).toBe("unknown");
+    journal.append({ runId: "r-forge", workerId: "w1", attempt: 1, attemptId: "attempt:r-forge:w1:1", type: "worker_result", payload: { accepted: true, status: "completed", provenance: "local-swarm-mcp", externalTaskId: "ext-1", attemptId: "attempt:r-forge:w1:1", resultText: "done" } });
+    expect(reconcileJournal(new WorkerJournal(dir))[0].workers[0].status).toBe("completed");
+  });
+});
+
 describe("LlamaRack request correlation gap-I", () => {
   it("journals provided request id with run task attempt, missing stays absent", async () => {
     const { extractInferenceRequestId } = await import("../internal/llm/localInference");
     expect(extractInferenceRequestId({ headers: { "x-request-id": "req-123" } })).toBe("req-123");
-    expect(extractInferenceRequestId({ body: { id: "chatcmpl-9" } })).toBe("chatcmpl-9");
+    expect(extractInferenceRequestId({ body: { id: "chatcmpl-9" } })).toBeUndefined();
     expect(extractInferenceRequestId({ headers: {}, body: {} })).toBeUndefined();
     expect(extractInferenceRequestId({ body: { id: "generic-object-id" } })).toBeUndefined();
     expect(extractInferenceRequestId({ body: { request_id: "req-body" } })).toBe("req-body");
@@ -1021,5 +1034,12 @@ describe("LlamaRack request correlation gap-I", () => {
     expect(events).toHaveLength(1);
     expect(events[0].payload).toMatchObject({ taskId: "a", requestId: "req-123" });
     expect(events[0].attemptId).toBe("attempt:run-1:a:1");
+    expect(extractInferenceRequestId({ headers: { "x-request-id": "x".repeat(201) } })).toBeUndefined();
+    expect(extractInferenceRequestId({ headers: { "x-request-id": "bad id\nlog" } })).toBeUndefined();
+    journal.recordInferenceRequest({ runId: "run-1", taskId: "a", attemptId: "attempt:run-1:a:2", attempt: 2, requestId: "x".repeat(201) });
+    journal.recordInferenceRequest({ runId: "run-1", taskId: "a", attemptId: "attempt:run-1:a:2", attempt: 2, requestId: "req-123" });
+    const retryEvents = new WorkerJournal(dir).readAll().filter((e) => e.type === "inference_request");
+    expect(retryEvents).toHaveLength(2);
+    expect(retryEvents[1].attemptId).toBe("attempt:run-1:a:2");
   });
 });

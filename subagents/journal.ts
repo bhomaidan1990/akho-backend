@@ -778,8 +778,8 @@ export class WorkerJournal {
     endpointId?: string;
     modelId?: string;
   }): WorkerEvent | undefined {
-    const requestId = input.requestId?.trim().slice(0, 200);
-    if (!requestId) return undefined;
+    const requestId = input.requestId?.trim();
+    if (!requestId || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/.test(requestId)) return undefined;
     const result = this.appendIfAbsent({
       runId: input.runId,
       workerId: input.taskId,
@@ -1678,8 +1678,13 @@ export function reconcileJournal(journal: WorkerJournal): ReconciledRun[] {
       }
     } else if (event.type === "worker_result") {
       const existing = event.workerId ? run.workers.find((w) => w.workerId === event.workerId) : undefined;
-      if (existing && event.payload.accepted === true && event.payload.externalTaskId &&
-          event.attemptId === deriveAttemptId(event.runId, event.workerId!, event.attempt)) {
+      const baseAttemptId = deriveAttemptId(event.runId, event.workerId!, event.attempt);
+      if (existing && event.payload.accepted === true && event.payload.status === "completed" &&
+          event.payload.provenance === "local-swarm-mcp" &&
+          typeof event.payload.externalTaskId === "string" && event.payload.externalTaskId &&
+          typeof event.payload.resultText === "string" && event.payload.resultText.trim() &&
+          event.payload.attemptId === event.attemptId &&
+          (event.attemptId === baseAttemptId || event.attemptId?.startsWith(`${baseAttemptId}:repair:`))) {
         existing.status = "completed";
         existing.attemptId = event.attemptId;
       }

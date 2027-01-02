@@ -6,7 +6,8 @@ import type { WorkerRunSnapshot } from "../internal/subagents/workerResult";
 import { deriveAttemptId } from "../internal/subagents/workerResult";
 import { describe, expect, test } from "vitest";
 
-import { AsyncRunRef, AsyncRunRegistry } from "./registry";
+import { AsyncRunRef, AsyncRunRegistry, claimDispatch } from "./registry";
+import { WorkerJournal } from "./journal";
 
 function snapshot(status: string): WorkerRunSnapshot {
   return {
@@ -38,6 +39,24 @@ function fakeJournal(events: any[]) {
       present(events) ? { appended: false, events } : (events.push(e), { appended: true, event: e, events }),
   };
 }
+
+describe("durable claim concurrency and crash", () => {
+  test("two journal instances, one winner, crash after claim never redispatches", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "claim-race-"));
+    const a = new WorkerJournal(dir);
+    const b = new WorkerJournal(dir);
+    const results = await Promise.all([
+      Promise.resolve().then(() => claimDispatch(a, { idempotencyKey: "k", runRef: "run-a", workerIds: ["w1"] })),
+      Promise.resolve().then(() => claimDispatch(b, { idempotencyKey: "k", runRef: "run-b", workerIds: ["w1"] })),
+    ]);
+    expect(results.filter((r) => r.appended)).toHaveLength(1);
+    const restarted = new WorkerJournal(dir);
+    const dup = claimDispatch(restarted, { idempotencyKey: "k", runRef: "run-c", workerIds: ["w1"] });
+    expect(dup.appended).toBe(false);
+    expect(dup.winner?.claim.payload.runRef).toMatch(/^run-[ab]$/);
+    expect(restarted.readAll().filter((e) => e.type === "dispatch_claim")).toHaveLength(1);
+  });
+});
 
 describe("AsyncRunRegistry (issue 442)", () => {
   test("durable idempotency claim survives restart gap-C", () => {
