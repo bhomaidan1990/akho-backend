@@ -141,6 +141,22 @@ describe("LocalDelegationAdapter", () => {
     expect(states).toContain("completed");
   });
 
+  it("fences spawn_task window and cancels external task gap-D", async () => {
+    let current = true;
+    const states: string[] = [];
+    const callTool = vi.fn(async (tool: string) => {
+      if (tool === "spawn_task") { current = false; return { task_id: "ext-fence" }; }
+      return {};
+    });
+    const adapter = new LocalDelegationAdapter(callTool, { onState: (_w, state) => states.push(state) }, { fence: () => current });
+    await expect(adapter.submit("w-fence", { kind: "summarization", prompt: "sum", risk: "low" })).rejects.toThrow("spawn_task window");
+    expect(callTool).toHaveBeenCalledWith("cancel_task", { task_id: "ext-fence" });
+    expect(states).toContain("interrupted");
+    expect(states).not.toContain("completed");
+    const refused = new LocalDelegationAdapter(callTool, {}, { fence: () => false });
+    await expect(refused.submit("w-refused", { kind: "summarization", prompt: "sum", risk: "low" })).rejects.toThrow("before spawn_task");
+  });
+
   it("accepts the plain text task id returned by local-swarm-mcp", async () => {
     const callTool = vi.fn(async (tool: string) => {
       if (tool === "spawn_task") {
