@@ -91,9 +91,6 @@ function validateReferenceSearchPaths(paths: string[] | undefined): string[] {
     throw new Error("Pinned reference includePaths must contain between 1 and 16 entries");
   }
   const normalized = paths.map((value) => {
-    if (!/[\\/]$/.test(value.trim())) {
-      throw new Error("Pinned reference includePaths entries must be directories ending with a separator");
-    }
     const candidate = value.trim().replace(/\\/g, "/").replace(/\/+$/, "");
     if (
       !candidate ||
