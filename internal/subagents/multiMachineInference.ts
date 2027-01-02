@@ -956,7 +956,7 @@ export class MultiMachineInferenceRegistry {
           ? placed
           : [undefined];
         for (const device of candidates) {
-          if (device && (!device.connected || !device.healthy || now - (device.lastHeartbeat ?? device.observedAt) > MAX_AGE_MS || now < (device.lastHeartbeat ?? device.observedAt))) continue;
+          if (device && (!device.connected || !device.healthy || now - (device.lastHeartbeat ?? device.observedAt ?? 0) > MAX_AGE_MS || now < (device.lastHeartbeat ?? device.observedAt ?? 0))) continue;
           if (request.deviceId && device?.id !== request.deviceId) continue;
           if (
             exclude.has(
