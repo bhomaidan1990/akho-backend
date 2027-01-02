@@ -88,7 +88,10 @@ export async function runCapabilityLifecycle<T>(
   ) => {
     const event = { stage, capabilityId, detail };
     events.push(event);
-    input.observe?.(event);
+    try {
+      const observed = input.observe?.(event) as unknown;
+      if (observed instanceof Promise) observed.catch(() => {});
+    } catch {}
   };
   const discovered = await input.discover();
   emit("discover", `${input.kind}:${input.name}`, `${discovered.length} found`);
