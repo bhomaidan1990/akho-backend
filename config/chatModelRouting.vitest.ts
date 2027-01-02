@@ -738,3 +738,43 @@ describe("review fixes stage4 fallback classification", () => {
     )).toThrow(/malformed/);
   });
 });
+
+describe("review2 production planner invocation", () => {
+  it("invokes planner config in its own session and keeps executor config separate", async () => {
+    const plannerCalls: unknown[] = [];
+    const executorCalls: unknown[] = [];
+    const planner = fakeModel({
+      title: "Planner Model", model: "planner", contextLength: 65536,
+      routing: { tier: "strong" },
+      streamChat: async function* (messages: unknown, _signal: unknown, options: unknown) {
+        plannerCalls.push({ messages, options });
+        yield { role: "assistant", content: '{"architectureDecisions":["keep scope"],"constraints":["read only"]}', usage: { promptTokens: 10, completionTokens: 5 } };
+      },
+    });
+    const executor = fakeModel({
+      title: "Executor Model", model: "executor", contextLength: 65536,
+      routing: { tier: "fast" },
+      streamChat: async function* () { executorCalls.push(1); yield { role: "assistant", content: "no" }; },
+    });
+    const { invokePlannerConfig, selectPlannerExecutorRoutingWithApproval } = await import("./chatModelRouting");
+    const routing = await selectPlannerExecutorRoutingWithApproval(
+      fakeConfig([planner, executor], { routing: true }),
+      {
+        plannerSessionId: "planner-session", executorSessionId: "executor-session",
+        plannerPinnedModelKey: "Planner Model", executorPinnedModelKey: "Executor Model",
+        plannerRequirements: plainRequirements, executorRequirements: toolRequirements,
+      },
+      async () => false,
+    );
+    expect(routing.plannerConfig).not.toBe(routing.executorConfig);
+    expect(routing.plannerConfig.selectedModelByRole.chat).toBe(planner);
+    expect(routing.executorConfig.selectedModelByRole.chat).toBe(executor);
+    const invoked = await invokePlannerConfig(routing, { prompt: "plan" });
+    expect(invoked.architectureDecisions).toEqual(["keep scope"]);
+    expect(invoked.constraints).toEqual(["read only"]);
+    expect(invoked.usage).toEqual({ inputTokens: 10, outputTokens: 5 });
+    expect(plannerCalls).toHaveLength(1);
+    expect((plannerCalls[0] as { options: { affinitySessionId: string } }).options.affinitySessionId).toBe("planner-session");
+    expect(executorCalls).toHaveLength(0);
+  });
+});

@@ -14,6 +14,7 @@ import {
   ApprovalState,
   assessVerificationFailure,
   decideApproval,
+  RepairHistoryEntry,
   RepairReplanState,
   replanApprovalPrompt,
   validateReplanProposal,
@@ -84,13 +85,23 @@ import {
 import { capacitySnapshotForModel } from "../../config/capacityTelemetry";
 import {
   cloudApprovalPrompt,
+  invokePlannerConfig,
   modelOrigin,
+  selectPlannerExecutorRoutingWithApproval,
   selectRoutedChatConfigWithApproval,
+  type PlannerExecutorRouting,
 } from "../../config/chatModelRouting";
+import { PlanExecutionService as ModulePlanExecutionService } from "../../modules/orchestration/planAct";
+import {
+  createMemoryArtifactStore,
+  issueDelegationGrant,
+} from "../../modules/orchestration/workerIsolation";
 import { asyncRunRegistry, AsyncRunRef, claimDispatch, durableClaimKey, resolveDispatchClaim } from "../../subagents/registry";
 import {
   activeWorkerToolNames,
   createWorkerToolExecutor,
+  isOutsideWorkspacePath,
+  resolvesInsideWorkspace,
   workerToolDefinitions,
 } from "../../subagents/toolExecutor";
 
@@ -1693,6 +1704,11 @@ async function delegatePlanImplInner(
   const configuredWorkerLimit = clampMaxWorkers(explicitWorkerLimit);
   const perRunWorkerLimit = parallelEnabled ? configuredWorkerLimit : 1;
   const taskAssignments = new Map<string, PhaseASubtaskModelAssignment>();
+  let plannerRouting: PlannerExecutorRouting | undefined;
+  let plannerError: Error | undefined;
+  let plannerDecisions: string[] = [];
+  let plannerConstraints: string[] = [];
+  let plannerUsage: { inputTokens?: number; outputTokens?: number } = {};
 
   const approvalResults = new Map<string, boolean>();
   let approvalQueue: Promise<void> = Promise.resolve();
@@ -1729,6 +1745,67 @@ async function delegatePlanImplInner(
     );
     return decision;
   };
+
+  if (
+    extras.config.experimental?.enableModelRouting === true &&
+    !autoFleet
+  ) {
+    try {
+      plannerRouting = await selectPlannerExecutorRoutingWithApproval(
+        extras.config,
+        {
+          plannerSessionId: `${extras.sessionId ?? "session"}:planner:${runId}:v${planVersion}`,
+          executorSessionId: `${extras.sessionId ?? "session"}:executor:${runId}:v${planVersion}`,
+          plannerPinnedModelKey: extras.modelKey,
+          executorPinnedModelKey: extras.modelKey,
+          plannerRequirements: {
+            requiresTools: false,
+            requiresVision: false,
+            estimatedInputTokens: Math.max(
+              1,
+              Math.ceil(JSON.stringify(validation.plan).length / 4),
+            ),
+            outputReserveTokens: 1024,
+            taskType: "complex",
+          },
+          executorRequirements: {
+            requiresTools: true,
+            requiresVision: validation.plan.subtasks.some(
+              (task) => task.requiresVision,
+            ),
+            estimatedInputTokens: Math.max(
+              1,
+              ...validation.plan.subtasks.map((task) =>
+                Math.ceil(
+                  (task.objective.length + (task.context?.length ?? 0)) / 4,
+                ),
+              ),
+            ),
+            outputReserveTokens: WORKER_MAX_OUTPUT_TOKENS,
+            taskType: "standard",
+          },
+          minContextTokens: workerMinContextTokens(extras.config),
+        },
+        requestCloudApproval,
+      );
+      const invoked = await invokePlannerConfig(plannerRouting, {
+        signal: extras.abortSignal,
+        prompt: [
+          "You are the planner for an approved decomposition plan. Do not expand scope, add tasks, or change the objective.",
+          `Objective: ${validation.plan.objective}`,
+          `Subtasks: ${JSON.stringify(validation.plan.subtasks.map((task) => ({ id: task.id, objective: task.objective, dependencies: task.dependencies, files: task.files ?? [], acceptanceCriteria: task.acceptanceCriteria })))}`,
+          'Return JSON only: {"architectureDecisions":["..."],"constraints":["..."]}',
+        ].join("\n"),
+      });
+      plannerDecisions = invoked.architectureDecisions;
+      plannerConstraints = invoked.constraints;
+      plannerUsage = invoked.usage;
+    } catch (error) {
+      plannerError =
+        error instanceof Error ? error : new Error(String(error));
+      plannerRouting = undefined;
+    }
+  }
 
   const resolveTaskAssignment = async (
     task: (typeof validation.plan.subtasks)[number],
@@ -1817,6 +1894,8 @@ async function delegatePlanImplInner(
       if (!llm) {
         throw new Error(PLACEMENT_BLOCKED_REASON);
       }
+    } else if (plannerRouting) {
+      llm = plannerRouting.executorConfig.selectedModelByRole.chat;
     } else {
       const selection = await selectRoutedChatConfigWithApproval(
         extras.config,
@@ -2321,7 +2400,8 @@ async function delegatePlanImplInner(
   const resolveLocalSwarmCallTool = () =>
     findLocalSwarmToolCaller(localWorkspaceDirs);
   const nativeRunner = createPhaseASubtaskRunner({
-    llm: extras.llm,
+    llm:
+      plannerRouting?.executorConfig.selectedModelByRole.chat ?? extras.llm,
     modelForSubtask: (task) => taskAssignments.get(task.id),
     executeTool: createWorkerToolExecutor(extras),
     sessionId: extras.sessionId,
@@ -2397,7 +2477,8 @@ async function delegatePlanImplInner(
   let result: Awaited<ReturnType<typeof planActCaller.submit>["promise"]>;
   let executionError: string | undefined;
   try {
-    result = await planActCaller.submit({
+    if (plannerError) throw plannerError;
+    const submitInput = {
     planInput: validation.plan,
     validationOptions,
     runSubtask: runner,
@@ -2412,7 +2493,7 @@ async function delegatePlanImplInner(
         extras.config.experimental?.workerCapacity?.globalConcurrencyLimit,
       globalManager: globalAdmissionManager,
       leaseMs: extras.config.experimental?.workerCapacity?.leaseMs,
-      prepareRequirementsFor: async (task, records) => {
+      prepareRequirementsFor: async (task: (typeof validation.plan.subtasks)[number], records: ReadonlyMap<string, SubtaskExecutionRecord>) => {
         if (
           findLocalSwarmEndpoint(localWorkspaceDirs)?.backend &&
           isLocalDelegationEligible(task, task.context ?? "")
@@ -2439,7 +2520,7 @@ async function delegatePlanImplInner(
       },
     },
     parentSignal: extras.abortSignal,
-    onRepairHistory: (entry) => {
+    onRepairHistory: (entry: RepairHistoryEntry) => {
       // Persist repair provenance before the UI is notified.
       if (journal && !journalError) {
         try {
@@ -2453,10 +2534,10 @@ async function delegatePlanImplInner(
       }
       repairReplan.repairAttempts = repairReplan.history.length;
     },
-    onState: (next) => {
+    onState: (next: SubtaskExecutionRecord[]) => {
       records = next;
       repairReplan.repairAttempts = next.reduce(
-        (sum, record) => sum + record.repairTurns,
+        (sum: number, record: SubtaskExecutionRecord) => sum + record.repairTurns,
         0,
       );
       const blockedRecord = next.find(
@@ -2467,7 +2548,69 @@ async function delegatePlanImplInner(
       }
       emit();
     },
-    }).promise;
+    };
+    result = await (
+      plannerRouting
+        ? new ModulePlanExecutionService({ journal }).submit({
+            ...submitInput,
+            plannerExecutor: {
+              planner: plannerRouting.planner,
+              executor: plannerRouting.executor,
+              architectureDecisions: plannerDecisions,
+              constraints: plannerConstraints,
+              plannerUsage,
+              plannerConfig: plannerRouting.plannerConfig,
+              executorConfig: plannerRouting.executorConfig,
+              minContextTokens: workerMinContextTokens(extras.config),
+              outputReserveTokens: WORKER_MAX_OUTPUT_TOKENS,
+            },
+            isolation: {
+              delegation: issueDelegationGrant({
+                sessionId: extras.sessionId ?? "",
+                capability: "delegate",
+                capabilities: ["delegate"],
+                maxDepth: 1,
+              }),
+              workspacePolicy: {
+                authorize: (target: string) => {
+                  if (
+                    isOutsideWorkspacePath(target) ||
+                    !resolvesInsideWorkspace(target, localWorkspaceDirs)
+                  )
+                    throw new Error(
+                      `Worker file access denied: ${target} is outside the workspace`,
+                    );
+                  return target;
+                },
+              },
+              artifactStore: createMemoryArtifactStore(),
+            },
+            replan: {
+              maxReplans: 2,
+              propose: async ({ stall, records: priorRecords, nextPlanVersion }) => {
+                const invoked = await invokePlannerConfig(plannerRouting!, {
+                  signal: extras.abortSignal,
+                  maxTokens: 4096,
+                  prompt: [
+                    "You are the planner replanning a stalled approved decomposition. Return a revised task graph for the remaining work only. Do not change the objective, do not redispatch completed tasks, do not add write tasks.",
+                    `Objective: ${validation.plan.objective}`,
+                    `Stall signals: ${JSON.stringify(stall.signals)}`,
+                    `Records: ${JSON.stringify(priorRecords.map((record) => ({ id: record.id, status: record.status, summary: record.result?.summary, blockers: record.result?.blockers })))}`,
+                    `Next plan version: ${nextPlanVersion}`,
+                    'Return JSON only, a decomposition plan: {"schemaVersion":1,"objective":"...","subtasks":[{"id":"...","objective":"...","acceptanceCriteria":["..."],"dependencies":[],"requiredReadCapabilities":["read_file"],"files":["..."],"risk":"low","budget":{"contextTokens":8000,"toolCalls":8,"timeSeconds":300}}]}',
+                  ].join("\n"),
+                });
+                const start = invoked.text.indexOf("{");
+                const end = invoked.text.lastIndexOf("}");
+                if (start < 0 || end <= start)
+                  throw new Error("Planner replan returned no JSON task graph");
+                const parsed = JSON.parse(invoked.text.slice(start, end + 1)) as Record<string, unknown>;
+                return parsed.plan ?? parsed;
+              },
+            },
+          })
+        : planActCaller.submit(submitInput)
+    ).promise;
   } catch (error) {
     const executionMessage = (
       error instanceof Error ? error.message : String(error)
@@ -2543,7 +2686,7 @@ async function delegatePlanImplInner(
             0,
           ),
           repairTurns: records.reduce(
-            (sum, record) => sum + record.repairTurns,
+            (sum: number, record: SubtaskExecutionRecord) => sum + record.repairTurns,
             0,
           ),
         },

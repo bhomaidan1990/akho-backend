@@ -53,7 +53,7 @@ import {
   SubagentOrchestrator,
   WorkerToolExecutor,
 } from "./orchestrator";
-import { activeWorkerToolNames, workerToolDefinitions } from "./toolExecutor";
+import { activeWorkerToolNames, guardWorkerPacketScope, workerToolDefinitions } from "./toolExecutor";
 
 /**
  * Sequential read-only decomposition execution (issue #17, M2.S3).
@@ -75,6 +75,13 @@ export interface SubtaskRunOutcome {
   worker?: WorkerSnapshot;
 }
 
+export interface WorkerFileAccessBoundary {
+  kind: "read" | "write";
+  filesInScope: readonly string[];
+  scopeHash: string;
+  authorize(intent: "read" | "write" | "list" | "delete", path: string): string;
+}
+
 export type SubtaskRunner = (args: {
   subtask: DecompositionSubtask;
   prompt: string;
@@ -82,7 +89,9 @@ export type SubtaskRunner = (args: {
   attemptId?: string;
   fence?: () => boolean;
   repair?: { errors: string[] };
-  stallFeed?: string;
+  executorConfig?: unknown;
+  executorSessionId?: string;
+  fileAccess?: WorkerFileAccessBoundary;
   signal: AbortSignal;
   envelope?: TaskEnvelope;
   onWorkerSnapshot?: (worker: WorkerSnapshot) => void;
@@ -1197,7 +1206,7 @@ export function createPhaseASubtaskRunner(deps: {
   minContextTokens?: number;
   onWorkerSnapshot?: (worker: WorkerSnapshot) => void;
 }): SubtaskRunner {
-  return async ({ subtask, prompt, attempt, attemptId, fence, signal, onWorkerSnapshot, onHeartbeat }) => {
+  return async ({ subtask, prompt, attempt, attemptId, fence, signal, fileAccess, onWorkerSnapshot, onHeartbeat }) => {
     let lastProgress = "";
     const assignment = deps.modelForSubtask?.(subtask);
     const workerLlm = assignment?.llm ?? deps.llm;
@@ -1212,7 +1221,13 @@ export function createPhaseASubtaskRunner(deps: {
       llm: workerLlm,
       capacitySnapshot: assignment?.capacitySnapshot,
       tools,
-      executeTool: deps.executeTool,
+      executeTool: fileAccess
+        ? async (toolName, toolArgs, toolSignal) => {
+            const blocked = guardWorkerPacketScope(fileAccess, toolName, toolArgs);
+            if (blocked) return blocked;
+            return deps.executeTool(toolName, toolArgs, toolSignal);
+          }
+        : deps.executeTool,
       toolAllowlist: subtask.requiredReadCapabilities.filter((name) =>
         tools.some((tool) => tool.function.name === name),
       ),

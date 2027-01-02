@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 import type { ExecutorPacket } from "../../internal/llm/modelRouter";
 import {
@@ -8,6 +8,12 @@ import {
   type WorkerResult,
   type WorkerResultStatus,
 } from "../../internal/subagents/workerResult";
+import {
+  consumeToolApproval,
+  decidePermission,
+  getSessionToolAuthorization,
+  type ToolApproval,
+} from "../../internal/tools/permissions/permissionModes";
 
 export const EXCLUDED_PARENT_STATE_KEYS = [
   "messages",
@@ -82,19 +88,123 @@ export function filterParentStateForWorker(
 }
 
 export interface DelegationGrant {
+  grantId: string;
+  sessionId: string;
+  toolName: string;
   depth: number;
   maxDepth: number;
   capabilities: readonly string[];
-  viaRegistry: boolean;
+}
+
+const issuedGrants = new WeakSet<object>();
+
+function delegationToolName(capability: string): string {
+  if (capability === "delegate") return "delegate_research";
+  if (capability === "delegate_write") return "delegate_write";
+  return capability;
+}
+
+function centralBasePolicy(sessionId: string, toolName: string) {
+  const authorization = getSessionToolAuthorization(sessionId);
+  if (!authorization)
+    throw new Error(
+      "Delegation denied: no central registry authorization is bound for this session, dispatch fails closed",
+    );
+  if (
+    authorization.effectiveTools &&
+    !authorization.effectiveTools.includes(toolName)
+  )
+    throw new Error(
+      `Delegation denied: ${toolName} is inactive in central tool settings, dispatch fails closed`,
+    );
+  return {
+    authorization,
+    basePolicy:
+      authorization.toolPolicies?.[toolName] ??
+      (toolName === "delegate_research"
+        ? authorization.delegateResearchPolicy
+        : undefined) ??
+      ("allowedWithPermission" as const),
+  };
+}
+
+function registerGrant(grant: DelegationGrant): DelegationGrant {
+  const frozen = Object.freeze({
+    ...grant,
+    capabilities: Object.freeze([...grant.capabilities]),
+  });
+  issuedGrants.add(frozen);
+  return frozen;
+}
+
+export function issueDelegationGrant(input: {
+  sessionId: string;
+  capability?: string;
+  capabilities?: readonly string[];
+  depth?: number;
+  maxDepth?: number;
+  approval?: ToolApproval;
+}): DelegationGrant {
+  const capability = input.capability ?? "delegate";
+  const toolName = delegationToolName(capability);
+  const depth = input.depth ?? 0;
+  const maxDepth = input.maxDepth ?? 1;
+  if (
+    !input.sessionId?.trim() ||
+    !Number.isSafeInteger(depth) ||
+    depth < 0 ||
+    !Number.isSafeInteger(maxDepth) ||
+    maxDepth < 0 ||
+    depth >= maxDepth
+  )
+    throw new Error(
+      "Delegation denied: session, depth, and maxDepth must form a bounded delegation, dispatch fails closed",
+    );
+  const capabilities = input.capabilities ?? [capability];
+  if (!capabilities.includes(capability) || capabilities.length === 0)
+    throw new Error(
+      "Delegation denied: grant capabilities must include the requested capability",
+    );
+  const { authorization, basePolicy } = centralBasePolicy(
+    input.sessionId,
+    toolName,
+  );
+  const decision = decidePermission({
+    mode: authorization.permissionMode,
+    autonomousOptedIn: authorization.autonomousOptedIn,
+    toolName,
+    basePolicy,
+    rules: authorization.permissionRules,
+    readonly: toolName === "delegate_research",
+  });
+  if (decision.policy === "disabled")
+    throw new Error(
+      `Delegation denied: central registry policy disables ${toolName} (${decision.reason}), dispatch fails closed`,
+    );
+  if (
+    decision.policy === "allowedWithPermission" &&
+    !consumeToolApproval(input.approval)
+  )
+    throw new Error(
+      `Delegation denied: central registry policy requires approval for ${toolName} (${decision.reason}), dispatch fails closed`,
+    );
+  return registerGrant({
+    grantId: randomUUID(),
+    sessionId: input.sessionId,
+    toolName,
+    depth,
+    maxDepth,
+    capabilities,
+  });
 }
 
 export function assertDelegationAllowed(
   grant: DelegationGrant | undefined,
   capability: string,
 ): void {
-  if (!grant || grant.viaRegistry !== true)
+  if (!grant || !issuedGrants.has(grant))
     throw new Error(
-      "Delegation denied: explicit authorized delegation through the Akho registry and policy is required, dispatch fails closed",
+      "Delegation denied: grant was not issued by the central registry authorization boundary, dispatch fails closed",
     );
   if (
     !Number.isSafeInteger(grant.depth) ||
@@ -113,6 +223,22 @@ export function assertDelegationAllowed(
     throw new Error(
       `Delegation denied: capability ${capability || "(empty)"} is not in the authorized grant, dispatch fails closed`,
     );
+  const { authorization, basePolicy } = centralBasePolicy(
+    grant.sessionId,
+    grant.toolName,
+  );
+  const decision = decidePermission({
+    mode: authorization.permissionMode,
+    autonomousOptedIn: authorization.autonomousOptedIn,
+    toolName: grant.toolName,
+    basePolicy,
+    rules: authorization.permissionRules,
+    readonly: grant.toolName === "delegate_research",
+  });
+  if (decision.policy === "disabled")
+    throw new Error(
+      `Delegation denied: central registry policy now disables ${grant.toolName} (${decision.reason}), dispatch fails closed`,
+    );
 }
 
 export function childDelegationGrant(
@@ -128,12 +254,14 @@ export function childDelegationGrant(
         `Delegation denied: child capability ${entry} widens the parent grant, dispatch fails closed`,
       );
   }
-  return {
+  return registerGrant({
+    grantId: randomUUID(),
+    sessionId: grant.sessionId,
+    toolName: grant.toolName,
     depth: grant.depth + 1,
     maxDepth: grant.maxDepth,
     capabilities: [...child],
-    viaRegistry: true,
-  };
+  });
 }
 
 const RESULT_STATUSES = new Set<string>([
@@ -331,23 +459,54 @@ export function validateWorkerFileAccess(input: {
     throw new Error(
       "Worker file access denied: packet filesInScope contains an unsafe path",
     );
-  if (
-    scope.length > 0 &&
-    !scope.some(
-      (entry) => relative === entry || relative.startsWith(`${entry}/`),
-    )
-  )
+  if (scope.length === 0)
+    throw new Error(
+      `Worker file access denied: packet filesInScope is empty, ${input.intent} fails closed`,
+    );
+  const inScope = scope.some(
+    (entry) =>
+      relative === entry ||
+      relative.startsWith(`${entry}/`) ||
+      (input.intent === "list" && entry.startsWith(`${relative}/`)),
+  );
+  if (!inScope)
     throw new Error(
       `Worker file access denied: ${relative} is outside the packet filesInScope`,
     );
-  if (
-    scope.length === 0 &&
-    (input.intent === "write" || input.intent === "delete")
-  )
-    throw new Error(
-      "Worker file access denied: write scope is empty in the packet, fails closed",
-    );
   return input.policy.authorize(relative, input.intent);
+}
+
+export interface PacketFileAccess {
+  kind: "read" | "write";
+  filesInScope: readonly string[];
+  scopeHash: string;
+  authorize(intent: "read" | "write" | "list" | "delete", path: string): string;
+}
+
+export function createPacketFileAccess(input: {
+  policy: WorkspacePolicyPort;
+  kind: "read" | "write";
+  filesInScope: readonly string[];
+  scopeHash: string;
+}): PacketFileAccess {
+  if (!input.policy || typeof input.policy.authorize !== "function")
+    throw new Error(
+      "Worker file access denied: workspace policy is required, fails closed",
+    );
+  const filesInScope = Object.freeze([...input.filesInScope]);
+  return Object.freeze({
+    kind: input.kind,
+    filesInScope,
+    scopeHash: input.scopeHash,
+    authorize: (intent: "read" | "write" | "list" | "delete", path: string) =>
+      validateWorkerFileAccess({
+        policy: input.policy,
+        path,
+        intent,
+        kind: input.kind,
+        filesInScope,
+      }),
+  });
 }
 
 export interface ArtifactStorePort {
@@ -464,7 +623,7 @@ export interface WorkerIsolationEnvelope {
   taskId: string;
   scopeHash: string;
   filteredState: Record<string, unknown>;
-  childGrant: DelegationGrant;
+  childGrant: Omit<DelegationGrant, "sessionId" | "toolName">;
 }
 
 export function buildWorkerIsolationEnvelope(input: {
@@ -495,6 +654,11 @@ export function buildWorkerIsolationEnvelope(input: {
       input.parentState,
       input.declaredStateKeys,
     ),
-    childGrant,
+    childGrant: {
+      grantId: childGrant.grantId,
+      depth: childGrant.depth,
+      maxDepth: childGrant.maxDepth,
+      capabilities: childGrant.capabilities,
+    },
   };
 }

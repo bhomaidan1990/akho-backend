@@ -5,6 +5,7 @@ import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { buildExecutorPacket } from "../../internal/llm/modelRouter";
+import { bindSessionToolAuthorization, forgetSessionToolAuthorization } from "../../internal/tools/permissions/permissionModes";
 import { WorkerJournal } from "../../subagents/journal";
 import type { SubtaskRunner } from "../../subagents/sequentialExecutor";
 import { createPlanActCaller, PlanExecutionService } from "./planAct";
@@ -17,10 +18,20 @@ import {
   EXCLUDED_PARENT_STATE_KEYS,
   filterParentStateForWorker,
   isolateWorkerResponse,
+  issueDelegationGrant,
   validateWorkerFileAccess,
 } from "./workerIsolation";
 
 const dirs: string[] = [];
+function issuedGrant(maxDepth = 1, capabilities: string[] = ["delegate", "read_file"], sessionId = "parent-session") {
+  bindSessionToolAuthorization(sessionId, {
+    permissionMode: "autonomous",
+    autonomousOptedIn: true,
+    effectiveTools: ["delegate_research", "delegate_write"],
+    toolPolicies: { delegate_research: "allowedWithoutPermission", delegate_write: "allowedWithoutPermission" },
+  });
+  return issueDelegationGrant({ sessionId, maxDepth, capabilities });
+}
 afterEach(() => {
   for (const dir of dirs.splice(0))
     fs.rmSync(dir, { recursive: true, force: true });
@@ -115,12 +126,7 @@ describe("parent state filtering", () => {
         declaredFact: "scoped fact",
       },
       declaredStateKeys: ["declaredFact"],
-      delegation: {
-        depth: 0,
-        maxDepth: 1,
-        capabilities: ["delegate"],
-        viaRegistry: true,
-      },
+      delegation: issuedGrant(1, ["delegate"]),
     });
     expect(envelope.ledger).toEqual({
       runId: "run-1",
@@ -142,12 +148,7 @@ describe("parent state filtering", () => {
 });
 
 describe("recursive delegation prevention", () => {
-  const grant = {
-    depth: 0,
-    maxDepth: 1,
-    capabilities: ["delegate", "read_file"],
-    viaRegistry: true,
-  };
+  const grant = issuedGrant();
 
   it("worker at maxDepth cannot create a delegation tree", () => {
     const child = childDelegationGrant(grant, "delegate");
@@ -162,7 +163,7 @@ describe("recursive delegation prevention", () => {
 
   it("fails closed without registry authorization or capability", () => {
     expect(() =>
-      assertDelegationAllowed({ ...grant, viaRegistry: false }, "delegate"),
+      assertDelegationAllowed({ ...grant }, "delegate"),
     ).toThrow(/registry/);
     expect(() => assertDelegationAllowed(undefined, "delegate")).toThrow(
       /fails closed/,
@@ -172,13 +173,13 @@ describe("recursive delegation prevention", () => {
     );
     expect(() =>
       assertDelegationAllowed({ ...grant, depth: -1 }, "delegate"),
-    ).toThrow(/non-negative/);
+    ).toThrow(/registry|non-negative/);
   });
 
   it("explicit authorized deeper delegation works, widening does not", () => {
-    const deep = { ...grant, maxDepth: 2 };
+    const deep = issuedGrant(2);
     const child = childDelegationGrant(deep, "delegate", ["delegate"]);
-    expect(child).toMatchObject({ depth: 1, maxDepth: 2, viaRegistry: true });
+    expect(child).toMatchObject({ depth: 1, maxDepth: 2 });
     expect(() =>
       childDelegationGrant(deep, "delegate", ["delegate", "terminal"]),
     ).toThrow(/widens/);
@@ -328,7 +329,7 @@ describe("filesystem permission validation", () => {
         kind: "write",
         filesInScope: [],
       }),
-    ).toThrow(/write scope is empty/);
+    ).toThrow(/filesInScope is empty/);
   });
 
   it("traversal and absolute paths are rejected before the policy", () => {
@@ -477,7 +478,7 @@ describe("planAct packet dispatch consumer", () => {
           declaredFact: "scoped fact",
         },
         declaredStateKeys: ["declaredFact"],
-        delegation: { depth: 0, maxDepth: 1, capabilities: ["delegate"], viaRegistry: true },
+        delegation: issuedGrant(1, ["delegate"]),
         workspacePolicy: { authorize: (target: string) => target },
         artifactStore: store,
         maxInlineChars: 64,
@@ -553,12 +554,7 @@ describe("planAct packet dispatch consumer", () => {
       },
       isolation: {
         workspacePolicy: { authorize: (target: string) => target },
-        delegation: {
-          depth: 1,
-          maxDepth: 1,
-          capabilities: ["delegate"],
-          viaRegistry: true,
-        },
+        delegation: childDelegationGrant(issuedGrant(1, ["delegate"]), "delegate"),
       },
     }).promise;
     expect(calls).toBe(0);
@@ -602,13 +598,113 @@ describe("review fixes stage6 fail-closed", () => {
       }).promise;
     const noGrant = await submit("run-no-grant", { workspacePolicy: { authorize: (target: string) => target } });
     expect(noGrant.records[0].status).not.toBe("completed");
-    const noPolicy = await submit("run-no-policy", { delegation: { depth: 0, maxDepth: 1, capabilities: ["delegate"], viaRegistry: true } });
+    const noPolicy = await submit("run-no-policy", { delegation: issuedGrant(1, ["delegate"]) });
     expect(noPolicy.records[0].status).not.toBe("completed");
     const isolationOnly = await createPlanActCaller(new PlanExecutionService({ journal: new WorkerJournal(path.join(dir, "run-isolation-only")) })).submit({
       planInput, runSubtask: runner, idempotencyKey: "run-isolation-only", runId: "run-isolation-only",
-      isolation: { delegation: { depth: 0, maxDepth: 1, capabilities: ["delegate"], viaRegistry: true }, workspacePolicy: { authorize: (target: string) => target } },
+      isolation: { delegation: issuedGrant(1, ["delegate"]), workspacePolicy: { authorize: (target: string) => target } },
     }).promise;
     expect(isolationOnly.records[0].status).not.toBe("completed");
     expect(calls).toBe(0);
+  });
+});
+
+describe("review2 unforgeable grant and packet tool scope", () => {
+  it("forged or revoked grants fail closed, autonomous issued grant needs no prompt", () => {
+    const grant = issuedGrant(1, ["delegate"], "review2-session");
+    expect(() => assertDelegationAllowed(grant, "delegate")).not.toThrow();
+    expect(() => assertDelegationAllowed({ ...grant }, "delegate")).toThrow(/not issued/);
+    expect(() => assertDelegationAllowed(JSON.parse(JSON.stringify(grant)), "delegate")).toThrow(/not issued/);
+    forgetSessionToolAuthorization("review2-session");
+    expect(() => assertDelegationAllowed(grant, "delegate")).toThrow(/no central registry/);
+    expect(() => issueDelegationGrant({ sessionId: "missing-session" })).toThrow(/no central registry/);
+  });
+
+  it("empty packet scope denies read write list and delete at the tool boundary", async () => {
+    const { createPacketFileAccess } = await import("./workerIsolation");
+    const { guardWorkerPacketScope } = await import("../../subagents/toolExecutor");
+    const access = createPacketFileAccess({
+      policy: { authorize: (target: string) => target },
+      kind: "write",
+      filesInScope: [],
+      scopeHash: "sha256:test",
+    });
+    for (const intent of ["read", "write", "list", "delete"] as const)
+      expect(() => access.authorize(intent, "src/a.ts")).toThrow(/empty/);
+    expect(guardWorkerPacketScope(access, "read_file", { filepath: "src/a.ts" })).toContain("Blocked");
+    expect(guardWorkerPacketScope(access, "ls", { dirPath: "src" })).toContain("Blocked");
+    expect(guardWorkerPacketScope(access, "write_file", { filepath: "src/a.ts" })).toContain("Blocked");
+    expect(guardWorkerPacketScope(access, "delete_file", { filepath: "src/a.ts" })).toContain("Blocked");
+    const scoped = createPacketFileAccess({
+      policy: { authorize: (target: string) => target },
+      kind: "write",
+      filesInScope: ["src/a.ts"],
+      scopeHash: "sha256:test",
+    });
+    expect(guardWorkerPacketScope(scoped, "read_file", { filepath: "src/a.ts" })).toBeUndefined();
+    expect(guardWorkerPacketScope(scoped, "ls", { dirPath: "src" })).toBeUndefined();
+    expect(guardWorkerPacketScope(scoped, "write_file", { filepath: "src/b.ts" })).toContain("outside");
+    expect(guardWorkerPacketScope(scoped, "delete_file", { filepath: "src/a.ts" })).toBeUndefined();
+    expect(guardWorkerPacketScope(scoped, "grep_search", {})).toContain("Blocked");
+  });
+
+  it("write subtask dispatches through isolation and writes only in packet scope", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "worker-write-e2e-"));
+    dirs.push(dir);
+    fs.mkdirSync(path.join(dir, "src"));
+    const identity = (role: "planner" | "executor") => ({
+      role, sessionId: `${role}-session`, modelId: `${role}-model`,
+      origin: "local" as const, contextLength: 65536, toolUse: true, healthy: true,
+    });
+    let calls = 0;
+    const runner: SubtaskRunner = async ({ subtask, attemptId, fileAccess }) => {
+      calls += 1;
+      expect(fileAccess).toBeDefined();
+      expect(() => fileAccess!.authorize("write", "src/outside.ts")).toThrow(/outside/);
+      const target = fileAccess!.authorize("write", "src/a.ts");
+      fs.writeFileSync(path.join(dir, target), "written through packet scope\n");
+      return {
+        result: {
+          taskId: subtask.id, attemptId, schemaVersion: 1 as const, status: "completed" as const,
+          summary: "wrote src/a.ts",
+          findings: [{ claim: "written", evidence: [{ path: "src/a.ts", line: 1, observation: "written through packet scope", verified: true }] }],
+          filesRead: ["src/a.ts"], blockers: [],
+        },
+        usage: { contextTokens: 10, toolCalls: 1, tokens: 5, wallMs: 1 },
+      };
+    };
+    const writeTask = (id: string) => ({
+      id, objective: "Write " + id, acceptanceCriteria: ["file written"], dependencies: [],
+      requiredReadCapabilities: ["read_file"], writeCapabilities: ["edit_file"],
+      kind: "write" as const, mode: "write" as const, files: ["src/a.ts"], risk: "low",
+      budget: { contextTokens: 8000, toolCalls: 8, timeSeconds: 300 },
+    });
+    const result = await createPlanActCaller(
+      new PlanExecutionService({ journal: new WorkerJournal(path.join(dir, "journal")) }),
+    ).submit({
+      planInput: { schemaVersion: 1, objective: "Write e2e", subtasks: [writeTask("w1"), writeTask("w2")] },
+      validationOptions: { allowWriteTasks: true },
+      runSubtask: runner,
+      idempotencyKey: "write-e2e", runId: "run-write-e2e",
+      plannerExecutor: { planner: identity("planner"), executor: identity("executor") },
+      isolation: {
+        delegation: issuedGrant(1, ["delegate"]),
+        workspacePolicy: { authorize: (target: string) => target },
+      },
+    }).promise;
+    expect(calls).toBe(2);
+    expect(fs.readFileSync(path.join(dir, "src/a.ts"), "utf8")).toContain("packet scope");
+    expect(result.records.every((record) => record.status === "completed")).toBe(true);
+    const noIsolation = await createPlanActCaller(
+      new PlanExecutionService({ journal: new WorkerJournal(path.join(dir, "journal2")) }),
+    ).submit({
+      planInput: { schemaVersion: 1, objective: "Write e2e", subtasks: [writeTask("w1"), writeTask("w2")] },
+      validationOptions: { allowWriteTasks: true },
+      runSubtask: runner,
+      idempotencyKey: "write-e2e-denied", runId: "run-write-e2e-denied",
+    }).promise;
+    expect(calls).toBe(2);
+    expect(noIsolation.workersStarted).toBe(0);
+    expect(noIsolation.notice).toContain("mandatory isolation");
   });
 });

@@ -15,7 +15,7 @@ import {
   type PhaseWorkflowInput,
   type PhaseWorkflowResult,
 } from "./phaseWorkflow";
-import { runPhaseWorkflow } from "./phaseWorkflowEntrypoint";
+import { PHASE_WORKFLOW_PRODUCTION_ADOPTION, runPhaseWorkflow } from "./phaseWorkflowEntrypoint";
 import { PlanExecutionService } from "./planAct";
 
 const dirs: string[] = [];
@@ -274,5 +274,14 @@ describe("native-only phase workflow", () => {
     const deps = { ...pkg.dependencies, ...pkg.devDependencies };
     expect(Object.keys(deps).filter((name) => name.includes("langchain") || name.includes("langgraph"))).toEqual([]);
     expect(fs.existsSync(path.join(process.cwd(), "modules/orchestration/langgraphSpike.ts"))).toBe(false);
+  });
+});
+
+
+describe("review2 production adoption decision", () => {
+  it("is native-only and explicitly not wired without a production consumer", () => {
+    expect(PHASE_WORKFLOW_PRODUCTION_ADOPTION.status).toBe("not-wired");
+    expect(PHASE_WORKFLOW_PRODUCTION_ADOPTION.engine).toBe("native-only");
+    expect(PHASE_WORKFLOW_PRODUCTION_ADOPTION.reason).toContain("No production consumer");
   });
 });

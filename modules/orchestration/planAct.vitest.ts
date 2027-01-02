@@ -6,6 +6,8 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { WorkerJournal } from "../../subagents/journal";
 import type { SubtaskRunner } from "../../subagents/sequentialExecutor";
+import { bindSessionToolAuthorization } from "../../internal/tools/permissions/permissionModes";
+import { issueDelegationGrant } from "./workerIsolation";
 import {
   createPlanActCaller,
   executePlanAct,
@@ -110,10 +112,10 @@ function decompositionPlan() {
 }
 
 function recordingRunner(journal?: WorkerJournal) {
-  const calls: Array<{ id: string; prompt: string }> = [];
+  const calls: Array<{ id: string; prompt: string; executorConfig?: unknown; executorSessionId?: string }> = [];
   const runningPersisted: boolean[] = [];
-  const runner: SubtaskRunner = async ({ subtask, prompt, attemptId }) => {
-    calls.push({ id: subtask.id, prompt });
+  const runner: SubtaskRunner = async ({ subtask, prompt, attemptId, executorConfig, executorSessionId }) => {
+    calls.push({ id: subtask.id, prompt, executorConfig, executorSessionId });
     if (journal) {
       runningPersisted.push(
         journal
@@ -363,7 +365,15 @@ describe("planner executor packet consumer", () => {
         : undefined,
   });
   const isolation = () => ({
-    delegation: { depth: 0, maxDepth: 1, capabilities: ["delegate"], viaRegistry: true },
+    delegation: (() => {
+      bindSessionToolAuthorization("parent-session", {
+        permissionMode: "autonomous",
+        autonomousOptedIn: true,
+        effectiveTools: ["delegate_research"],
+        toolPolicies: { delegate_research: "allowedWithoutPermission" },
+      });
+      return issueDelegationGrant({ sessionId: "parent-session", capabilities: ["delegate"] });
+    })(),
     workspacePolicy: { authorize: (target: string) => target },
   });
   const routing = (executorModel = "executor-model") => ({
@@ -371,6 +381,8 @@ describe("planner executor packet consumer", () => {
     executor: identity("executor", executorModel),
     architectureDecisions: ["reuse existing routing"],
     plannerUsage: { inputTokens: 1000000, outputTokens: 0 },
+    plannerConfig: { selectedModelByRole: { chat: "planner-config-model" } },
+    executorConfig: { selectedModelByRole: { chat: "executor-config-model" } },
   });
 
   it("executor receives packet only, records carry identity, accounting stays separate", async () => {
@@ -389,6 +401,10 @@ describe("planner executor packet consumer", () => {
     });
     const result = await submission.promise;
     expect(calls.map((call) => call.id)).toEqual(["a", "b", "c"]);
+    for (const call of calls) {
+      expect(call.executorConfig).toEqual({ selectedModelByRole: { chat: "executor-config-model" } });
+      expect(call.executorSessionId).toBe("executor-session");
+    }
     for (const call of calls) {
       expect(call.prompt).toContain("Executor packet (approved scope");
       expect(call.prompt).toContain('"approvedObjective":"Trace plan act"');
