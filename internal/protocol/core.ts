@@ -539,6 +539,7 @@ export type ToCoreFromIdeOrWebviewProtocol = {
         seq: number;
         runId: string;
         workerId?: string;
+        attemptId?: string;
         attempt: number;
         type: string;
         ts: number;
@@ -555,6 +556,7 @@ export type ToCoreFromIdeOrWebviewProtocol = {
           createdAt: number;
           workers: {
             workerId: string;
+            attemptId?: string;
             title: string;
             status: string;
             applyState?: string;

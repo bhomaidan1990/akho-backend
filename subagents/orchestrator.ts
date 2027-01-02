@@ -7,6 +7,8 @@ import {
   allocateWorkerFleetContext,
   capTotalResults,
   clampMaxWorkers,
+  deriveAttemptId,
+  stampWorkerAttempt,
   emptyWorkerResult,
   extractJsonObject,
   normalizeProseWorkerResult,
@@ -171,6 +173,8 @@ export interface OrchestratorDeps {
    */
   journal?: WorkerJournal;
   attempt?: number;
+  attemptId?: string;
+  fence?: () => boolean;
   /** Caller-owned run id, so sequential plan rows can cancel workers. */
   runId?: string;
 }
@@ -1206,9 +1210,13 @@ export class SubagentOrchestrator {
 
   private emit(snapshot: WorkerRunSnapshot): void {
     for (const worker of snapshot.workers) {
+      stampWorkerAttempt(worker, snapshot.runId, this.deps.attempt ?? worker.attempt ?? 1, this.deps.attemptId);
+    }
+    for (const worker of snapshot.workers) {
       if (!worker.fleet) continue;
       worker.fleet = workerFleetProvenance({
         agentId: worker.fleet.agentId,
+        attemptId: worker.attemptId,
         task: worker.fleet.task,
         status: worker.status,
         machine: worker.fleet.machine,
@@ -1246,6 +1254,8 @@ export class SubagentOrchestrator {
           payload: {
             workers: snapshot.workers.map((worker) => ({
               workerId: worker.workerId,
+              attemptId: worker.attemptId,
+              attempt: worker.attempt,
               title: worker.title,
               status: worker.status,
               applyState: worker.applyState,
@@ -1461,6 +1471,9 @@ export class SubagentOrchestrator {
         );
         return {
           workerId,
+          attempt: this.deps.attempt ?? 1,
+          attemptId: this.deps.attemptId ?? deriveAttemptId(runId, workerId, this.deps.attempt ?? 1),
+          runId,
           title: task.title.slice(0, 80) || `Worker ${index + 1}`,
           status: "queued" as WorkerStatus,
           modelTitle: llm.title ?? llm.model,

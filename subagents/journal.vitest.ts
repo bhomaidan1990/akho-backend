@@ -989,3 +989,17 @@ describe("conflict outcome retention (issue #26)", () => {
     expect(journal.canPrune()).toBe(true);
   });
 });
+
+describe("attempt identity (issue #45)", () => {
+  test("journal replay preserves attemptId and repair attempt differs", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "worker-journal-"));
+    const journal = new WorkerJournal(dir);
+    const first = journal.append({ runId: "r1", workerId: "w1", attempt: 1, type: "worker_state", payload: { status: "running", workers: [{ workerId: "w1", status: "running", title: "t" }] } });
+    const repair = journal.append({ runId: "r1", workerId: "w1", attempt: 2, type: "worker_state", payload: { status: "running" } });
+    expect(first.attemptId).toBeTruthy();
+    expect(repair.attemptId).not.toBe(first.attemptId);
+    const replayed = new WorkerJournal(dir).replay(0).events;
+    expect(replayed.map((e) => e.attemptId)).toEqual([first.attemptId, repair.attemptId]);
+    expect(reconcileJournal(new WorkerJournal(dir))[0].workers[0].attemptId).toBe(first.attemptId);
+  });
+});

@@ -1,7 +1,7 @@
 import type { WorkerRunSnapshot } from "../internal/subagents/workerResult";
 import { describe, expect, test } from "vitest";
 
-import { AsyncRunRegistry } from "./registry";
+import { AsyncRunRef, AsyncRunRegistry } from "./registry";
 
 function snapshot(status: string): WorkerRunSnapshot {
   return {
@@ -585,5 +585,33 @@ describe("AsyncRunRegistry issue 15 lifecycle gaps", () => {
     const listed = registry.list();
     listed[0].workerIds.push("evil2");
     expect(registry.inspect(ref.runRef)?.ref.workerIds).toEqual(["w1"]);
+  });
+});
+
+describe("attempt identity (issue #45)", () => {
+  test("duplicate launch same attemptId, retry distinct for same task", async () => {
+    const registry = new AsyncRunRegistry();
+    let starts = 0;
+    const launchAttempt = (attempt: number, runId: string): AsyncRunRef => registry.launch({
+      idempotencyKey: attempt === 1 ? "dup-key" : undefined,
+      workerIds: ["w1"], attempt,
+      start: async () => { starts++; return { ...snapshot("failed"), runId }; },
+      cancelWorker: () => true,
+      relaunch: () => launchAttempt(2, "run-2"),
+    });
+    const first = launchAttempt(1, "run-1");
+    await registry.promiseFor(first.runRef);
+    const duplicate = launchAttempt(1, "run-1");
+    expect(duplicate.duplicate).toBe(true);
+    expect(duplicate.attemptIds.w1).toBeTruthy();
+    expect(duplicate.attemptIds.w1).toBe(registry.inspect(first.runRef)?.ref.attemptIds.w1);
+    expect(registry.inspect(first.runRef)?.snapshot?.workers[0].attemptId).toBe(duplicate.attemptIds.w1);
+    const retry = registry.retry(first.runRef);
+    await registry.promiseFor(retry!.runRef);
+    const retryRef = registry.inspect(retry!.runRef)?.ref;
+    expect(retryRef?.attempt).toBe(2);
+    expect(retryRef?.attemptIds.w1).toBeTruthy();
+    expect(retryRef?.attemptIds.w1).not.toBe(duplicate.attemptIds.w1);
+    expect(starts).toBe(2);
   });
 });

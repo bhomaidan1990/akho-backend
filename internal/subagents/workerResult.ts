@@ -16,6 +16,49 @@ import { CheckOutcome, CheckRecord, parseCheckRecords } from "./verification";
 
 export const WORKER_RESULT_SCHEMA_VERSION = 1;
 
+export function deriveAttemptId(runId: string, workerId: string, attempt: number): string {
+  return `attempt:${encodeURIComponent(runId)}:${encodeURIComponent(workerId)}:${Math.max(1, Math.floor(attempt) || 1)}`;
+}
+
+export function deriveRepairAttemptId(runId: string, workerId: string, attempt: number, repairTurn: number): string {
+  const turn = Math.max(0, Math.floor(repairTurn) || 0);
+  const base = deriveAttemptId(runId, workerId, attempt);
+  return turn > 0 ? `${base}:repair:${turn}` : base;
+}
+
+export function parseAttemptId(attemptId: string | undefined): { runId: string; workerId: string; attempt: number; repairTurn: number } | undefined {
+  const match = /^attempt:([^:]+):([^:]+):(\d+)(?::repair:(\d+))?$/.exec(attemptId ?? "");
+  if (!match) return undefined;
+  try {
+    const parsed = { runId: decodeURIComponent(match[1]), workerId: decodeURIComponent(match[2]), attempt: Number(match[3]), repairTurn: Number(match[4] ?? 0) };
+    if (!parsed.runId || !parsed.workerId || parsed.attempt < 1 || (match[4] !== undefined && parsed.repairTurn < 1)) return undefined;
+    if (deriveRepairAttemptId(parsed.runId, parsed.workerId, parsed.attempt, parsed.repairTurn) !== attemptId) return undefined;
+    return parsed;
+  } catch { return undefined; }
+}
+
+export function stampWorkerAttempt<T extends { workerId: string; attempt?: number; attemptId?: string; runId?: string; result?: unknown; fleet?: WorkerFleetProvenance }>(worker: T, runId: string, attempt: number, attemptId?: string): T {
+  const targetAttempt = Math.max(1, Math.floor(attempt) || 1);
+  const candidate = attemptId ?? worker.attemptId;
+  const parsed = parseAttemptId(candidate);
+  const stale = candidate !== undefined && (!parsed || parsed.runId !== runId || parsed.workerId !== worker.workerId || parsed.attempt !== targetAttempt);
+  if (stale) return worker;
+  const expectedId = candidate ?? deriveAttemptId(runId, worker.workerId, targetAttempt);
+  const existing = worker.result && typeof worker.result === "object" ? worker.result as { taskId?: string; attemptId?: string; provenance?: { attemptId?: string } } : undefined;
+  if ((existing?.taskId && existing.taskId !== worker.workerId) || (existing?.attemptId && existing.attemptId !== expectedId) || (existing?.provenance?.attemptId && existing.provenance.attemptId !== expectedId) || (worker.fleet?.attemptId && worker.fleet.attemptId !== expectedId)) return worker;
+  worker.attempt = targetAttempt;
+  worker.attemptId = candidate ?? deriveAttemptId(runId, worker.workerId, worker.attempt);
+  worker.runId = runId;
+  if (worker.result && typeof worker.result === "object") {
+    const result = worker.result as { taskId?: string; attemptId?: string; provenance?: { attemptId?: string } };
+    if (!result.taskId) result.taskId = worker.workerId;
+    if (!result.attemptId) result.attemptId = worker.attemptId;
+    if (result.provenance && !result.provenance.attemptId) result.provenance.attemptId = worker.attemptId;
+  }
+  if (worker.fleet && !worker.fleet.attemptId) worker.fleet = { ...worker.fleet, attemptId: worker.attemptId };
+  return worker;
+}
+
 export const workerStatusSchema = z.enum([
   "queued",
   "running",
@@ -149,6 +192,7 @@ export const workerResultSchema = z.object({
   provenance: z
     .object({
       source: z.literal("local-swarm-mcp"),
+      attemptId: z.string().min(1).max(512).optional(),
       externalTaskId: z.string().min(1).max(200).optional(),
       kind: z.string().min(1).max(80),
       endpointId: z.string().min(1).max(300).optional(),
@@ -1134,6 +1178,7 @@ export function normalizeWorkerFleetContext(
 
 export interface WorkerFleetProvenance {
   agentId: string;
+  attemptId?: string;
   machine: string;
   origin: "local" | "ssh" | "remote" | "cloud" | "unknown";
   endpointId?: string;
@@ -1152,6 +1197,7 @@ export interface WorkerFleetProvenance {
 
 export function workerFleetProvenance(args: {
   agentId: string;
+  attemptId?: string;
   task: string;
   status: WorkerStatus;
   machine?: string;
@@ -1183,6 +1229,7 @@ export function workerFleetProvenance(args: {
   );
   return {
     agentId,
+    ...(bounded(args.attemptId, 512) ? { attemptId: bounded(args.attemptId, 512) } : {}),
     machine,
     origin: args.origin,
     ...(bounded(args.endpointId, 512)
@@ -1280,6 +1327,7 @@ export function normalizeFleetBlocker(value: unknown): FleetBlocker | undefined 
 
 export interface WorkerSnapshot {
   workerId: string;
+  attemptId?: string;
   /** Execution attempt, 1-based. Retry creates a new attempt (442). */
   attempt?: number;
   /** Owning run for this worker when a snapshot merges parallel runs. */
@@ -1398,6 +1446,7 @@ export interface WorkerRunSnapshot {
 
 export const workerSnapshotSchema = z.object({
   workerId: z.string(),
+  attemptId: z.string().min(1).max(512).optional(),
   attempt: z.number().int().min(1).optional(),
   runId: z.string().optional(),
   subtaskId: z.string().optional(),
@@ -1441,6 +1490,7 @@ export const workerSnapshotSchema = z.object({
   fleet: z
     .object({
       agentId: z.string().min(1).max(128),
+      attemptId: z.string().min(1).max(512).optional(),
       machine: z.string().min(1).max(128),
       origin: z.enum(["local", "ssh", "remote", "cloud", "unknown"]),
       endpointId: z.string().min(1).max(512).optional(),

@@ -19,6 +19,7 @@ import {
 } from "../internal/context/mcp/mcpPresets";
 import {
   allocateWorkerFleetContext,
+  deriveAttemptId,
   emptyWorkerResult,
   workerFleetProvenance,
   WorkerResult,
@@ -275,7 +276,7 @@ export async function recoverLocalDelegations(deps: {
     if (!event.workerId || event.payload?.provenance !== "local-swarm-mcp") {
       continue;
     }
-    const key = `${event.runId}:${event.attempt}:${event.workerId}`;
+    const key = event.attemptId ?? deriveAttemptId(event.runId, event.workerId, event.attempt);
     if (event.type === "worker_result") settled.add(key);
     if (event.type === "worker_state" && event.payload.unsubmitted) {
       uncertain.delete(key);
@@ -565,11 +566,10 @@ function durableDelegationState(
   let modelId: string | undefined;
   let hasClaim = false;
   let terminal = false;
+  const attemptId = deriveAttemptId(runId, workerId, attempt);
   for (const event of journal.readAll()) {
     if (
-      event.runId !== runId ||
-      event.workerId !== workerId ||
-      event.attempt !== attempt ||
+      (event.attemptId ?? deriveAttemptId(event.runId, event.workerId ?? "", event.attempt)) !== attemptId ||
       event.payload?.provenance !== "local-swarm-mcp"
     ) {
       continue;
@@ -606,6 +606,7 @@ function durableDelegationState(
     }
   }
   return {
+    attemptId,
     externalTaskId,
     endpointId,
     deviceId,
@@ -615,6 +616,21 @@ function durableDelegationState(
     claimSeq,
     uncertain: !externalTaskId && hasClaim && !terminal,
   };
+}
+
+export function lookupDelegationByAttemptId(
+  journal: WorkerJournal | undefined,
+  attemptId: string,
+): DelegationDurableState | undefined {
+  if (!journal?.readAll) return undefined;
+  let found: DelegationDurableState | undefined;
+  for (const event of journal.readAll()) {
+    const id = event.attemptId ?? (event.workerId ? deriveAttemptId(event.runId, event.workerId, event.attempt) : undefined);
+    if (id !== attemptId || event.payload?.provenance !== "local-swarm-mcp") continue;
+    found = { ...found, attemptId, externalTaskId: typeof event.payload.externalTaskId === "string" ? event.payload.externalTaskId : found?.externalTaskId, endpointId: typeof event.payload.endpointId === "string" ? event.payload.endpointId : found?.endpointId, deviceId: typeof event.payload.deviceId === "string" ? event.payload.deviceId : found?.deviceId, instanceId: typeof event.payload.instanceId === "string" ? event.payload.instanceId : found?.instanceId, modelId: typeof event.payload.modelId === "string" ? event.payload.modelId : found?.modelId, uncertain: !event.payload.externalTaskId && typeof event.payload.submissionClaim === "string" ? true : found?.uncertain };
+    if (event.payload.externalTaskId) found.uncertain = false;
+  }
+  return found;
 }
 
 function claimDelegationSubmission(
@@ -630,12 +646,14 @@ function claimDelegationSubmission(
   const claim = journal.append({
     runId,
     workerId,
+    attemptId: deriveAttemptId(runId, workerId, attempt),
     attempt,
     type: "worker_state",
     payload: {
       status: "pending",
       provenance: "local-swarm-mcp",
-      submissionClaim: `${runId}:${attempt}:${workerId}`,
+      attemptId: deriveAttemptId(runId, workerId, attempt),
+      submissionClaim: deriveAttemptId(runId, workerId, attempt),
       endpointId: endpoint?.endpointId,
       deviceId: endpoint?.deviceId,
       instanceId: endpoint?.instanceId,
@@ -686,6 +704,7 @@ export function createLocalDelegationSubtaskRunner(deps: {
           ["Delegated endpoint unavailable for existing or uncertain submission."],
           {
             source: "local-swarm-mcp",
+            attemptId: deriveAttemptId(deps.runId, args.subtask.id, args.attempt),
             externalTaskId: prior.externalTaskId,
             kind: request.kind,
             endpointId: prior.endpointId,
@@ -695,7 +714,7 @@ export function createLocalDelegationSubtaskRunner(deps: {
           },
         );
         const worker: WorkerSnapshot = {
-          workerId: args.subtask.id, subtaskId: args.subtask.id, attempt: args.attempt,
+          workerId: args.subtask.id, subtaskId: args.subtask.id, attemptId: deriveAttemptId(deps.runId, args.subtask.id, args.attempt), attempt: args.attempt,
           runId: deps.runId, title: args.subtask.objective.slice(0, 80), status: "blocked",
           modelTitle: prior.endpointId ?? "local-swarm-mcp", modelLocation: "local",
           startedAt: Date.now(), endedAt: Date.now(), elapsedMs: 0, tokensUsed: 0,
@@ -735,6 +754,7 @@ export function createLocalDelegationSubtaskRunner(deps: {
 
     const startedAt = Date.now();
     const workerId = args.subtask.id;
+    const attemptId = deriveAttemptId(deps.runId, workerId, args.attempt);
     let endpoint: LocalSwarmEndpoint = probe;
     const workerSessionId = `worker:${encodeURIComponent(deps.runId)}:${encodeURIComponent(workerId)}:${args.attempt}`;
     const contextFor = (selected: LocalSwarmEndpoint) => {
@@ -789,6 +809,7 @@ export function createLocalDelegationSubtaskRunner(deps: {
     ): WorkerSnapshot => ({
       workerId,
       subtaskId: workerId,
+      attemptId,
       attempt: args.attempt,
       runId: deps.runId,
       title: args.subtask.objective.slice(0, 80),
@@ -829,9 +850,9 @@ export function createLocalDelegationSubtaskRunner(deps: {
       const adapter = new LocalDelegationAdapter(selected.callTool, {
         onExternalId: (_worker, externalTaskId) => {
           deps.journal?.append({
-            runId: deps.runId, workerId, attempt: args.attempt, type: "worker_state",
+            runId: deps.runId, workerId, attemptId, attempt: args.attempt, type: "worker_state",
             payload: {
-              status: "running", provenance: "local-swarm-mcp",
+              status: "running", provenance: "local-swarm-mcp", attemptId,
               endpointId: selected.endpointId, deviceId: selected.deviceId,
               instanceId: selected.instanceId, modelId: selected.modelId,
               externalTaskId, kind: request.kind, idempotent: true,
@@ -843,9 +864,9 @@ export function createLocalDelegationSubtaskRunner(deps: {
         },
         onState: (_worker, state, detail) => {
           deps.journal?.append({
-            runId: deps.runId, workerId, attempt: args.attempt, type: "worker_state",
+            runId: deps.runId, workerId, attemptId, attempt: args.attempt, type: "worker_state",
             payload: {
-              status: state, detail: detail.slice(0, 500), provenance: "local-swarm-mcp",
+              status: state, detail: detail.slice(0, 500), provenance: "local-swarm-mcp", attemptId,
               endpointId: selected.endpointId, deviceId: selected.deviceId,
               instanceId: selected.instanceId, modelId: selected.modelId,
               externalTaskId: adapter.externalTaskId(workerId), kind: request.kind,
@@ -944,9 +965,9 @@ export function createLocalDelegationSubtaskRunner(deps: {
           markLocalSwarmUnhealthy(endpoint.endpointId);
           try {
             deps.journal?.append({
-              runId: deps.runId, workerId, attempt: args.attempt, type: "worker_state",
+              runId: deps.runId, workerId, attemptId, attempt: args.attempt, type: "worker_state",
               payload: {
-                status: "unsubmitted", unsubmitted: true, provenance: "local-swarm-mcp",
+                status: "unsubmitted", unsubmitted: true, provenance: "local-swarm-mcp", attemptId,
                 endpointId: endpoint.endpointId, deviceId: endpoint.deviceId,
                 instanceId: endpoint.instanceId, modelId: endpoint.modelId,
                 kind: request.kind, reason: "Local delegation health check failed before submission.",
@@ -973,9 +994,9 @@ export function createLocalDelegationSubtaskRunner(deps: {
         if (unsubmitted && !args.signal?.aborted) {
           try {
             deps.journal?.append({
-              runId: deps.runId, workerId, attempt: args.attempt, type: "worker_state",
+              runId: deps.runId, workerId, attemptId, attempt: args.attempt, type: "worker_state",
               payload: {
-                status: "unsubmitted", unsubmitted: true, provenance: "local-swarm-mcp",
+                status: "unsubmitted", unsubmitted: true, provenance: "local-swarm-mcp", attemptId,
                 endpointId: endpoint.endpointId, deviceId: endpoint.deviceId,
                 instanceId: endpoint.instanceId, modelId: endpoint.modelId,
                 kind: request.kind, reason: result.reason.slice(0, 500),
@@ -1019,9 +1040,9 @@ export function createLocalDelegationSubtaskRunner(deps: {
     let blockers = delegated.ok ? [] : [delegated.reason];
     try {
       deps.journal?.append({
-        runId: deps.runId, workerId, attempt: args.attempt, type: "worker_result",
+        runId: deps.runId, workerId, attemptId, attempt: args.attempt, type: "worker_result",
         payload: {
-          status, provenance: "local-swarm-mcp",
+          status, provenance: "local-swarm-mcp", attemptId,
           endpointId: endpoint.endpointId, deviceId: endpoint.deviceId,
           instanceId: endpoint.instanceId, modelId: endpoint.modelId,
           externalTaskId: delegated.externalTaskId, kind: request.kind,
@@ -1036,6 +1057,7 @@ export function createLocalDelegationSubtaskRunner(deps: {
     }
     const result = emptyWorkerResult(effectiveStatus, summary, blockers, {
       source: "local-swarm-mcp",
+      attemptId,
       externalTaskId: delegated.externalTaskId,
       kind: request.kind,
       endpointId: endpoint.endpointId,
