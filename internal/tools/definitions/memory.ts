@@ -50,7 +50,7 @@ export const recallMemoryTool: Tool = {
   function: {
     name: BuiltInToolNames.RecallMemory,
     description:
-      "Recall local facts with evidence status, provenance and temporal validity. Defaults to workspace plus personal memory; set a scope to inspect exactly one workspace, project, personal/user, agent:<id>, task:<id>, or legacy scope. asOf returns facts valid at that ISO-8601 time. Model-proposed suggestions are not recallable until user acceptance.",
+      "Recall local facts using lexical matching plus bounded local semantic ranking, with evidence status, provenance and temporal validity. Defaults to workspace plus personal memory. Filter by scope, evidenceStatus, source, sessionId, taskId, runId, repository, path, or minConfidence; asOf returns versions valid at that ISO-8601 time. Model-proposed suggestions are not recallable until user acceptance.",
     parameters: {
       type: "object",
       required: [],
@@ -68,6 +68,40 @@ export const recallMemoryTool: Tool = {
           type: "string",
           format: "date-time",
           description: "Optional ISO-8601 timestamp; recall only fact versions valid at that time.",
+        },
+        evidenceStatus: {
+          type: "string",
+          enum: ["user_confirmed", "agent_inferred", "legacy_unverified"],
+          description: "Optional evidence-status filter. Unaccepted model proposals are never recalled.",
+        },
+        source: {
+          type: "string",
+          description: "Optional source kind filter, such as memory_tool, settings, session_review, or worker_result.",
+        },
+        sessionId: {
+          type: "string",
+          description: "Optional originating session identifier filter.",
+        },
+        taskId: {
+          type: "string",
+          description: "Optional originating task identifier filter.",
+        },
+        runId: {
+          type: "string",
+          description: "Optional originating run identifier filter.",
+        },
+        repository: {
+          type: "string",
+          description: "Optional source repository name filter.",
+        },
+        path: {
+          type: "string",
+          description: "Optional source path filter.",
+        },
+        minConfidence: {
+          type: "string",
+          pattern: "^(?:0(?:\\.\\d+)?|1(?:\\.0+)?)$",
+          description: "Optional minimum confidence, from 0 to 1.",
         },
       },
     },
