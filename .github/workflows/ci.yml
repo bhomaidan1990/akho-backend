@@ -20,6 +20,15 @@ jobs:
       - run: npx tsc -p . --noEmit
       - run: npm run build
       - run: npx vitest run server/bootstrap/httpServices.vitest.ts
+      - uses: actions/checkout@v4
+        with:
+          repository: bhomaidan1990/akho-plugins
+          ref: 455e63da2443849fd49534bededbeaf64a18641a
+          path: .ci/akho-plugins
+      - run: npm run test:host
+      - run: npx vitest run tools/readSkillCatalog.vitest.ts memory/contextAssembly.vitest.ts
+        env:
+          AKHO_PLUGINS_DIR: ${{ github.workspace }}/.ci/akho-plugins
       - run: npm run test:server
       - name: Docker build and health
         run: |

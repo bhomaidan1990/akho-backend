@@ -1,6 +1,5 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 
 import {
@@ -282,24 +281,30 @@ describe("skill preload", () => {
     });
   });
 
-  test("every shipped skill declares preload in its own frontmatter", () => {
-    // Shipped skills come from pinned akho-plugins, fixture in a checkout.
-    const shippedDir = process.env.AKHO_PLUGINS_DIR
-      ? join(process.env.AKHO_PLUGINS_DIR, "skills")
-      : fileURLToPath(new URL("../plugins-fixture/skills", import.meta.url));
-    const names = readdirSync(shippedDir, { withFileTypes: true })
-      .filter((entry) => entry.isDirectory())
-      .map((entry) => entry.name);
-    expect(names.length).toBeGreaterThan(0);
-    for (const name of names) {
-      const content = readFileSync(join(shippedDir, name, "SKILL.md"), "utf8");
-      expect(content).toContain('preload: "true"');
-    }
-    // Renamed skill with metadata is eligible; familiar name without is not.
-    expect(skillDeclaresPreload({ metadata: { preload: "true" } })).toBe(true);
-    expect(skillDeclaresPreload({ metadata: {} })).toBe(false);
-    expect(skillDeclaresPreload({})).toBe(false);
-  });
+  test.skipIf(!process.env.AKHO_PLUGINS_DIR)(
+    "every shipped skill declares preload in its own frontmatter",
+    () => {
+      // Shipped skills come only from akho-plugins via AKHO_PLUGINS_DIR.
+      const shippedDir = join(process.env.AKHO_PLUGINS_DIR!, "skills");
+      const names = readdirSync(shippedDir, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory())
+        .map((entry) => entry.name);
+      expect(names.length).toBeGreaterThan(0);
+      for (const name of names) {
+        const content = readFileSync(
+          join(shippedDir, name, "SKILL.md"),
+          "utf8",
+        );
+        expect(content).toContain('preload: "true"');
+      }
+      // Renamed skill with metadata is eligible; familiar name without is not.
+      expect(skillDeclaresPreload({ metadata: { preload: "true" } })).toBe(
+        true,
+      );
+      expect(skillDeclaresPreload({ metadata: {} })).toBe(false);
+      expect(skillDeclaresPreload({})).toBe(false);
+    },
+  );
 
   test("reports the preloaded skills with the finished answer", async () => {
     const log = {
