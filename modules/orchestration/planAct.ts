@@ -26,12 +26,18 @@ export function parsePlanMarkdown(markdown: string): ParsedPlan {
         switch (detail[1].toLowerCase()) {
           case "acceptance":
             current.acceptanceCriteria.push(
-              ...value.split(";").map((item) => item.trim()).filter(Boolean),
+              ...value
+                .split(";")
+                .map((item) => item.trim())
+                .filter(Boolean),
             );
             break;
           case "capabilities":
             current.requiredCapabilities.push(
-              ...value.split(",").map((item) => item.trim()).filter(Boolean),
+              ...value
+                .split(",")
+                .map((item) => item.trim())
+                .filter(Boolean),
             );
             break;
           case "kind":
