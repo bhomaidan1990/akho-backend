@@ -86,7 +86,7 @@ function validateFactText(text: string): string {
 
 function safeProvenanceText(value: unknown, limit: number): string | undefined {
   if (typeof value !== "string") return undefined;
-  const text = value.replace(/[\\u0000-\\u001f\\u007f]/g, " ").replace(/\\s+/g, " ").trim();
+  const text = value.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim();
   return text ? text.slice(0, limit) : undefined;
 }
 
