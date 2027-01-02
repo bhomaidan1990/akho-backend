@@ -33,6 +33,8 @@ const PROVIDER_HANDLES_TEMPLATING: string[] = [
   "openai",
   "nvidia",
   "ollama",
+  "llamarack",
+  "llama.cpp",
   "together",
   "novita",
   "msty",
