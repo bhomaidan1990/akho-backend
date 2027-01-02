@@ -40,6 +40,9 @@ export const getConfigDependentToolDefinitions = async (
   if (params.enableSkillCatalog) {
     tools.push(toolDefinitions.installSkillTool);
   }
+  if (params.config.experimental?.enableAgentReachResearch === true) {
+    tools.push(toolDefinitions.agentReachResearchTool);
+  }
 
   // Browser actions are exposed only by Desktop's authenticated bridge.
   // Non-Desktop IDEs keep the tools unavailable rather than routing elsewhere.
