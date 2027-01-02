@@ -137,17 +137,7 @@ export function worktreeIndexIdentity(input: {
 export function renderCondensedContext(projection: CondensationProjection): string {
   return projection.kept.map((e) => e.kind + ": " + e.text + (e.source ? " (" + e.source + ")" : "")).join("\n");
 }
-export function resolvePermissionPattern(input: { pattern: PermissionPattern; mode: "manual" | "smart" | "autonomous"; userOverride?: PermissionPattern }): PermissionPattern {
-  if (input.userOverride) return input.userOverride;
-  if (input.mode === "autonomous" && input.pattern === "ask") return "allow";
-  return input.pattern;
-}
 export function chooseWorktreeIndexPolicy(input: WorktreeIndexMeasurement & { branchDeltaFiles?: number }): "shared-baseline" | "isolated" | "no-op" {
   if (evaluateWorktreeIndexGate(input).verdict !== "investigate") return "no-op";
   return (input.branchDeltaFiles ?? 0) > 50 ? "isolated" : "shared-baseline";
-}
-export function retrievalBenchmarkVerdict(input: { baselineHitRate: number; prefetchHitRate: number; baselineMrr: number; prefetchMrr: number }): "adopt" | "adapt" | "defer" {
-  if (input.prefetchHitRate > input.baselineHitRate && input.prefetchMrr >= input.baselineMrr) return "adopt";
-  if (input.prefetchHitRate >= input.baselineHitRate) return "adapt";
-  return "defer";
 }

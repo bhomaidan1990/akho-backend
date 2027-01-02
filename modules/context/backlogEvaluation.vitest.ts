@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { decidePermission } from "../../internal/tools/permissions/permissionModes";
 import {
   BACKLOG_UPSTREAM_PINS,
   condenseWorkerEvents,
@@ -6,9 +7,7 @@ import {
   evaluateWorktreeIndexGate,
   worktreeIndexIdentity,
   renderCondensedContext,
-  resolvePermissionPattern,
   chooseWorktreeIndexPolicy,
-  retrievalBenchmarkVerdict,
 } from "./backlogEvaluation";
 
 describe("backlog upstream evaluation", () => {
@@ -92,10 +91,10 @@ describe("backlog upstream evaluation", () => {
 
   it("promotes backlog patterns to production policy", () => {
     expect(renderCondensedContext(condenseWorkerEvents("w1", [{ workerId: "w1", kind: "evidence", text: "a.ts:1" }]))).toContain("evidence: a.ts:1");
-    expect(resolvePermissionPattern({ pattern: "ask", mode: "autonomous" })).toBe("allow");
-    expect(resolvePermissionPattern({ pattern: "allow", mode: "autonomous", userOverride: "deny" })).toBe("deny");
+    const central = { autonomousOptedIn: true, toolName: "read_file", basePolicy: "allowedWithPermission" as const };
+    expect(decidePermission({ ...central, mode: "autonomous" }).policy).toBe("allowedWithoutPermission");
+    expect(decidePermission({ ...central, mode: "autonomous", rules: [{ id: "r1", createdAt: 1, toolName: "read_file", decision: "deny" }] }).policy).toBe("disabled");
     expect(chooseWorktreeIndexPolicy({ benchmarkVerdict: "adapt", duplicatedBytes: 10 })).toBe("shared-baseline");
     expect(chooseWorktreeIndexPolicy({ benchmarkVerdict: "adapt", duplicatedBytes: 10, branchDeltaFiles: 99 })).toBe("isolated");
-    expect(retrievalBenchmarkVerdict({ baselineHitRate: 0.5, prefetchHitRate: 0.6, baselineMrr: 0.4, prefetchMrr: 0.4 })).toBe("adopt");
   });
 });

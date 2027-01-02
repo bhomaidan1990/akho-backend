@@ -220,6 +220,12 @@ function compareAlternative(cases, pathsField, successField, metricsField, k) {
 
   return {
     queries: evaluatedCases.length,
+    verdict:
+      candidate.hitRate > baseline.hitRate && candidate.mrr >= baseline.mrr
+        ? "adopt"
+        : candidate.hitRate >= baseline.hitRate
+          ? "adapt"
+          : "defer",
     baseline,
     candidate,
     delta: delta(baseline, candidate),

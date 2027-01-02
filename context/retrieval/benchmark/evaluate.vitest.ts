@@ -212,6 +212,7 @@ describe("retrieval benchmark evaluator", () => {
     expect(result.prefetch!.baseline.hits).toBe(2);
     expect(result.prefetch!.candidate.hits).toBe(1);
     expect(result.prefetch!.delta.hitRate).toBe(-0.5);
+    expect(result.prefetch!.verdict).toBe("defer");
     expect(result.prefetch!.downstreamTaskSuccess.baseline.rate).toBe(1);
     expect(result.prefetch!.downstreamTaskSuccess.candidate.rate).toBe(0.5);
     expect(result.prefetch!.runMetrics.inputTokens).toMatchObject({
