@@ -137,4 +137,55 @@ describe("capability lifecycle", () => {
       ]);
     }
   });
+
+  it("discovery, activation, and execution failures emit observable events and rethrow", async () => {
+    const cases = [
+      {
+        stage: "discover",
+        input: {
+          discover: async () => {
+            throw new Error("discover boom");
+          },
+          execute: async () => "ok",
+        },
+      },
+      {
+        stage: "activate",
+        input: {
+          discover: async () => [descriptor],
+          activate: async () => {
+            throw new Error("activate boom");
+          },
+          execute: async () => "ok",
+        },
+      },
+      {
+        stage: "execute",
+        input: {
+          discover: async () => [descriptor],
+          execute: async () => {
+            throw new Error("execute boom");
+          },
+        },
+      },
+    ];
+    for (const { stage, input } of cases) {
+      const observed: string[] = [];
+      await expect(
+        runCapabilityLifecycle({
+          registry: new CapabilityRegistry(),
+          kind: "tool",
+          name: "read_file",
+          authorization,
+          observe: (event) => {
+            observed.push(`${event.stage}:${event.detail ?? ""}`);
+            throw new Error("observer boom");
+          },
+          ...input,
+        }),
+      ).rejects.toThrow(`${stage} boom`);
+      expect(observed).toContain(`${stage}:failed: ${stage} boom`);
+      expect(observed).toContain(`observability:failed: ${stage} boom`);
+    }
+  });
 });
