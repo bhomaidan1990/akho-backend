@@ -687,7 +687,7 @@ export async function prefetchTaskEvidence(
           : "ACTIVE WORKSPACE";
       const citation =
         source.kind === "reference"
-          ? source.repository + "@" + source.commit
+          ? source.repository + "@" + source.commit + " branch=" + source.branch
           : source.repository + "@" + source.branch + " " + source.commit;
       const header = [
         "[" + (rank + 1) + "] " + classification + " " + citation + ":" +
