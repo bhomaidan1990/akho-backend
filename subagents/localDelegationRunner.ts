@@ -150,8 +150,16 @@ function localSwarmConnections(workspaceDirs: string[] = []) {
         instanceId: inference?.instanceId ?? endpointId,
         capabilities: DELEGATION_CAPABILITIES,
         parallelSlots: inference?.parallelSlots ?? inference?.capacity,
-        qualification: (inference as { qualification?: "qualified" | "unqualified" | "unknown" } | undefined)?.qualification ?? "unknown",
-        supervisedOnly: (inference as { supervisedOnly?: boolean } | undefined)?.supervisedOnly ?? false,
+        ...(() => {
+          const record = globalInferenceRegistry.qualificationRecordFor(inference?.instanceId ?? endpointId, inference?.modelId ?? "local-swarm");
+          return {
+            qualification: record?.qualification ?? "unknown" as const,
+            supervisedOnly: record?.supervisedOnly ?? false,
+            qualificationExpiresAt: record?.expiresAt,
+            qualificationScore: record?.score,
+            qualificationRepeats: record?.repeats,
+          };
+        })(),
         deviceIds: inference?.deviceId ? [inference.deviceId] : inference?.devices?.map((device) => device.id),
       }],
       capacity: inference?.capacity, active: 0, devices,
@@ -170,7 +178,7 @@ export function findLocalSwarmEndpoint(
   const route = globalInferenceRegistry.route({
     priority: "background", idempotent: true, kind: "local-swarm",
     capability: kind, endpointId,
-    allowUnknownQualification: true, selectionOnly: true,
+    selectionOnly: true,
   });
   const selectedId = route?.endpoint.id;
   if (!selectedId || !connections.some((c) => c.endpointId === selectedId)) return undefined;
