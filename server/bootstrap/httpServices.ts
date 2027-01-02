@@ -39,6 +39,7 @@ import { EngineManager } from "../../runtime/engine/EngineManager";
 import type { EngineMessage } from "../../shared/contracts/envelope";
 import { installBundledSkills } from "../../host/main/bundledSkills";
 import { mergeLogLines } from "../../util/sessionLog";
+import { deriveModelIdentities } from "../../internal/llm/modelSelection";
 import { handleGitRequest, type GitRequest } from "../../host/main/gitService";
 import {
   ShellRunManager,
@@ -240,6 +241,7 @@ export function createHttpHandler(ctx: HttpContext) {
         });
       }
       if (!authorized(req, options.token)) {
+        if (url.pathname === "/api/ssh/connect") toolLog("ssh connect rejected state=unauthorized");
         return sendJson(res, 401, { error: "unauthorized" });
       }
       if (
@@ -379,6 +381,7 @@ export function createHttpHandler(ctx: HttpContext) {
           blockers,
           hosts: knownSshMachines().map((machine) => {
             const key = sshMachineKey(machine);
+        toolLog(body?.disconnect ? `ssh disconnect requested host=${machine.host}` : `ssh connect requested host=${machine.host} user=${machine.user ?? ""} provider=${machine.provider} remotePort=${machine.remotePort}`);
             const tunnel = sshTunnels.get(key);
             const last = tunnel ? undefined : sshLastResult.get(key);
             const approvalUrl = validateTailscaleApprovalUrl(last?.approvalUrl);
@@ -398,8 +401,8 @@ export function createHttpHandler(ctx: HttpContext) {
               connected: Boolean(tunnel),
               state: tunnel ? "connected" : (last?.state ?? "disconnected"),
               models: tunnel?.models ?? [],
-              modelIdentities: [],
-              modelInfo: {},
+              modelIdentities: tunnel?.modelIdentities ?? [],
+              modelInfo: Object.fromEntries(((tunnel?.modelIdentities ?? []) as any[]).map((m) => [m.upstreamId, m])),
               ...(tunnel
                 ? {
                     inferenceUrl: sshInferenceUrl(machine, tunnel.localPort),
@@ -440,9 +443,11 @@ export function createHttpHandler(ctx: HttpContext) {
               (body?.provider ? undefined : known?.remotePort),
           });
         } catch (error) {
+          toolLog("ssh connect rejected state=invalid");
           return sendJson(res, 400, {
             ok: false,
             connected: false,
+            state: "invalid",
             models: [],
             error: String((error as Error)?.message ?? error),
           });
@@ -464,17 +469,22 @@ export function createHttpHandler(ctx: HttpContext) {
             ok: true,
             ...machine,
             connected: false,
+            state: "disconnected",
             models: [],
+            modelIdentities: [],
           });
         }
         const existing = sshTunnels.get(key);
         if (existing) {
           clearFleetBlocker(machine);
+          toolLog(`ssh connect already-connected host=${machine.host}`);
           return sendJson(res, 200, {
             ok: true,
             ...machine,
             connected: true,
+            state: "connected",
             models: existing.models,
+            modelIdentities: existing.modelIdentities ?? [],
             inferenceUrl: sshInferenceUrl(machine, existing.localPort),
             ...(machine.provider === "ollama"
               ? { ollamaUrl: `http://127.0.0.1:${existing.localPort}` }
@@ -525,6 +535,7 @@ export function createHttpHandler(ctx: HttpContext) {
           stderr = (stderr + String(chunk)).slice(-2000);
         });
         let models: string[] | undefined;
+        let modelIdentities: unknown[] = [];
         const modelContextLengths = new Map<string, number>();
         let approvalUrl: string | undefined;
         let probeStatus: number | undefined;
@@ -568,6 +579,7 @@ export function createHttpHandler(ctx: HttpContext) {
                         model.contextLength ??
                         model.max_model_len,
                     }));
+              modelIdentities = deriveModelIdentities(entries.map((e:any)=>({id:e.id, context_length:e.contextLength})), { origin: "ssh", originName: machine.host });
               models = entries
                 .map((entry) => entry.id)
                 .filter((name): name is string => Boolean(name));
@@ -643,7 +655,8 @@ export function createHttpHandler(ctx: HttpContext) {
         }
         sshLastResult.delete(key);
         clearFleetBlocker(machine);
-        sshTunnels.set(key, { child, localPort, models, machine });
+        sshTunnels.set(key, { child, localPort, models, modelIdentities, machine });
+        toolLog(`ssh connect succeeded host=${machine.host} provider=${machine.provider} models=${models.join(",")}`);
         for (const model of models) {
           try {
             addCustomProviderModel({
@@ -682,7 +695,9 @@ export function createHttpHandler(ctx: HttpContext) {
           ok: true,
           ...machine,
           connected: true,
+          state: "connected",
           models,
+          modelIdentities,
           inferenceUrl: sshInferenceUrl(machine, localPort),
           ...(machine.provider === "ollama"
             ? { ollamaUrl: `http://127.0.0.1:${localPort}` }
