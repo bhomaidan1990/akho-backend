@@ -20,6 +20,12 @@ export function deriveAttemptId(runId: string, workerId: string, attempt: number
   return `attempt:${encodeURIComponent(runId)}:${encodeURIComponent(workerId)}:${Math.max(1, Math.floor(attempt) || 1)}`;
 }
 
+export function deriveRepairAttemptId(runId: string, workerId: string, attempt: number, repairTurn: number): string {
+  const turn = Math.max(0, Math.floor(repairTurn) || 0);
+  const base = deriveAttemptId(runId, workerId, attempt);
+  return turn > 0 ? `${base}:repair:${turn}` : base;
+}
+
 export const workerStatusSchema = z.enum([
   "queued",
   "running",
