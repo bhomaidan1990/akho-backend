@@ -35,15 +35,18 @@ export default class RerankerRetrievalPipeline extends BaseRetrievalPipeline {
 
     let recentlyEditedFilesChunks: Chunk[] = [];
     try {
-      recentlyEditedFilesChunks =
-        await this.retrieveAndChunkRecentlyEditedFiles(nRetrieve);
+      recentlyEditedFilesChunks = args.indexOnly
+        ? []
+        : await this.retrieveAndChunkRecentlyEditedFiles(nRetrieve);
     } catch (error) {
       console.error("Error retrieving recently edited files chunks:", error);
     }
 
     let repoMapChunks: Chunk[] = [];
     try {
-      repoMapChunks = await requestFilesFromRepoMap(
+      repoMapChunks = args.indexOnly
+        ? []
+        : await requestFilesFromRepoMap(
         this.options.llm,
         this.options.config,
         this.options.ide,
@@ -54,7 +57,10 @@ export default class RerankerRetrievalPipeline extends BaseRetrievalPipeline {
       console.error("Error retrieving repo map chunks:", error);
     }
 
-    if (config.experimental?.codebaseToolCallingOnly) {
+    if (
+      config.experimental?.codebaseToolCallingOnly &&
+      !args.indexOnly
+    ) {
       let toolBasedChunks: Chunk[] = [];
       try {
         toolBasedChunks = await this.retrieveWithTools(input);
