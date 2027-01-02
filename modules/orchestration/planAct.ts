@@ -228,6 +228,326 @@ function restoredRecord(
   };
 }
 
+function createStallFreezeRunner(
+  dispatch: SubtaskRunner,
+  totalTasks: number,
+): { runner: SubtaskRunner; stall: () => StallAssessment | undefined } {
+  const stallSteps: ExecutionStep[] = [];
+  const completed = new Set<string>();
+  let stall: StallAssessment | undefined;
+  const runner: SubtaskRunner = async (args) => {
+    if (stall && !args.repair) {
+      return {
+        result: {
+          schemaVersion: 1 as const,
+          status: "blocked" as const,
+          summary:
+            "Old task graph frozen after deterministic stall detection; no unrelated task was dispatched and no attempt was reinvoked. A revised task graph is required.",
+          findings: [],
+          filesRead: [],
+          blockers: [
+            "Stall replan required before further dispatch on the old task graph.",
+          ],
+          taskId: args.subtask.id,
+          attemptId: args.attemptId,
+        },
+        usage: { ...ZERO_USAGE },
+      };
+    }
+    const outcome = await dispatch(args);
+    if (outcome.result.status === "completed") completed.add(args.subtask.id);
+    for (const file of outcome.result.filesRead ?? [])
+      stallSteps.push({
+        workerId: args.subtask.id,
+        tool: "read_file",
+        target: file,
+        completedTasks: completed.size,
+        totalTasks,
+      });
+    stallSteps.push({
+      workerId: args.subtask.id,
+      evidenceIds: evidenceIds({
+        result: outcome.result as unknown as Record<string, unknown>,
+      }),
+      error: outcome.result.blockers?.[0],
+      completedTasks: completed.size,
+      totalTasks,
+      claimedNearComplete:
+        typeof outcome.result.summary === "string" &&
+        /near(ly)?[ -]complete|almost done/i.test(outcome.result.summary),
+    });
+    const detected = detectStall(stallSteps);
+    if (detected.stalled && !stall) stall = detected;
+    return outcome;
+  };
+  return { runner, stall: () => stall };
+}
+
+function replanRejection(input: {
+  proposed: Extract<ReturnType<typeof validateDecompositionPlan>, { ok: true }>;
+  current: Extract<ReturnType<typeof validateDecompositionPlan>, { ok: true }>;
+  records: SubtaskExecutionRecord[];
+  allowWrite: boolean;
+  limits?: DecompositionBudgetLimits;
+}): string | undefined {
+  const { proposed, current, records } = input;
+  const completedIds = new Set(
+    records.filter((record) => record.status === "completed").map((r) => r.id),
+  );
+  if (proposed.planHash === current.planHash)
+    return "proposed task graph is identical to the stalled graph";
+  if (proposed.plan.objective !== current.plan.objective)
+    return "proposed task graph changes the approved objective";
+  if (proposed.plan.subtasks.some((task) => completedIds.has(task.id)))
+    return "proposed task graph redispatches a completed task";
+  if (
+    proposed.plan.subtasks.some((task) => task.kind === "write") &&
+    !input.allowWrite
+  )
+    return "proposed task graph contains write tasks without mandatory isolation";
+  const limits = input.limits ?? DEFAULT_DECOMPOSITION_LIMITS;
+  const used = records.reduce(
+    (sum, record) => ({
+      contextTokens: sum.contextTokens + record.usage.contextTokens,
+      toolCalls: sum.toolCalls + record.usage.toolCalls,
+      timeSeconds: sum.timeSeconds + record.usage.wallMs / 1000,
+    }),
+    { contextTokens: 0, toolCalls: 0, timeSeconds: 0 },
+  );
+  if (
+    used.contextTokens + proposed.totals.contextTokens >
+      limits.maxContextTokens ||
+    used.toolCalls + proposed.totals.toolCalls > limits.maxToolCalls ||
+    used.timeSeconds + proposed.totals.timeSeconds > limits.maxTimeSeconds ||
+    (limits.maxCostUsd !== undefined && proposed.totals.costUsd === undefined)
+  )
+    return "proposed task graph exceeds the remaining bounded budget";
+  return undefined;
+}
+
+function remainingReplanBudget(
+  records: SubtaskExecutionRecord[],
+  limits: DecompositionBudgetLimits,
+) {
+  const used = records.reduce(
+    (sum, record) => ({
+      contextTokens: sum.contextTokens + record.usage.contextTokens,
+      toolCalls: sum.toolCalls + record.usage.toolCalls,
+      timeSeconds: sum.timeSeconds + record.usage.wallMs / 1000,
+    }),
+    { contextTokens: 0, toolCalls: 0, timeSeconds: 0 },
+  );
+  return {
+    contextTokens: limits.maxContextTokens - used.contextTokens,
+    toolCalls: limits.maxToolCalls - used.toolCalls,
+    timeSeconds: limits.maxTimeSeconds - used.timeSeconds,
+  };
+}
+
+type RoleRouting = NonNullable<PlanActCallerInput["plannerExecutor"]>;
+type ValidatedPlan = Extract<
+  ReturnType<typeof validateDecompositionPlan>,
+  { ok: true }
+>;
+
+function createRoleRoutingState(
+  roleRouting: RoleRouting | undefined,
+  getCurrent: () => { validation: ValidatedPlan; ledger: TaskLedger },
+  getSubmission: () => PlanActCallerSubmission | undefined,
+) {
+  const state = {
+    packets: undefined as ExecutorPacket[] | undefined,
+    roleAccounting: undefined as RoleAccounting | undefined,
+    dispatchedPackets: new Map<string, ExecutorPacket>(),
+    latestRecords: [] as SubtaskExecutionRecord[],
+    packetFor: (
+      task: ValidatedPlan["plan"]["subtasks"][number],
+      repair?: { errors: string[] },
+      validateOnly = false,
+    ): ExecutorPacket => {
+      if (!roleRouting) throw new Error("plannerExecutor routing is required");
+      const { validation: currentValidation, ledger: currentLedger } =
+        getCurrent();
+      assertExecutorCapability(roleRouting.executor, {
+        requiresTools:
+          task.requiredReadCapabilities.length > 0 ||
+          task.writeCapabilities.length > 0,
+        requiresVision: task.requiresVision,
+        estimatedInputTokens: Math.ceil(
+          (task.objective.length + (task.context?.length ?? 0)) / 4,
+        ),
+        outputReserveTokens: roleRouting.outputReserveTokens ?? 4096,
+        minContextTokens: roleRouting.minContextTokens,
+        measuredCapacityTokens: roleRouting.measuredCapacityTokens,
+      });
+      const dependencyArtifacts = validateOnly
+        ? []
+        : task.dependencies.map((dependencyId) => {
+            const dependency = state.latestRecords.find(
+              (record) => record.id === dependencyId,
+            );
+            const evidence = (dependency?.result?.findings ?? []).flatMap(
+              (finding) =>
+                finding.evidence
+                  .filter((item) => item.verified === true)
+                  .map((item) => ({
+                    ...(item.path ? { path: item.path } : {}),
+                    ...(item.line !== undefined ? { line: item.line } : {}),
+                    observation: item.observation,
+                    verified: true as const,
+                  })),
+            );
+            if (
+              dependency?.status !== "completed" ||
+              !dependency.result ||
+              evidence.length === 0
+            )
+              throw new Error(
+                `Executor packet for ${task.id} requires a verified dependency artifact from ${dependencyId}, dispatch fails closed`,
+              );
+            return {
+              taskId: dependencyId,
+              summary: dependency.result.summary,
+              evidence,
+            };
+          });
+      return buildExecutorPacket({
+        ledger: {
+          runId: currentLedger.runId,
+          planId: currentLedger.planId,
+          planVersion: currentLedger.planVersion,
+        },
+        approvedObjective: currentValidation.plan.objective,
+        task: {
+          id: task.id,
+          objective: task.objective,
+          context: task.context,
+          filesInScope: task.files ?? [],
+          acceptanceCriteria: task.acceptanceCriteria,
+          requiredCapabilities: [
+            ...task.requiredReadCapabilities,
+            ...task.writeCapabilities,
+          ],
+          dependencies: task.dependencies,
+        },
+        architectureDecisions: roleRouting.architectureDecisions,
+        constraints: roleRouting.constraints ?? currentLedger.constraints,
+        dependencyArtifacts,
+        repair,
+        executor: roleRouting.executor,
+        minContextTokens: roleRouting.minContextTokens,
+        measuredCapacityTokens: roleRouting.measuredCapacityTokens,
+      });
+    },
+    withRoleIdentity: (
+      records: SubtaskExecutionRecord[],
+    ): SubtaskExecutionRecord[] =>
+      roleRouting
+        ? records.map((record) => ({
+            ...record,
+            plannerModelId: roleRouting.planner.modelId,
+            executorModelId: roleRouting.executor.modelId,
+            plannerSessionId: roleRouting.planner.sessionId,
+            executorSessionId: roleRouting.executor.sessionId,
+            packetScopeHash: (
+              state.dispatchedPackets.get(record.id) ??
+              state.packets?.find((packet) => packet.task.id === record.id)
+            )?.scopeHash,
+          }))
+        : records,
+    refreshAccounting: (records: SubtaskExecutionRecord[]) => {
+      if (!roleRouting || !state.roleAccounting) return;
+      const executorUsage = records.reduce(
+        (sum, record) => ({
+          inputTokens: sum.inputTokens + record.usage.contextTokens,
+          outputTokens:
+            sum.outputTokens +
+            Math.max(0, record.usage.tokens - record.usage.contextTokens),
+          toolCalls: sum.toolCalls + record.usage.toolCalls,
+          wallMs: sum.wallMs + record.usage.wallMs,
+        }),
+        { inputTokens: 0, outputTokens: 0, toolCalls: 0, wallMs: 0 },
+      );
+      const costKnown = records.every(
+        (record) => record.usage.costUsd !== undefined,
+      );
+      state.roleAccounting = createRoleAccounting(
+        roleRouting.planner,
+        roleRouting.executor,
+        roleRouting.plannerUsage,
+        {
+          ...executorUsage,
+          ...(costKnown
+            ? {
+                costUsd: records.reduce(
+                  (sum, record) => sum + (record.usage.costUsd ?? 0),
+                  0,
+                ),
+              }
+            : {}),
+        },
+      );
+      const submission = getSubmission();
+      if (submission) submission.roleAccounting = state.roleAccounting;
+    },
+  };
+  if (roleRouting) {
+    if (
+      roleRouting.planner.role !== "planner" ||
+      !roleRouting.planner.sessionId.trim() ||
+      !roleRouting.planner.modelId.trim() ||
+      roleRouting.planner.healthy !== true ||
+      roleRouting.executor.role !== "executor" ||
+      roleRouting.planner.sessionId === roleRouting.executor.sessionId
+    )
+      throw new Error(
+        "Planner caller identity is not verified: planner role, distinct session, model, and confirmed health are required, dispatch fails closed",
+      );
+    state.roleAccounting = createRoleAccounting(
+      roleRouting.planner,
+      roleRouting.executor,
+      roleRouting.plannerUsage,
+    );
+    state.packets = getCurrent().validation.plan.subtasks.map((task) =>
+      state.packetFor(task, undefined, true),
+    );
+  }
+  return state;
+}
+
+function createTransitionPersister(
+  journal: WorkerJournal | undefined,
+  runId: string,
+  getJournalError: () => string | undefined,
+  setJournalError: (error: string) => void,
+) {
+  const persisted = new Map<string, string>();
+  return (records: SubtaskExecutionRecord[]) => {
+    if (!journal || getJournalError()) return;
+    for (const record of records) {
+      const transition = `${record.status}:${record.attempt}:${record.repairTurns}`;
+      if (persisted.get(record.id) === transition) continue;
+      persisted.set(record.id, transition);
+      try {
+        journal.append({
+          runId,
+          workerId: record.id,
+          attempt: Math.max(1, record.attempt),
+          type: "worker_state",
+          payload: {
+            planExecution: true,
+            status: record.status,
+            record: { ...record, repairHistory: undefined },
+          },
+        });
+      } catch (error) {
+        setJournalError(error instanceof Error ? error.message : String(error));
+        return;
+      }
+    }
+  };
+}
+
 export class PlanExecutionService implements PlanActCaller {
   private readonly runs = new Map<
     string,
@@ -305,159 +625,10 @@ export class PlanExecutionService implements PlanActCaller {
     let currentLedger = ledger;
     let currentPlanVersion = planVersion;
     const roleRouting = input.plannerExecutor;
-    let packets: ExecutorPacket[] | undefined;
-    let roleAccounting: RoleAccounting | undefined;
     let submissionRef: PlanActCallerSubmission | undefined;
-    const dispatchedPackets = new Map<string, ExecutorPacket>();
-    let latestRecords: SubtaskExecutionRecord[] = [];
-    const packetFor = (
-      task: (typeof validation.plan.subtasks)[number],
-      repair?: { errors: string[] },
-      validateOnly = false,
-    ): ExecutorPacket => {
-      if (!roleRouting) throw new Error("plannerExecutor routing is required");
-      assertExecutorCapability(roleRouting.executor, {
-        requiresTools:
-          task.requiredReadCapabilities.length > 0 ||
-          task.writeCapabilities.length > 0,
-        requiresVision: task.requiresVision,
-        estimatedInputTokens: Math.ceil(
-          (task.objective.length + (task.context?.length ?? 0)) / 4,
-        ),
-        outputReserveTokens: roleRouting.outputReserveTokens ?? 4096,
-        minContextTokens: roleRouting.minContextTokens,
-        measuredCapacityTokens: roleRouting.measuredCapacityTokens,
-      });
-      const dependencyArtifacts = validateOnly
-        ? []
-        : task.dependencies.map((dependencyId) => {
-            const dependency = latestRecords.find(
-              (record) => record.id === dependencyId,
-            );
-            const evidence = (dependency?.result?.findings ?? []).flatMap(
-              (finding) =>
-                finding.evidence
-                  .filter((item) => item.verified === true)
-                  .map((item) => ({
-                    ...(item.path ? { path: item.path } : {}),
-                    ...(item.line !== undefined ? { line: item.line } : {}),
-                    observation: item.observation,
-                    verified: true as const,
-                  })),
-            );
-            if (
-              dependency?.status !== "completed" ||
-              !dependency.result ||
-              evidence.length === 0
-            )
-              throw new Error(
-                `Executor packet for ${task.id} requires a verified dependency artifact from ${dependencyId}, dispatch fails closed`,
-              );
-            return {
-              taskId: dependencyId,
-              summary: dependency.result.summary,
-              evidence,
-            };
-          });
-      return buildExecutorPacket({
-        ledger: {
-          runId: currentLedger.runId,
-          planId: currentLedger.planId,
-          planVersion: currentLedger.planVersion,
-        },
-        approvedObjective: currentValidation.plan.objective,
-        task: {
-          id: task.id,
-          objective: task.objective,
-          context: task.context,
-          filesInScope: task.files ?? [],
-          acceptanceCriteria: task.acceptanceCriteria,
-          requiredCapabilities: [
-            ...task.requiredReadCapabilities,
-            ...task.writeCapabilities,
-          ],
-          dependencies: task.dependencies,
-        },
-        architectureDecisions: roleRouting.architectureDecisions,
-        constraints: roleRouting.constraints ?? currentLedger.constraints,
-        dependencyArtifacts,
-        repair,
-        executor: roleRouting.executor,
-        minContextTokens: roleRouting.minContextTokens,
-        measuredCapacityTokens: roleRouting.measuredCapacityTokens,
-      });
-    };
-    if (roleRouting) {
-      if (
-        roleRouting.planner.role !== "planner" ||
-        !roleRouting.planner.sessionId.trim() ||
-        !roleRouting.planner.modelId.trim() ||
-        roleRouting.planner.healthy !== true ||
-        roleRouting.executor.role !== "executor" ||
-        roleRouting.planner.sessionId === roleRouting.executor.sessionId
-      )
-        throw new Error(
-          "Planner caller identity is not verified: planner role, distinct session, model, and confirmed health are required, dispatch fails closed",
-        );
-      roleAccounting = createRoleAccounting(
-        roleRouting.planner,
-        roleRouting.executor,
-        roleRouting.plannerUsage,
-      );
-      packets = validation.plan.subtasks.map((task) =>
-        packetFor(task, undefined, true),
-      );
-    }
-    const withRoleIdentity = (
-      records: SubtaskExecutionRecord[],
-    ): SubtaskExecutionRecord[] =>
-      roleRouting
-        ? records.map((record) => ({
-            ...record,
-            plannerModelId: roleRouting.planner.modelId,
-            executorModelId: roleRouting.executor.modelId,
-            plannerSessionId: roleRouting.planner.sessionId,
-            executorSessionId: roleRouting.executor.sessionId,
-            packetScopeHash: (
-              dispatchedPackets.get(record.id) ??
-              packets?.find((packet) => packet.task.id === record.id)
-            )?.scopeHash,
-          }))
-        : records;
-    const refreshAccounting = (records: SubtaskExecutionRecord[]) => {
-      if (!roleRouting || !roleAccounting) return;
-      const executorUsage = records.reduce(
-        (sum, record) => ({
-          inputTokens: sum.inputTokens + record.usage.contextTokens,
-          outputTokens:
-            sum.outputTokens +
-            Math.max(0, record.usage.tokens - record.usage.contextTokens),
-          toolCalls: sum.toolCalls + record.usage.toolCalls,
-          wallMs: sum.wallMs + record.usage.wallMs,
-        }),
-        { inputTokens: 0, outputTokens: 0, toolCalls: 0, wallMs: 0 },
-      );
-      const costKnown = records.every(
-        (record) => record.usage.costUsd !== undefined,
-      );
-      roleAccounting = createRoleAccounting(
-        roleRouting.planner,
-        roleRouting.executor,
-        roleRouting.plannerUsage,
-        {
-          ...executorUsage,
-          ...(costKnown
-            ? {
-                costUsd: records.reduce(
-                  (sum, record) => sum + (record.usage.costUsd ?? 0),
-                  0,
-                ),
-              }
-            : {}),
-        },
-      );
-      if (submissionRef) submissionRef.roleAccounting = roleAccounting;
-    };
+    const roleState = createRoleRoutingState(roleRouting,
+      () => ({ validation: currentValidation, ledger: currentLedger }),
+      () => submissionRef);
     let journalError: string | undefined;
     let journalEvents: WorkerEvent[] = [];
     if (this.deps.journal) {
@@ -507,8 +678,8 @@ export class PlanExecutionService implements PlanActCaller {
             duplicate: true,
             promise,
             ledger,
-            packets,
-            roleAccounting,
+            packets: roleState.packets,
+            roleAccounting: roleState.roleAccounting,
           };
         }
       } catch (error) {
@@ -553,41 +724,20 @@ export class PlanExecutionService implements PlanActCaller {
         journalError = error instanceof Error ? error.message : String(error);
       }
     }
-    const persistedTransitions = new Map<string, string>();
-    const persistTransitions = (records: SubtaskExecutionRecord[]) => {
-      if (!this.deps.journal || journalError) return;
-      for (const record of records) {
-        const transition = `${record.status}:${record.attempt}:${record.repairTurns}`;
-        if (persistedTransitions.get(record.id) === transition) continue;
-        persistedTransitions.set(record.id, transition);
-        try {
-          this.deps.journal.append({
-            runId: input.runId,
-            workerId: record.id,
-            attempt: Math.max(1, record.attempt),
-            type: "worker_state",
-            payload: {
-              planExecution: true,
-              status: record.status,
-              record: { ...record, repairHistory: undefined },
-            },
-          });
-        } catch (error) {
-          journalError = error instanceof Error ? error.message : String(error);
-          return;
-        }
-      }
-    };
+    const persistTransitions = createTransitionPersister(
+      this.deps.journal, input.runId, () => journalError,
+      (error) => { journalError = error; },
+    );
     const dispatchSubtask: SubtaskRunner = roleRouting
       ? async (args) => {
-          const packet = packetFor(args.subtask, args.repair);
-          dispatchedPackets.set(args.subtask.id, packet);
-          if (packets) {
-            const index = packets.findIndex(
+          const packet = roleState.packetFor(args.subtask, args.repair);
+          roleState.dispatchedPackets.set(args.subtask.id, packet);
+          if (roleState.packets) {
+            const index = roleState.packets.findIndex(
               (entry) => entry.task.id === packet.task.id,
             );
-            if (index >= 0) packets[index] = packet;
-            else packets.push(packet);
+            if (index >= 0) roleState.packets[index] = packet;
+            else roleState.packets.push(packet);
           }
           return input.runSubtask({
             ...args,
@@ -611,55 +761,11 @@ export class PlanExecutionService implements PlanActCaller {
       result: SequentialExecutionResult;
       stall?: StallAssessment;
     }> => {
-      const stallSteps: ExecutionStep[] = [];
-      const completed = new Set<string>();
-      let stall: StallAssessment | undefined;
-      const runner: SubtaskRunner = async (args) => {
-        if (stall && !args.repair) {
-          return {
-            result: {
-              schemaVersion: 1 as const,
-              status: "blocked" as const,
-              summary:
-                "Old task graph frozen after deterministic stall detection; no unrelated task was dispatched and no attempt was reinvoked. A revised task graph is required.",
-              findings: [],
-              filesRead: [],
-              blockers: [
-                "Stall replan required before further dispatch on the old task graph.",
-              ],
-              taskId: args.subtask.id,
-              attemptId: args.attemptId,
-            },
-            usage: { ...ZERO_USAGE },
-          };
-        }
-        const outcome = await dispatchSubtask(args);
-        if (outcome.result.status === "completed")
-          completed.add(args.subtask.id);
-        for (const file of outcome.result.filesRead ?? [])
-          stallSteps.push({
-            workerId: args.subtask.id,
-            tool: "read_file",
-            target: file,
-            completedTasks: completed.size,
-            totalTasks: versionValidation.plan.subtasks.length,
-          });
-        stallSteps.push({
-          workerId: args.subtask.id,
-          evidenceIds: evidenceIds({
-            result: outcome.result as unknown as Record<string, unknown>,
-          }),
-          error: outcome.result.blockers?.[0],
-          completedTasks: completed.size,
-          totalTasks: versionValidation.plan.subtasks.length,
-          claimedNearComplete:
-            typeof outcome.result.summary === "string" &&
-            /near(ly)?[ -]complete|almost done/i.test(outcome.result.summary),
-        });
-        const detected = detectStall(stallSteps);
-        if (detected.stalled && !stall) stall = detected;
-        return outcome;
-      };
+      const freeze = createStallFreezeRunner(
+        dispatchSubtask,
+        versionValidation.plan.subtasks.length,
+      );
+      const runner = freeze.runner;
       const result = await executeSequentialPlan({
         enabled: true,
         planInput: versionValidation.plan,
@@ -692,14 +798,14 @@ export class PlanExecutionService implements PlanActCaller {
           input.onRepairHistory?.(entry);
         },
         onState: (records) => {
-          latestRecords = records;
-          refreshAccounting(records);
-          const identified = withRoleIdentity(records);
+          roleState.latestRecords = records;
+          roleState.refreshAccounting(records);
+          const identified = roleState.withRoleIdentity(records);
           persistTransitions(identified);
           input.onState?.(identified);
         },
       });
-      return { result, stall };
+      return { result, stall: freeze.stall() };
     };
     const promise = (async (): Promise<SequentialExecutionResult> => {
       let repairHistory = this.journalRepairHistory(input.runId);
@@ -759,48 +865,18 @@ export class PlanExecutionService implements PlanActCaller {
           );
           break;
         }
-        const completedIds = new Set(
-          records
-            .filter((record) => record.status === "completed")
-            .map((record) => record.id),
-        );
-        const rejection =
-          proposed.planHash === currentValidation.planHash
-            ? "proposed task graph is identical to the stalled graph"
-            : proposed.plan.objective !== currentValidation.plan.objective
-              ? "proposed task graph changes the approved objective"
-              : proposed.plan.subtasks.some((task) => completedIds.has(task.id))
-                ? "proposed task graph redispatches a completed task"
-                : proposed.plan.subtasks.some((task) => task.kind === "write")
-                  ? "proposed task graph contains write tasks outside the read-only executor"
-                  : undefined;
+        const rejection = replanRejection({
+          proposed,
+          current: currentValidation,
+          records,
+          allowWrite: false,
+          limits: input.limits,
+        });
         if (rejection) {
           replanNotes.push(`Stall replan rejected, no dispatch: ${rejection}.`);
           break;
         }
         const limits = input.limits ?? DEFAULT_DECOMPOSITION_LIMITS;
-        const used = records.reduce(
-          (sum, record) => ({
-            contextTokens: sum.contextTokens + record.usage.contextTokens,
-            toolCalls: sum.toolCalls + record.usage.toolCalls,
-            timeSeconds: sum.timeSeconds + record.usage.wallMs / 1000,
-          }),
-          { contextTokens: 0, toolCalls: 0, timeSeconds: 0 },
-        );
-        if (
-          used.contextTokens + proposed.totals.contextTokens >
-            limits.maxContextTokens ||
-          used.toolCalls + proposed.totals.toolCalls > limits.maxToolCalls ||
-          used.timeSeconds + proposed.totals.timeSeconds >
-            limits.maxTimeSeconds ||
-          (limits.maxCostUsd !== undefined &&
-            proposed.totals.costUsd === undefined)
-        ) {
-          replanNotes.push(
-            "Stall replan exceeds the remaining bounded budget, no dispatch.",
-          );
-          break;
-        }
         const claimKey = `${input.idempotencyKey}:stall-replan:${nextPlanVersion}:${proposed.planHash}`;
         let claimed = false;
         if (this.deps.journal && !journalError) {
@@ -821,11 +897,7 @@ export class PlanExecutionService implements PlanActCaller {
                   signals: stall.signals.map((signal) => signal.kind),
                   replansUsed: replansUsed + 1,
                   maxReplans,
-                  remainingBudget: {
-                    contextTokens: limits.maxContextTokens - used.contextTokens,
-                    toolCalls: limits.maxToolCalls - used.toolCalls,
-                    timeSeconds: limits.maxTimeSeconds - used.timeSeconds,
-                  },
+                  remainingBudget: remainingReplanBudget(records, limits),
                 },
               },
               (events) => events.some((event) => isClaimFor(event, claimKey)),
@@ -875,12 +947,12 @@ export class PlanExecutionService implements PlanActCaller {
         if (submissionRef) submissionRef.ledger = currentLedger;
         currentValidation = proposed;
         currentPlanVersion = nextPlanVersion;
-        latestRecords = records;
+        roleState.latestRecords = records;
         if (roleRouting) {
-          packets = proposed.plan.subtasks.map((task) =>
-            packetFor(task, undefined, true),
+          roleState.packets = proposed.plan.subtasks.map((task) =>
+            roleState.packetFor(task, undefined, true),
           );
-          if (submissionRef) submissionRef.packets = packets;
+          if (submissionRef) submissionRef.packets = roleState.packets;
         }
         replansUsed += 1;
         repairHistory = [
@@ -952,17 +1024,17 @@ export class PlanExecutionService implements PlanActCaller {
               ", ",
             )}); measurable progress ${stallAssessment.measurableProgress.completedTasks}/${stallAssessment.measurableProgress.totalTasks} tasks, ${stallAssessment.measurableProgress.evidenceItems} evidence items. Bounded stall replans used: ${replansUsed}/${maxReplans}. ${replanNotes.join(" ")}`
         : "";
-      refreshAccounting(result.records);
+      roleState.refreshAccounting(result.records);
       const identifiedResult =
-        roleRouting && roleAccounting
+        roleRouting && roleState.roleAccounting
           ? {
               ...result,
-              records: withRoleIdentity(result.records),
+              records: roleState.withRoleIdentity(result.records),
               plannerExecutor: {
                 planner: roleRouting.planner,
                 executor: roleRouting.executor,
-                packets: packets ?? [],
-                accounting: roleAccounting,
+                packets: roleState.packets ?? [],
+                accounting: roleState.roleAccounting,
               },
             }
           : result;
@@ -979,8 +1051,8 @@ export class PlanExecutionService implements PlanActCaller {
       duplicate: false,
       promise,
       ledger,
-      packets,
-      roleAccounting,
+      packets: roleState.packets,
+      roleAccounting: roleState.roleAccounting,
     };
     return submissionRef;
   }
