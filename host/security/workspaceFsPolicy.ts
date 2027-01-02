@@ -86,6 +86,7 @@ export interface WorkspaceFsPolicyAuditEvent {
 export interface WorkspaceFsPolicyOptions {
   /** Workspace root: plain path or `file:` URI. Read/write/list/delete. */
   workspaceRoot: string;
+  actor?: "agent" | "human";
   /** Host spelling of the same workspace root, mapped to workspaceRoot. */
   workspaceAliasRoot?: string;
   /**
@@ -215,6 +216,35 @@ function normalizeSegment(segment: string, platform: NodeJS.Platform): string {
 function splitSegments(target: string, platform: NodeJS.Platform): string[] {
   const separators = platform === "win32" ? /[\\/]+/ : /\/+/;
   return target.split(separators).filter((part) => part !== "" && part !== ".");
+}
+
+export function isManagedPlanRelativePath(
+  target: string,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  const segments = splitSegments(target, platform).map((segment) =>
+    normalizeSegment(segment, platform),
+  );
+  return (
+    segments[0] === ".continue" &&
+    segments[1] === "plans" &&
+    segments.length >= 2
+  );
+}
+
+export function isManagedPlanFileRelativePath(
+  target: string,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  const segments = splitSegments(target, platform);
+  return (
+    segments.length === 4 &&
+    segments[0] === ".continue" &&
+    segments[1] === "plans" &&
+    /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(segments[2]) &&
+    segments[2] !== ".." &&
+    segments[3] === "PLAN.md"
+  );
 }
 
 /**
@@ -542,6 +572,23 @@ export function createWorkspaceFsPolicy(
       isContinueGlobalRoot(root.canonical!)
     ) {
       deny(intent, target, "private Continue config or session data");
+    }
+
+    if (
+      options.actor === "agent" &&
+      (intent === "write" || intent === "delete") &&
+      (isManagedPlanRelativePath(rel, platform) ||
+        (relativeInside(root.lexical, requested) !== null &&
+          isManagedPlanRelativePath(
+            relativeInside(root.lexical, requested) as string,
+            platform,
+          )))
+    ) {
+      deny(
+        intent,
+        target,
+        "managed PLAN.md is read-only for agents; use create_plan or update_plan, the human can delete it from the plan panel",
+      );
     }
 
     // Sensitive check on the canonical relative path (catches symlinks

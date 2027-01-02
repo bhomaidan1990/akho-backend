@@ -183,6 +183,19 @@ describe("delegate_write approved write plan path (issue 25)", () => {
     expect(pendingDiffCount()).toBe(0);
   });
 
+  test("write plan snapshot workers carry attempt identity gap-A", async () => {
+    const partials: any[] = [];
+    const extras = planExtras("Deny") as any;
+    extras.onPartialOutput = (output: any) => partials.push(output);
+    await delegateWriteImpl({ runId: "plan-write-attempt-id", attempt: 2, plan: writePlan }, extras);
+    const snapshot = JSON.parse(partials[partials.length - 1].contextItems[0].content);
+    expect(snapshot.workers).toHaveLength(2);
+    for (const worker of snapshot.workers) {
+      expect(worker.attempt).toBe(2);
+      expect(worker.attemptId).toBe(`attempt:plan-write-attempt-id:${worker.workerId}:2`);
+    }
+  });
+
   test("denial starts zero workers", async () => {
     const items = await delegateWriteImpl(
       { plan: writePlan },

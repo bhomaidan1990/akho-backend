@@ -24,6 +24,7 @@ import { after, before, test } from "node:test";
 import {
   createAuthorizedText,
   deleteAuthorized,
+  deleteManagedPlanAuthorized,
   listAuthorized,
   openAuthorizedFile,
   readAuthorizedBytes,
@@ -31,6 +32,7 @@ import {
   renameAuthorized,
   statAuthorized,
   writeAuthorizedText,
+  writeManagedPlanAuthorized,
 } from "../security/safeFs.ts";
 import {
   createWorkspaceFsPolicy,
@@ -238,4 +240,285 @@ test("createAuthorizedText creates once and refuses to overwrite", async () => {
     WorkspaceFsPolicyError,
   );
   assert.equal(existsSync(path.join(outside, "escape.txt")), false);
+});
+
+function managedPlanContents(id: string, status = "in_progress"): string {
+  return (
+    `# Plan ${id}\n\n<!-- continue-plan: {"id":"${id}","status":"${status}"} -->\n\n` +
+    "## Objective\n\nx\n\n## Summary\n\ny\n\n## Tasks\n\n" +
+    '- [ ] Task <!-- continue-task: {"id":"task-1","status":"pending","files":[]} -->\n  Do it.\n'
+  );
+}
+
+test("managed plan writer writes PLAN and gitignore for human policy only", async () => {
+  const human = createWorkspaceFsPolicy({
+    workspaceRoot: ws,
+    actor: "human",
+    onDeny: () => {},
+  });
+  const agent = createWorkspaceFsPolicy({
+    workspaceRoot: ws,
+    actor: "agent",
+    onDeny: () => {},
+  });
+  await writeManagedPlanAuthorized(
+    human,
+    ".continue/plans/plan-a/PLAN.md",
+    managedPlanContents("plan-a"),
+  );
+  assert.equal(
+    readFileSync(path.join(ws, ".continue/plans/plan-a/PLAN.md"), "utf8"),
+    managedPlanContents("plan-a"),
+  );
+  assert.equal(
+    readFileSync(path.join(ws, ".continue/plans/.gitignore"), "utf8"),
+    "*\n",
+  );
+  await writeManagedPlanAuthorized(
+    human,
+    path.join(ws, ".continue/plans/plan-a/PLAN.md"),
+    managedPlanContents("plan-a", "completed"),
+  );
+  assert.match(
+    readFileSync(path.join(ws, ".continue/plans/plan-a/PLAN.md"), "utf8"),
+    /"status":"completed"/,
+  );
+  await writeManagedPlanAuthorized(human, ".continue/plans/.gitignore", "*");
+  assert.equal(
+    readFileSync(path.join(ws, ".continue/plans/.gitignore"), "utf8"),
+    "*\n",
+  );
+  await assert.rejects(
+    writeManagedPlanAuthorized(human, ".continue/plans/.gitignore", "dist\n"),
+    WorkspaceFsPolicyError,
+  );
+  assert.equal(
+    readFileSync(path.join(ws, ".continue/plans/.gitignore"), "utf8"),
+    "*\n",
+  );
+  await assert.rejects(
+    writeManagedPlanAuthorized(
+      agent,
+      ".continue/plans/plan-a/PLAN.md",
+      managedPlanContents("plan-a"),
+    ),
+    /managed PLAN\.md is read-only for agents/,
+  );
+  await assert.rejects(
+    writeAuthorizedText(
+      agent,
+      ".continue/plans/plan-a/PLAN.md",
+      managedPlanContents("plan-a"),
+    ),
+    /managed PLAN\.md is read-only for agents/,
+  );
+  await assert.rejects(
+    writeAuthorizedText(agent, ".continue/plans/.gitignore", "*\n"),
+    /managed PLAN\.md is read-only for agents/,
+  );
+  await assert.rejects(
+    deleteAuthorized(agent, ".continue/plans/plan-a/PLAN.md"),
+    /managed PLAN\.md is read-only for agents/,
+  );
+  await assert.rejects(
+    renameAuthorized(agent, "src/a.txt", ".continue/plans/plan-a/PLAN.md"),
+    /managed PLAN\.md is read-only for agents/,
+  );
+  await assert.rejects(
+    renameAuthorized(agent, ".continue/plans/plan-a/PLAN.md", "src/plan.md"),
+    /managed PLAN\.md is read-only for agents/,
+  );
+  assert.match(
+    readFileSync(path.join(ws, ".continue/plans/plan-a/PLAN.md"), "utf8"),
+    /"status":"completed"/,
+  );
+});
+
+test("managed plan writer denies arbitrary, traversal and mismatched plans", async () => {
+  const human = createWorkspaceFsPolicy({
+    workspaceRoot: ws,
+    actor: "human",
+    onDeny: () => {},
+  });
+  for (const target of [
+    "PLAN.md",
+    "docs/PLAN.md",
+    ".continue/plans/PLAN.md",
+    ".continue/plans/plan-a/notes.md",
+    ".continue/other/plan-a/PLAN.md",
+    ".continue/plans/plan-a/../../docs/PLAN.md",
+    "../outside/.continue/plans/plan-a/PLAN.md",
+    path.join(outside, ".continue/plans/plan-a/PLAN.md"),
+  ]) {
+    await assert.rejects(
+      writeManagedPlanAuthorized(human, target, managedPlanContents("plan-a")),
+      WorkspaceFsPolicyError,
+      target,
+    );
+  }
+  assert.equal(existsSync(path.join(ws, "docs/PLAN.md")), false);
+  await assert.rejects(
+    writeManagedPlanAuthorized(
+      human,
+      ".continue/plans/plan-b/PLAN.md",
+      managedPlanContents("plan-a"),
+    ),
+    WorkspaceFsPolicyError,
+  );
+  await assert.rejects(
+    writeManagedPlanAuthorized(
+      human,
+      ".continue/plans/plan-b/PLAN.md",
+      "# Plan without metadata\n",
+    ),
+    WorkspaceFsPolicyError,
+  );
+  assert.equal(
+    existsSync(path.join(ws, ".continue/plans/plan-b/PLAN.md")),
+    false,
+  );
+});
+
+test("managed plan writer denies symlinks and non-regular files, human delete works", async () => {
+  const human = createWorkspaceFsPolicy({
+    workspaceRoot: ws,
+    actor: "human",
+    onDeny: () => {},
+  });
+  symlinkSync(
+    path.join(ws, "src"),
+    path.join(ws, ".continue/plans/plan-link"),
+    "junction",
+  );
+  await assert.rejects(
+    writeManagedPlanAuthorized(
+      human,
+      ".continue/plans/plan-link/PLAN.md",
+      managedPlanContents("plan-link"),
+    ),
+    WorkspaceFsPolicyError,
+  );
+  assert.equal(existsSync(path.join(ws, "src/PLAN.md")), false);
+  mkdirSync(path.join(ws, ".continue/plans/plan-file-link"), {
+    recursive: true,
+  });
+  symlinkSync(
+    path.join(ws, "src/a.txt"),
+    path.join(ws, ".continue/plans/plan-file-link/PLAN.md"),
+  );
+  await assert.rejects(
+    writeManagedPlanAuthorized(
+      human,
+      ".continue/plans/plan-file-link/PLAN.md",
+      managedPlanContents("plan-file-link"),
+    ),
+    WorkspaceFsPolicyError,
+  );
+  assert.equal(readFileSync(path.join(ws, "src/a.txt"), "utf8"), "inside\n");
+  mkdirSync(path.join(ws, ".continue/plans/plan-dir/PLAN.md"), {
+    recursive: true,
+  });
+  await assert.rejects(
+    writeManagedPlanAuthorized(
+      human,
+      ".continue/plans/plan-dir/PLAN.md",
+      managedPlanContents("plan-dir"),
+    ),
+    WorkspaceFsPolicyError,
+  );
+  rmSync(path.join(ws, ".continue/plans/.gitignore"));
+  symlinkSync(
+    path.join(ws, "src/a.txt"),
+    path.join(ws, ".continue/plans/.gitignore"),
+  );
+  await assert.rejects(
+    writeManagedPlanAuthorized(
+      human,
+      ".continue/plans/plan-c/PLAN.md",
+      managedPlanContents("plan-c"),
+    ),
+    WorkspaceFsPolicyError,
+  );
+  assert.equal(
+    existsSync(path.join(ws, ".continue/plans/plan-c/PLAN.md")),
+    false,
+  );
+  rmSync(path.join(ws, ".continue/plans/.gitignore"));
+  await writeManagedPlanAuthorized(human, ".continue/plans/.gitignore", "*\n");
+  await writeManagedPlanAuthorized(
+    human,
+    ".continue/plans/plan-del/PLAN.md",
+    managedPlanContents("plan-del", "completed"),
+  );
+  await deleteAuthorized(human, ".continue/plans/plan-del/PLAN.md");
+  assert.equal(
+    existsSync(path.join(ws, ".continue/plans/plan-del/PLAN.md")),
+    false,
+  );
+});
+
+test("managed plan deleter deletes PLAN for human policy only", async () => {
+  const human = createWorkspaceFsPolicy({
+    workspaceRoot: ws,
+    actor: "human",
+    onDeny: () => {},
+  });
+  const agent = createWorkspaceFsPolicy({
+    workspaceRoot: ws,
+    actor: "agent",
+    onDeny: () => {},
+  });
+  await writeManagedPlanAuthorized(
+    human,
+    ".continue/plans/plan-del2/PLAN.md",
+    managedPlanContents("plan-del2", "completed"),
+  );
+  await assert.rejects(
+    deleteManagedPlanAuthorized(agent, ".continue/plans/plan-del2/PLAN.md"),
+    /managed PLAN\.md is read-only for agents/,
+  );
+  await assert.rejects(
+    deleteManagedPlanAuthorized(human, ".continue/plans/.gitignore"),
+    WorkspaceFsPolicyError,
+  );
+  await assert.rejects(
+    deleteManagedPlanAuthorized(human, "docs/PLAN.md"),
+    WorkspaceFsPolicyError,
+  );
+  await assert.rejects(
+    deleteManagedPlanAuthorized(
+      human,
+      ".continue/plans/plan-del2/../../docs/PLAN.md",
+    ),
+    WorkspaceFsPolicyError,
+  );
+  await assert.rejects(
+    deleteManagedPlanAuthorized(
+      human,
+      ".continue/plans/plan-file-link/PLAN.md",
+    ),
+    WorkspaceFsPolicyError,
+  );
+  await assert.rejects(
+    deleteManagedPlanAuthorized(human, ".continue/plans/plan-dir/PLAN.md"),
+    WorkspaceFsPolicyError,
+  );
+  assert.equal(
+    existsSync(path.join(ws, ".continue/plans/plan-del2/PLAN.md")),
+    true,
+  );
+  assert.equal(
+    readFileSync(path.join(ws, ".continue/plans/.gitignore"), "utf8"),
+    "*\n",
+  );
+  await deleteManagedPlanAuthorized(human, ".continue/plans/plan-del2/PLAN.md");
+  assert.equal(
+    existsSync(path.join(ws, ".continue/plans/plan-del2/PLAN.md")),
+    false,
+  );
+  assert.equal(existsSync(path.join(ws, ".continue/plans/plan-del2")), false);
+  await assert.rejects(
+    deleteManagedPlanAuthorized(human, ".continue/plans/plan-del2/PLAN.md"),
+    (error: unknown) => (error as NodeJS.ErrnoException)?.code === "ENOENT",
+  );
 });
