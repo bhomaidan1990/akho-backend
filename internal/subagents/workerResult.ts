@@ -111,11 +111,19 @@ const LEGAL_TRANSITIONS: Record<WorkerStatus, readonly WorkerStatus[]> = {
 };
 
 export interface WorkerTransitionVerification {
-  attemptId: string;
-  externalTaskId: string;
   expectedAttemptId: string;
   expectedExternalTaskId: string;
-  accepted: true;
+  evidence: {
+    taskId: string;
+    attemptId: string;
+    externalTaskId: string;
+    result: {
+      status: string;
+      taskId?: string;
+      attemptId?: string;
+      provenance?: { source?: string; attemptId?: string; externalTaskId?: string };
+    };
+  };
 }
 
 export function canTransitionWorker(
@@ -124,7 +132,12 @@ export function canTransitionWorker(
   verification?: WorkerTransitionVerification,
 ): boolean {
   if (from === "unknown" && to === "completed") {
-    return !!verification?.accepted && !!verification.expectedAttemptId && verification.attemptId === verification.expectedAttemptId && !!verification.expectedExternalTaskId && verification.externalTaskId === verification.expectedExternalTaskId;
+    const e = verification?.evidence;
+    return !!e && !!verification.expectedAttemptId && !!verification.expectedExternalTaskId &&
+      e.attemptId === verification.expectedAttemptId && e.externalTaskId === verification.expectedExternalTaskId &&
+      e.result.status === "completed" && e.result.taskId === e.taskId && e.result.attemptId === e.attemptId &&
+      e.result.provenance?.source === "local-swarm-mcp" && e.result.provenance.attemptId === e.attemptId &&
+      e.result.provenance.externalTaskId === e.externalTaskId;
   }
   return LEGAL_TRANSITIONS[from].includes(to);
 }

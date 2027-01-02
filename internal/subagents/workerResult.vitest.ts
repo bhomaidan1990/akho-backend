@@ -33,10 +33,14 @@ describe("worker lifecycle transitions", () => {
     expect(canTransitionWorker("verifying", "completed")).toBe(true);
     expect(canTransitionWorker("running", "unknown")).toBe(true);
     expect(canTransitionWorker("unknown", "completed")).toBe(false);
-    expect(canTransitionWorker("unknown", "completed", { attemptId: "a1", externalTaskId: "ext-1", expectedAttemptId: "", expectedExternalTaskId: "", accepted: true })).toBe(false);
-    expect(canTransitionWorker("unknown", "completed", { attemptId: "a1", externalTaskId: "ext-1", expectedAttemptId: "a1", expectedExternalTaskId: "ext-1", accepted: true })).toBe(true);
-    expect(canTransitionWorker("unknown", "completed", { attemptId: "stale", externalTaskId: "ext-1", expectedAttemptId: "a1", expectedExternalTaskId: "ext-1", accepted: true })).toBe(false);
-    expect(canTransitionWorker("unknown", "completed", { attemptId: "a1", externalTaskId: "ext-stale", expectedAttemptId: "a1", expectedExternalTaskId: "ext-1", accepted: true })).toBe(false);
+    const evidence = (attemptId: string, externalTaskId: string) => ({ taskId: "t1", attemptId, externalTaskId, result: { status: "completed", taskId: "t1", attemptId, provenance: { source: "local-swarm-mcp", attemptId, externalTaskId } } });
+    expect(canTransitionWorker("unknown", "completed", { expectedAttemptId: "a1", expectedExternalTaskId: "ext-1", accepted: true } as never)).toBe(false);
+    expect(canTransitionWorker("unknown", "completed", { expectedAttemptId: "", expectedExternalTaskId: "", evidence: evidence("a1", "ext-1") })).toBe(false);
+    expect(canTransitionWorker("unknown", "completed", { expectedAttemptId: "a1", expectedExternalTaskId: "ext-1", evidence: evidence("a1", "ext-1") })).toBe(true);
+    expect(canTransitionWorker("unknown", "completed", { expectedAttemptId: "a1", expectedExternalTaskId: "ext-1", evidence: evidence("stale", "ext-1") })).toBe(false);
+    expect(canTransitionWorker("unknown", "completed", { expectedAttemptId: "a1", expectedExternalTaskId: "ext-1", evidence: evidence("a1", "ext-stale") })).toBe(false);
+    const forged = evidence("a1", "ext-1"); forged.result.provenance.externalTaskId = "ext-forged";
+    expect(canTransitionWorker("unknown", "completed", { expectedAttemptId: "a1", expectedExternalTaskId: "ext-1", evidence: forged })).toBe(false);
     expect(canTransitionWorker("unknown", "running")).toBe(false);
     expect(canTransitionWorker("unknown", "queued")).toBe(false);
   });
