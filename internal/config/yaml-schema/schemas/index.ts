@@ -153,7 +153,7 @@ export const experimentalConfigYamlSchema = z.object({
               .trim()
               .min(2)
               .max(500)
-              .refine((value) => /[\\/]$/.test(value), "includePaths entries must end with /")
+              .refine((value) => /[\\/]$/.test(value) && !value.includes("//") && !value.includes("\\\\"), "includePaths entries must end with /")
               .refine((value) => {
                 const normalized = value.replace(/\\/g, "/").replace(/\/+$/, "");
                 return (
@@ -169,7 +169,7 @@ export const experimentalConfigYamlSchema = z.object({
           .min(1)
           .max(16)
           .optional(),
-        refreshPolicy: z.literal("manual").optional(),
+        refreshPolicy: z.literal("manual"),
       }),
     )
     .max(16)

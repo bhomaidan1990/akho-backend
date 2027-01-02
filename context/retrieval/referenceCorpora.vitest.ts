@@ -14,11 +14,12 @@ const corpus: PinnedReferenceCorpusConfig = {
 };
 
 function createIde(overrides: Record<string, string> = {}) {
-  const inspectPinnedReferenceRepository = vi.fn(async () => ({
-    rootPath: overrides.root ?? "/work/akho-backend",
+  const inspectPinnedReferenceRepository = vi.fn(async (uri: string) => ({
+    rootPath: overrides.root ?? uri.replace("file://", ""),
     commit: overrides.head ?? commit,
     origin:
-      overrides.remote ?? "https://github.com/example/akho-backend.git",
+      overrides.remote ??
+      "https://github.com/example/" + uri.split("/").pop() + ".git",
     status: overrides.status ?? "",
     branch: overrides.branch ?? "devel",
   }));
@@ -207,6 +208,8 @@ describe("pinned reference corpora", () => {
     const oversized = Array.from({ length: 20 }, (_, index) => ({
       ...corpus,
       name: `corpus-${index}`,
+      repositoryUrl: `https://github.com/example/corpus-${index}.git`,
+      localPath: `/work/corpus-${index}`,
     }));
     const result = await resolvePinnedReferenceCorpora(ide, oversized);
     expect(result.ready).toHaveLength(16);

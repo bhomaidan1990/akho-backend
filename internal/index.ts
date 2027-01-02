@@ -1899,7 +1899,7 @@ export interface PinnedReferenceCorpusConfig {
   /** Optional root-relative directory allowlist, each entry must end in a slash; omitted means the whole checkout. */
   includePaths?: string[];
   /** Remote refresh is deliberately not automatic. */
-  refreshPolicy?: "manual";
+  refreshPolicy: "manual";
 }
 
 export interface ExperimentalConfig {

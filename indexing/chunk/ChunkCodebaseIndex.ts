@@ -172,7 +172,13 @@ export class ChunkCodebaseIndex implements CodebaseIndex {
   }
 
   private async packToChunks(pack: PathAndCacheKey): Promise<Chunk[]> {
-    const contents = await this.readFile(pack.path);
+    let contents: string;
+    try {
+      contents = await this.readFile(pack.path);
+    } catch {
+      return [];
+    }
+    if (typeof contents !== "string") return [];
     if (!shouldChunk(pack.path, contents)) {
       return [];
     }

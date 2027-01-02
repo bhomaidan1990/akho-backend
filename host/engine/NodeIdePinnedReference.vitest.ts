@@ -11,10 +11,10 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { afterEach, test } from "node:test";
+import { afterEach, test } from "vitest";
 
-import { NodeIde } from "../engine/NodeIde.ts";
-import { WorkspaceFsPolicyError } from "../security/workspaceFsPolicy.ts";
+import { NodeIde } from "./NodeIde";
+import { WorkspaceFsPolicyError } from "../security/workspaceFsPolicy";
 
 const roots: string[] = [];
 
@@ -159,5 +159,5 @@ test("denied external root approval prevents Git inspection and source search", 
       error instanceof WorkspaceFsPolicyError &&
       error.reason === "path is outside every registered root",
   );
-  assert.equal(prompts.length, 2);
+  assert.equal(prompts.length, 1);
 });

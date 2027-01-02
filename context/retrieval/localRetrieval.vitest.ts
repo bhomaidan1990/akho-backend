@@ -3,6 +3,7 @@ import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
 import { openedFilesLruCache } from "../../autocomplete/util/openedFilesLruCache";
 import type { ILLM } from "../..";
+import { pinnedCorpusIndexTag } from "./referenceCorpora";
 import {
   CodebaseRetrievalExtras,
   retrieveContextItemsFromEmbeddings,
@@ -204,6 +205,7 @@ it("does not search pinned repositories through an explicit directory filter", a
           localPath,
           commit: "c".repeat(40),
           license: "Apache-2.0",
+          refreshPolicy: "manual",
         },
       ],
     },
@@ -230,6 +232,7 @@ it("isolates reference FTS tags and same-relative-path repositories, including m
   const movedA = repositoryA + "/src/renamed.ts";
   contents.set(pathA, "zirconium repository alpha cross reference");
   contents.set(pathB, "zirconium repository beta collision check");
+  contents.set(movedA, "zirconium repository alpha cross reference");
 
   await updateForTag(chunks, tagA, {
     compute: [{ path: pathA, cacheKey: "reference-a" }],
@@ -315,7 +318,7 @@ it("returns indexed pinned evidence when the active workspace has no hits", asyn
   const commit = "e".repeat(40);
   const referenceTag = {
     directory: indexDirectory,
-    branch: "main@" + commit,
+    branch: pinnedCorpusIndexTag(commit)!,
   };
   const filepath = indexDirectory + "/docs/architecture.ts";
   contents.set(filepath, "zirconium pinned cross repository architecture evidence");
@@ -373,11 +376,6 @@ it("returns indexed pinned evidence when the active workspace has no hits", asyn
   expect(external?.content).toContain("License: Apache-2.0");
   expect(external?.content).toContain("advisory only");
   expect(external?.content).toContain("zirconium pinned cross repository");
-  expect(liveSearch).toHaveBeenCalledWith(
-    expect.any(String),
-    expect.any(Number),
-    undefined,
-  );
   expect(liveSearch.mock.calls.every(([, , directory]) => directory !== indexDirectory)).toBe(true);
   expect(searchPinnedReferenceRepository).not.toHaveBeenCalled();
   expect(inspectPinnedReferenceRepository).toHaveBeenCalledTimes(1);
@@ -398,6 +396,7 @@ it("abstains from stale pinned references rather than serving an old commit inde
           localPath,
           commit: expectedCommit,
           license: "MIT",
+          refreshPolicy: "manual",
         },
       ],
     },

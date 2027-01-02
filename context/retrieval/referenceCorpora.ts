@@ -152,8 +152,7 @@ async function resolveOne(
   );
   if (
     !configured ||
-    configured.refreshPolicy !== undefined &&
-      configured.refreshPolicy !== "manual" ||
+    configured.refreshPolicy !== "manual" ||
     !cleanLabel(configured.license, 80) ||
     !/^[a-f0-9]{40}$/i.test(configured.commit ?? "") ||
     (configured.includePaths !== undefined && includePaths === undefined)
@@ -205,7 +204,7 @@ async function resolveOne(
       branch: metadata.branch || "DETACHED",
       indexTag: pinnedCorpusIndexTag(
         metadata.commit,
-        includePaths,
+        configured.includePaths,
       )!,
     },
   };

@@ -69,7 +69,13 @@ async function runBounded(
   args: string[],
   cwd: string,
   options: { timeoutMs?: number; maxOutputBytesPerStream?: number } = {},
-): Promise<{ code: number | null; stdout: string; stderr: string }> {
+): Promise<{
+  code: number | null;
+  stdout: string;
+  stderr: string;
+  truncated: { stdout: boolean; stderr: boolean };
+  killReason?: "timeout" | "cancelled";
+}> {
   const result = await executeArgv({
     executable: command,
     args,
@@ -84,6 +90,8 @@ async function runBounded(
     code: result.exitCode,
     stdout: result.stdout,
     stderr: result.stderr,
+    truncated: result.truncated,
+    killReason: result.killReason,
   };
 }
 
@@ -156,8 +164,11 @@ export class NodeIde extends FileSystemIde {
     continueSessionId: string,
   ) => Promise<{ cancelled: boolean }>;
 
-  constructor(private readonly workspaceUri: string) {
+  private readonly workspaceUri: string;
+
+  constructor(workspaceUri: string) {
     super(workspaceUri);
+    this.workspaceUri = workspaceUri;
     this.fsPolicy = createWorkspaceFsPolicy({
       actor: "agent",
       workspaceRoot: workspaceUri,
@@ -633,6 +644,17 @@ export class NodeIde extends FileSystemIde {
           // dependency trees or other globally ignored content.
           "--glob",
           defaultIgnoresGlob,
+          ...[
+            "!**/.env*",
+            "!**/.private/**",
+            "!**/private/**",
+            "!**/secrets/**",
+            "!**/.secrets/**",
+            "!**/.ssh/**",
+            "!**/*.key",
+            "!**/*.pem",
+            "!**/id_rsa*",
+          ].flatMap((pattern) => ["--glob", pattern]),
           "-m",
           String(maxResults),
           "-e",
