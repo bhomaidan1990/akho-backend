@@ -118,7 +118,7 @@ test("approved pinned search is confined to allowed directories and global secur
     "pinned_reference_search_marker",
     10,
     uri,
-    ["docs/"],
+    ["docs"],
   );
 
   assert.match(result, /docs\/allowed\.ts/);
