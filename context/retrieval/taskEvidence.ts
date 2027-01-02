@@ -345,9 +345,13 @@ function pinnedReferences(
   const config = extras.config as unknown as RetrievalConfigWithReferences;
   const configured = config.experimental?.referenceCorpora;
   if (!Array.isArray(configured)) return [];
+  const seenNames = new Set<string>();
   return configured.filter((item): item is PinnedReferenceConfig => {
     if (!item || typeof item !== "object") return false;
     const value = item as PinnedReferenceConfig;
+    const normalizedName = typeof value.name === "string" ? value.name.trim().toLowerCase() : "";
+    if (!normalizedName || seenNames.has(normalizedName)) return false;
+    seenNames.add(normalizedName);
     return (
       typeof value.name === "string" &&
       typeof value.repositoryUrl === "string" &&
@@ -460,7 +464,7 @@ function pinnedFallbackEvidence(
     if (groups.length) {
       results.push({
         corpus,
-        branch: branch || "detached",
+        branch,
         groups: groups.slice(0, MAX_RESULTS_PER_REPOSITORY),
       });
     }
@@ -478,7 +482,7 @@ async function verifyRepositoryGroups(
   indexTag?: string,
   readFile?: (uri: string) => Promise<string>,
 ): Promise<RepositoryEvidence | undefined> {
-  if (!/^[a-f0-9]{40}$/i.test(commit)) return undefined;
+  if (!/^[a-f0-9]{40}$/i.test(commit) || !branch || branch === "NONE" || branch === "detached") return undefined;
   const read = readFile;
   if (!read) return undefined;
   const hashes = new Map<string, string>();
@@ -515,7 +519,7 @@ async function verifyRepositoryGroups(
   return {
     kind,
     repository,
-    branch: branch || "detached",
+    branch,
     commit: commit.toLowerCase(),
     ...(license ? { license } : {}),
     ...(indexTag ? { indexTag } : {}),
@@ -564,10 +568,19 @@ async function repositoryEvidence(
   items: ContextItem[],
   ide: IDE,
   allowLiveSearch: boolean,
+  allRootPaths: string[] = [],
 ): Promise<RepositoryEvidence | undefined> {
   const groups = items.flatMap((item) =>
     workspaceEvidenceGroups(item, workspace.directory, allowLiveSearch),
-  );
+  ).filter((group) => {
+    const sourcePath = localPath(group.uri);
+    if (!sourcePath) return false;
+    return !allRootPaths.some(
+      (root) =>
+        root.length > workspace.rootPath.length &&
+        relativePathWithin(root, group.uri) !== undefined,
+    );
+  });
   return verifyRepositoryGroups(
     "workspace",
     workspace.repository,
@@ -636,6 +649,7 @@ export async function prefetchTaskEvidence(
               items,
               extras.ide,
               workspaceIdentities.length === 1,
+              workspaceIdentities.flatMap((entry) => entry ? [entry.rootPath] : []),
             ).catch(() => undefined),
           ]
         : [],
@@ -670,7 +684,7 @@ export async function prefetchTaskEvidence(
         ? indexedGroups
         : fallbackResults.flatMap((result) => result.groups);
       const referenceBranch =
-        indexedBranch ?? fallbackResults[0]?.branch ?? "detached";
+        indexedBranch ?? fallbackResults[0]?.branch ?? "";
       return verifyRepositoryGroups(
         "reference",
         corpus.repositoryUrl,

@@ -543,7 +543,7 @@ export class CodebaseIndexer {
         const branch =
           branchOverrides?.[directory] ??
           normalizeBranchTag(await this.ide.getBranch(directory));
-        rememberBranchTag(directory, branch);
+        if (!branchOverrides?.[directory]) rememberBranchTag(directory, branch);
 
         const dirBasename = getUriPathBasename(directory);
         yield {
@@ -589,7 +589,7 @@ export class CodebaseIndexer {
           // we would write; re-walk under the new branch.
           continue;
         }
-        rememberBranchTag(directory, branchAfterWalk);
+        if (!branchOverrides?.[directory]) rememberBranchTag(directory, branchAfterWalk);
 
         const repoName = await this.ide.getRepoName(directory);
         let nextLogThreshold = 0;
@@ -647,7 +647,7 @@ export class CodebaseIndexer {
         const branchAfterIndex =
           branchOverrides?.[directory] ??
           normalizeBranchTag(await this.ide.getBranch(directory));
-        rememberBranchTag(directory, branchAfterIndex);
+        if (!branchOverrides?.[directory]) rememberBranchTag(directory, branchAfterIndex);
         if (branchAfterIndex !== branchAfterWalk && attempt === 0) {
           // Branch switched while indexing: what we just wrote is tagged
           // with the old branch, so re-index once under the new tag

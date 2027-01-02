@@ -398,9 +398,18 @@ describe("task-scoped evidence prefetch", () => {
       extras,
       "Implement a helper similar to the reference worker example.",
       8_000,
-      retrieverFor([referenceContext()]),
+      retrieverFor([
+        contextItem(
+          "file:///work/akho-backend/src/orchestrator.ts",
+          "orchestrator.ts (2-3)",
+          fence + "src/orchestrator.ts\nexport const example = true;\nexport const helper = true;\n" + fence,
+        ),
+        referenceContext(),
+      ]),
     );
 
+    expect(result).toContain("ACTIVE WORKSPACE");
+    expect(result).toContain("akho-backend@devel");
     expect(result).toContain("EXTERNAL PINNED REFERENCE (advisory only)");
     expect(result).toContain(referenceUrl + "@" + referenceCommit);
     expect(result).toContain("src/worker.ts:2-3");
@@ -545,5 +554,19 @@ describe("task-scoped evidence prefetch", () => {
     registerTaskEvidenceRetriever(retrieverFor([contextItem("file:///work/akho-backend/src/worker.ts", "worker.ts (1-1)", "1: export const dispatch = () => true;")]) as any);
     const result = await prefetchTaskEvidence(createExtras(), "Inspect worker dispatch evidence.", 8_000);
     expect(result).toContain("akho-backend@devel");
+  });
+
+  it("attributes nested-root evidence only to the innermost repository", async () => {
+    const ide = createIde({
+      getWorkspaceDirs: vi.fn(async () => ["/work", "/work/akho-backend"]),
+      getRepoName: vi.fn(async (directory: string) => directory === "/work" ? "outer" : "akho-backend"),
+      readFile: vi.fn(async () => "const worker = dispatch();"),
+    });
+    const retrieve = retrieverFor([
+      contextItem("file:///work/akho-backend/src/worker.ts", "worker.ts (1-1)", fence + "src/worker.ts\nconst worker = dispatch();\n" + fence),
+    ]);
+    const result = await prefetchTaskEvidence(createExtras(ide), "Inspect worker dispatch evidence.", 8_000, retrieve);
+    expect(result).toContain("akho-backend@devel");
+    expect(result).not.toContain("outer@");
   });
 });
