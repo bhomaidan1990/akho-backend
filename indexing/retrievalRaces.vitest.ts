@@ -291,6 +291,55 @@ describe("pinned repository index identity and cancellation", () => {
     expect(signal?.aborted).toBe(true);
   });
 
+  test("targeted cancellation requires the exact pinned index identity when supplied", async () => {
+    let signal: AbortSignal | undefined;
+    class IdentityIndexer extends CodebaseIndexer {
+      async *refreshDirs(_dirs: string[], active: AbortSignal) {
+        signal = active;
+        yield { progress: 0.1, desc: "Reference indexing", status: "indexing" as const };
+        await new Promise<void>((resolve) => {
+          active.addEventListener("abort", () => resolve(), { once: true });
+        });
+        yield { progress: 0, desc: "Cancelled", status: "cancelled" as const };
+      }
+    }
+    const configHandler: any = {
+      loadConfig: async () => ({ config: undefined }),
+      onConfigUpdate: () => undefined,
+    };
+    const ide: any = {
+      getIdeSettings: async () => ({}),
+      getWorkspaceDirs: async () => [],
+      getBranch: async () => "main",
+    };
+    const indexer = new IdentityIndexer(configHandler, ide);
+    await indexer.initPromise;
+    const directory = "file:///references/shared-path";
+    const expectedTag = "ref-" + "a".repeat(40) + "-bbbbbbbbbbbb";
+    const active = indexer.refreshCodebaseIndex(
+      [directory],
+      { [directory]: expectedTag },
+      { localOnly: true },
+    );
+    await delay(20);
+
+    expect(
+      indexer.cancelCodebaseIndexRefresh(
+        [directory],
+        { [directory]: "ref-" + "c".repeat(40) + "-dddddddddddd" },
+      ),
+    ).toBe(false);
+    expect(signal?.aborted).toBe(false);
+    expect(
+      indexer.cancelCodebaseIndexRefresh(
+        [directory],
+        { [directory]: expectedTag },
+      ),
+    ).toBe(true);
+    await active;
+    expect(signal?.aborted).toBe(true);
+  });
+
   test("requireIdle refuses a manual corpus refresh without interrupting active indexing", async () => {
     let signal: AbortSignal | undefined;
     class BusyIndexer extends CodebaseIndexer {
