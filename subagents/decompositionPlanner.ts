@@ -3,7 +3,7 @@ import {
   DECOMPOSITION_CAPS,
   DecompositionBudgetLimits,
   DecompositionPlan,
-  repairDecompositionPlan,
+  prepareDecompositionPlan,
   validateDecompositionPlan,
 } from "../internal/subagents/decompositionPlan";
 
@@ -17,6 +17,8 @@ export interface DecompositionDecision {
   decision: "single" | "decomposed" | "fallback";
   assessment: ComplexityAssessment;
   plan?: DecompositionPlan;
+  continuationPlans?: unknown[];
+  rejectedSubtasks?: { id: string; reason: string }[];
   order?: string[];
   planHash?: string;
   notice: string;
@@ -157,20 +159,16 @@ export async function planDecomposition(args: {
         repairAttempted,
       };
     }
-    const repaired =
+    const prepared =
       verdict.kind === "plan"
-        ? repairDecompositionPlan(verdict.plan, {
+        ? prepareDecompositionPlan(verdict.plan, {
             activeToolNames: args.activeToolNames,
             minContextTokens: args.minContextTokens,
             objective: args.objective,
-            // The planner path has its own repair retry and the
-            // deterministic multi-area fallback. A generic split here
-            // would lose area coverage from a one-subtask plan and
-            // dispatch workers for requests the fallback correctly
-            // leaves single-agent. Explicit plan dispatch splits.
             allowDeterministicSplit: false,
           })
         : undefined;
+    const repaired = prepared?.plans[0];
     const repairedCount =
       repaired &&
       typeof repaired === "object" &&
@@ -232,7 +230,9 @@ export async function planDecomposition(args: {
       },
     );
     if (result.ok) {
-      const notice = `Decomposed into ${result.plan.subtasks.length} read-only subtasks: ${result.order.join(", ")}.`;
+      const queued = prepared && prepared.plans.length > 1 ? ` ${prepared.plans.length - 1} continuation batch(es) queued.` : "";
+      const rejected = prepared?.rejectedSubtasks.length ? ` Rejected isolated subtasks: ${prepared.rejectedSubtasks.map((t) => t.id).join(", ")}.` : "";
+      const notice = `Decomposed into ${result.plan.subtasks.length} read-only subtasks: ${result.order.join(", ")}.${queued}${rejected}`;
       args.onNotice?.(notice);
       return {
         mode: "decomposed",
@@ -243,6 +243,8 @@ export async function planDecomposition(args: {
           reasons: ["selected model chose decomposition"],
         },
         plan: result.plan,
+        continuationPlans: prepared?.plans.slice(1),
+        rejectedSubtasks: prepared?.rejectedSubtasks,
         order: result.order,
         planHash: result.planHash,
         notice,

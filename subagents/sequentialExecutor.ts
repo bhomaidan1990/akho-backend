@@ -36,7 +36,10 @@ import {
   WorkerRoutingTrace,
   WorkerSchedulingState,
 } from "../internal/subagents/workerResult";
-import { buildReadOnlyWorkerPrompt } from "../internal/subagents/workerPrompt";
+import {
+  buildReadOnlyWorkerPrompt,
+  workerPromptBudget,
+} from "../internal/subagents/workerPrompt";
 
 import {
   PoolRequirement,
@@ -176,7 +179,7 @@ export function buildSubtaskPrompt(
     acceptanceCriteria: subtask.acceptanceCriteria,
     requiredReadCapabilities: subtask.requiredReadCapabilities.length ? subtask.requiredReadCapabilities : subtask.files?.length ? ["read_file", "grep_search"] : [],
     dependencyResults,
-    maxChars: subtask.budget.contextTokens * 4,
+    maxChars: workerPromptBudget(subtask.budget.contextTokens).maxChars,
   });
   if (!built.ok) {
     throw new Error(built.error);

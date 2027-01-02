@@ -18,6 +18,13 @@ export type ReadOnlyWorkerPromptResult =
       promptChars: number;
       boilerplateChars: number;
       truncatedSections: string[];
+      budget: {
+        maxChars: number;
+        mandatoryChars: number;
+        optionalChars: number;
+        remainingChars: number;
+        estimatedPromptTokens: number;
+      };
     }
   | {
       ok: false;
@@ -25,6 +32,26 @@ export type ReadOnlyWorkerPromptResult =
       requiredChars: number;
       maxChars: number;
     };
+
+export function workerPromptBudget(contextTokens: number): {
+  contextTokens: number;
+  outputReserveTokens: number;
+  boilerplateReserveTokens: number;
+  promptTokens: number;
+  maxChars: number;
+} {
+  const declared = Number.isFinite(contextTokens) ? Math.max(0, Math.floor(contextTokens)) : 0;
+  const outputReserveTokens = Math.min(4096, Math.floor(declared / 4));
+  const boilerplateReserveTokens = Math.min(4096, Math.floor(declared / 4));
+  const promptTokens = Math.max(1024, declared - outputReserveTokens - boilerplateReserveTokens);
+  return {
+    contextTokens: declared,
+    outputReserveTokens,
+    boilerplateReserveTokens,
+    promptTokens,
+    maxChars: promptTokens * 4,
+  };
+}
 
 const READ_ONLY_POLICY =
   "Allowed read tools only: {capabilities}. Terminal, MCP, browser, web, screenshots, external reads, writes, and nested delegation are unavailable. If a needed tool or evidence is unavailable, submit a blocked result naming the blocker instead of guessing. Blockers only for work that cannot be completed; other gaps belong in summary or findings.";
@@ -38,8 +65,9 @@ function truncateOptionalSection(
   if (value.length <= availableChars) {
     return { value, truncated: false };
   }
-  const omitted = value.length;
-  const marker = `[ ${label.toUpperCase()} TRUNCATED: source omitted because the worker prompt budget was reached (${omitted} source characters). ]`;
+  const markerFor = (omitted: number) =>
+    `[ ${label.toUpperCase()} TRUNCATED: source omitted because the worker prompt budget was reached (${omitted} source characters). ]`;
+  let marker = markerFor(value.length);
   if (marker.length > availableChars) {
     return {
       value: "",
@@ -48,6 +76,7 @@ function truncateOptionalSection(
     };
   }
   const prefixChars = Math.max(0, availableChars - marker.length - 1);
+  marker = markerFor(Math.max(0, value.length - prefixChars));
   const prefix = prefixChars > 0 ? `${value.slice(0, prefixChars)}\n` : "";
   return { value: prefix + marker, truncated: true };
 }
@@ -141,5 +170,12 @@ export function buildReadOnlyWorkerPrompt(
     promptChars: prompt.length,
     boilerplateChars: mandatory.length,
     truncatedSections,
+    budget: {
+      maxChars,
+      mandatoryChars: mandatory.length,
+      optionalChars: prompt.length - mandatory.length,
+      remainingChars: maxChars - prompt.length,
+      estimatedPromptTokens: Math.ceil(prompt.length / 4),
+    },
   };
 }

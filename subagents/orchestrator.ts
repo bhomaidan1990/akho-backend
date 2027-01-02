@@ -1415,7 +1415,7 @@ export class SubagentOrchestrator {
   ): Promise<WorkerRunSnapshot> {
     this.markStaleRecordsInterrupted();
     const maxWorkers = clampMaxWorkers(this.deps.maxWorkers);
-    const accepted = tasks.slice(0, maxWorkers);
+    const accepted = tasks;
     const runId = this.deps.runId ?? randomUUID();
     const maxTools =
       this.deps.maxToolsPerWorker ?? SUBAGENT_PHASE_A_LIMITS.maxToolsPerWorker;

@@ -19,7 +19,7 @@ export const delegateResearchTool: Tool = {
   function: {
     name: BuiltInToolNames.DelegateResearch,
     description:
-      "Launch 1 to 3 read-only research workers in parallel or queued, each investigating one independent question about this workspace with ls, grep, glob, and file reads only. Use it when a question splits into independent parts, for example tracing separate callers, settings, or tests. Each worker returns typed findings with file and line evidence, files read, and blockers. Workers cannot edit files, run commands, browse, or delegate further. Give each worker a self-contained prompt naming the exact files, symbols, or questions to check. Synthesize your answer from the returned findings and cite their evidence.",
+      "Launch 1 to 12 read-only research workers, queued by measured capacity, in parallel or queued, each investigating one independent question about this workspace with ls, grep, glob, and file reads only. Use it when a question splits into independent parts, for example tracing separate callers, settings, or tests. Each worker returns typed findings with file and line evidence, files read, and blockers. Workers cannot edit files, run commands, browse, or delegate further. Give each worker a self-contained prompt naming the exact files, symbols, or questions to check. Synthesize your answer from the returned findings and cite their evidence.",
     parameters: {
       type: "object",
       properties: {
@@ -36,8 +36,8 @@ export const delegateResearchTool: Tool = {
         tasks: {
           type: "array",
           minItems: 1,
-          maxItems: 3,
-          description: "Independent research tasks, at most 3.",
+          maxItems: 12,
+          description: "Independent research tasks, at most 12, queued by capacity.",
           items: {
             type: "object",
             required: ["title", "prompt"],
@@ -59,7 +59,7 @@ export const delegateResearchTool: Tool = {
   },
   defaultToolPolicy: "allowedWithoutPermission",
   systemMessageDescription: {
-    prefix: `To delegate independent read-only research to workers, call the ${BuiltInToolNames.DelegateResearch} tool with 1 to 3 tasks. For example:`,
+    prefix: `To delegate independent read-only research to workers, call the ${BuiltInToolNames.DelegateResearch} tool with 1 to 12 tasks. For example:`,
     exampleArgs: [
       [
         "tasks",
