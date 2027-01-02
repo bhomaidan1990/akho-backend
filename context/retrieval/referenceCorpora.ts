@@ -12,6 +12,7 @@ export interface ResolvedPinnedReferenceCorpus {
   commit: string;
   license: string;
   branch: string;
+  indexTag: string;
 }
 
 export type PinnedReferenceCorpusSkipReason =
@@ -162,6 +163,7 @@ async function resolveOne(
       commit: headResult.stdout.toLowerCase(),
       license: cleanLabel(configured.license, 80)!,
       branch: branchResult?.stdout || "DETACHED",
+      indexTag: `${branchResult?.stdout || "DETACHED"}@${headResult.stdout.toLowerCase()}`,
     },
   };
 }
