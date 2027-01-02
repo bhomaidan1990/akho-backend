@@ -124,20 +124,13 @@ export class SecretStoreFile implements SecretStore {
       } catch {}
     }
   }
-  private key(): Buffer {
+  private existingKey(): Buffer | undefined {
     let text: string;
     try {
       text = readFileSync(this.keyFile, "utf8").trim();
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-      if (!this.legacyToken && Object.keys(this.read()).length > 0) {
-        throw new Error(
-          "secret store key is missing but encrypted secrets exist, refusing to generate a replacement key",
-        );
-      }
-      const key = randomBytes(32);
-      atomicWrite0600(this.keyFile, key.toString("base64") + "\n");
-      return key;
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+      throw error;
     }
     const raw = Buffer.from(text, "base64");
     if (
@@ -150,6 +143,18 @@ export class SecretStoreFile implements SecretStore {
       );
     }
     return raw;
+  }
+  private key(): Buffer {
+    const existing = this.existingKey();
+    if (existing) return existing;
+    if (Object.keys(this.read()).length > 0) {
+      throw new Error(
+        "secret store key is missing but encrypted secrets exist, refusing to generate a replacement key",
+      );
+    }
+    const key = randomBytes(32);
+    atomicWrite0600(this.keyFile, key.toString("base64") + "\n");
+    return key;
   }
   private legacyKey(): Buffer | undefined {
     return this.legacyToken
@@ -182,9 +187,9 @@ export class SecretStoreFile implements SecretStore {
       return {};
     }
   }
-  private encrypt(value: string): string {
+  private encrypt(value: string, key: Buffer = this.key()): string {
     const iv = randomBytes(12);
-    const cipher = createCipheriv("aes-256-gcm", this.key(), iv);
+    const cipher = createCipheriv("aes-256-gcm", key, iv);
     const body = Buffer.concat([cipher.update(value, "utf8"), cipher.final()]);
     return [
       iv.toString("base64"),
@@ -203,17 +208,62 @@ export class SecretStoreFile implements SecretStore {
     );
   }
   private migrateLegacy(all: Record<string, string>): Record<string, string> {
-    this.key();
+    const entries = Object.entries(all);
+    if (entries.length === 0) {
+      this.key();
+      return all;
+    }
+    const existing = this.existingKey();
+    if (!existing) {
+      const legacy = this.legacyKey();
+      if (!legacy) {
+        throw new Error(
+          "secret store key is missing but encrypted secrets exist, refusing to generate a replacement key",
+        );
+      }
+      const plaintexts: Record<string, string> = {};
+      for (const [name, packed] of entries) {
+        try {
+          plaintexts[name] = this.decrypt(packed, legacy);
+        } catch {
+          throw new Error(
+            "secret store key is missing and legacy token cannot decrypt existing secrets, refusing to generate a replacement key, encrypted secrets preserved",
+          );
+        }
+      }
+      const backup = this.file + ".legacy-backup";
+      atomicWrite0600(backup, readFileSync(this.file, "utf8"));
+      const key = randomBytes(32);
+      const next: Record<string, string> = {};
+      for (const [name, value] of Object.entries(plaintexts)) {
+        next[name] = this.encrypt(value, key);
+        if (this.decrypt(next[name], key) !== value) {
+          rmSync(backup, { force: true });
+          throw new Error(
+            "secret store legacy migration verification failed, encrypted secrets preserved",
+          );
+        }
+      }
+      try {
+        atomicWrite0600(this.keyFile, key.toString("base64") + "\n");
+        this.write(next);
+      } catch (error) {
+        rmSync(this.keyFile, { force: true });
+        throw error;
+      }
+      rmSync(backup, { force: true });
+      return next;
+    }
     const legacy = this.legacyKey();
     if (!legacy) return all;
     let changed = false;
     const next = { ...all };
-    for (const [name, packed] of Object.entries(all)) {
+    for (const [name, packed] of entries) {
       try {
-        this.decrypt(packed, this.key());
+        this.decrypt(packed, existing);
       } catch {
         try {
-          next[name] = this.encrypt(this.decrypt(packed, legacy));
+          next[name] = this.encrypt(this.decrypt(packed, legacy), existing);
           changed = true;
         } catch {}
       }
