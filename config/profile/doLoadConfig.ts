@@ -322,6 +322,8 @@ export default async function doLoadConfig(options: {
         newConfig.experimental,
       ).enabled,
       enableSkillCatalog: newConfig.experimental?.enableSkillCatalog,
+      enableAgentReachResearch:
+        newConfig.experimental?.enableAgentReachResearch === true,
       enableSubagentsPhaseA: newConfig.experimental.enableSubagentsPhaseA,
       enableSubagentsPhaseB: newConfig.experimental.enableSubagentsPhaseB,
       enableSubagentsPhaseC: newConfig.experimental.enableSubagentsPhaseC,
