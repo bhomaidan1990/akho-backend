@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { LLMConfigurationStatuses } from "../../internal/llm/constants";
 import { parseWorkerRunSnapshot } from "../../internal/subagents/workerResult";
 
@@ -113,7 +113,7 @@ describe("delegate_research decomposition plan path", () => {
     toast = "Deny",
     parallel?: boolean,
     phaseC = false,
-    idSuffix = "",
+    idSuffix = "-auto" + Math.random().toString(36).slice(2, 10),
     toolsSeen: string[][] = [],
   ) {
     const llm = {
@@ -596,6 +596,7 @@ describe("delegate_research decomposition plan path", () => {
     );
     expect(JSON.parse(retry[0].content).workersStarted).toBe(1);
   });
+
 
   it("parallel read-only is safe-default off with per-worker scheduling state visible", async () => {
     const { delegateResearchImpl } = await import("./delegateResearch");
@@ -2289,5 +2290,151 @@ describe("fleet placement resident replicas before unloaded distinct models", ()
     );
     expect(picks).not.toContain("unloaded-large");
     clearLiveModels();
+  });
+});
+
+describe("delegate_research plan durable claim restart gap-C", () => {
+  it("duplicate plan after restart does not redispatch workers", async () => {
+    const plan = {
+      schemaVersion: 1,
+      objective: "Trace areas restart",
+      subtasks: [
+        { id: "a", objective: "Trace a restart", acceptanceCriteria: ["evidence"], dependencies: [], requiredReadCapabilities: ["read_file"], risk: "low", budget: { contextTokens: 8000, toolCalls: 8, timeSeconds: 300 } },
+        { id: "b", objective: "Trace b restart", acceptanceCriteria: ["evidence"], dependencies: ["a"], requiredReadCapabilities: ["read_file"], risk: "low", budget: { contextTokens: 8000, toolCalls: 8, timeSeconds: 300 } },
+      ],
+    };
+    const llm = {
+      title: "Fake", model: "fake", providerName: "ollama", apiBase: "http://localhost:11434", contextLength: 32768,
+      capabilities: { tools: true, uploadImage: false },
+      getConfigurationStatus: () => LLMConfigurationStatuses.VALID,
+      countTokens: (text: string) => Math.ceil(text.length / 4),
+      async *streamChat() {
+        yield { role: "assistant", content: "", toolCalls: [{ id: "call-1", type: "function", function: { name: "submit_result", arguments: JSON.stringify({ status: "blocked", summary: "", findings: [], filesRead: [], blockers: ["evidence unavailable"] }) } }] };
+        return { role: "assistant", content: "" };
+      },
+    };
+    const state = {
+      config: { modelsByRole: { chat: [llm] }, selectedModelByRole: { chat: llm }, experimental: { enableSubagentsPhaseA: true, enableDecompositionPlanning: true } },
+      sessionId: "s-dup-plan-restart-" + Math.random().toString(36).slice(2,10), toolCallId: "t-dup-plan-restart", abortSignal: new AbortController().signal,
+      onPartialOutput: () => undefined,
+      ide: { getWorkspaceDirs: async () => ["/tmp/ws"], readFile: async () => "line1\nline2", showToast: async () => "Deny" },
+      llm,
+    } as never;
+    vi.resetModules();
+    const { delegateResearchImpl } = await import("./delegateResearch");
+    const first = await delegateResearchImpl({ plan }, state);
+    expect(JSON.parse(first[0].content).workersStarted).toBe(1);
+    vi.resetModules();
+    const restarted = await import("./delegateResearch");
+    const second = await restarted.delegateResearchImpl({ plan }, { ...(state as any), toolCallId: "t-after-restart" });
+    const parsed = JSON.parse(second[0].content);
+    expect(parsed.runId).toBe(JSON.parse(first[0].content).runId);
+    expect(parsed.workersStarted).toBe(0);
+    expect(parsed.workers.map((w: any) => w.status)).toEqual(JSON.parse(first[0].content).workers.map((w: any) => w.status));
+  });
+
+  async function replanFixture(label: string) {
+    const suffix = label + "-" + Math.random().toString(36).slice(2, 10);
+    const plan = {
+      schemaVersion: 1,
+      objective: "Trace areas replan " + suffix,
+      subtasks: [
+        { id: "a", objective: "Trace a replan " + suffix, acceptanceCriteria: ["evidence"], dependencies: [], requiredReadCapabilities: ["read_file"], risk: "low", budget: { contextTokens: 8000, toolCalls: 8, timeSeconds: 300 } },
+        { id: "b", objective: "Trace b replan " + suffix, acceptanceCriteria: ["evidence"], dependencies: ["a"], requiredReadCapabilities: ["read_file"], risk: "low", budget: { contextTokens: 8000, toolCalls: 8, timeSeconds: 300 } },
+      ],
+    };
+    const { validateDecompositionPlan } = await import("../../internal/subagents/decompositionPlan");
+    const validation = validateDecompositionPlan(plan);
+    if (!validation.ok) throw new Error("plan");
+    const proposed = structuredClone(plan);
+    proposed.subtasks[1].objective = "Trace b revised replan " + suffix;
+    const arg = {
+      previousPlan: plan,
+      plan: proposed,
+      previousPlanVersion: 1,
+      originatingChecks: [{
+        schemaVersion: 1, id: "evidence-" + suffix, type: "evidence", runId: "plan-original-" + suffix,
+        attempt: 1, revision: validation.planHash, cwd: "/tmp/ws", procedureKind: "procedure",
+        procedure: "check evidence", startedAt: 1, endedAt: 2, exitStatus: null, outcome: "FAIL",
+        evidenceKind: "executed", output: "missing evidence", outputTruncated: false, artifactRefs: [],
+        reason: "Required evidence location is missing.", required: true,
+      }],
+    };
+    let calls = 0;
+    const llm = {
+      title: "Fake", model: "fake", providerName: "ollama", apiBase: "http://localhost:11434", contextLength: 32768,
+      capabilities: { tools: true, uploadImage: false },
+      getConfigurationStatus: () => LLMConfigurationStatuses.VALID,
+      countTokens: (text: string) => Math.ceil(text.length / 4),
+      async *streamChat() {
+        calls += 1;
+        yield { role: "assistant", content: "", toolCalls: [{ id: "call-1", type: "function", function: { name: "submit_result", arguments: JSON.stringify({ status: "blocked", summary: "", findings: [], filesRead: [], blockers: ["evidence unavailable"] }) } }] };
+        return { role: "assistant", content: "" };
+      },
+    };
+    const state = {
+      config: { modelsByRole: { chat: [llm] }, selectedModelByRole: { chat: llm }, experimental: { enableSubagentsPhaseA: true, enableDecompositionPlanning: true, enableSubagentsPhaseC: true } },
+      sessionId: "s-replan-" + suffix, toolCallId: "t-replan-" + suffix, abortSignal: new AbortController().signal,
+      onPartialOutput: () => undefined,
+      ide: { getWorkspaceDirs: async () => ["/tmp/ws"], readFile: async () => "line1\nline2", showToast: async () => "Allow" },
+      llm,
+    } as never;
+    return { arg, state, calls: () => calls };
+  }
+
+  it("concurrent duplicate replan calls run workers once", async () => {
+    const { arg, state, calls } = await replanFixture("concurrent");
+    vi.resetModules();
+    const { delegateResearchImpl } = await import("./delegateResearch");
+    const [first, second] = await Promise.all([
+      delegateResearchImpl({ replan: arg }, state),
+      delegateResearchImpl({ replan: arg }, { ...(state as any), toolCallId: "t-replan-concurrent-duplicate" }),
+    ]);
+    const firstParsed = JSON.parse(first[0].content);
+    const secondParsed = JSON.parse(second[0].content);
+    expect(firstParsed.workersStarted).toBe(1);
+    expect(secondParsed.runId).toBe(firstParsed.runId);
+    expect(calls()).toBe(1);
+  });
+
+  it("replan after the original plan in one session executes version 2", async () => {
+    const { arg, state, calls } = await replanFixture("after-original");
+    vi.resetModules();
+    const { delegateResearchImpl } = await import("./delegateResearch");
+    const original = await delegateResearchImpl(
+      { plan: (arg as any).previousPlan },
+      state,
+    );
+    const originalParsed = JSON.parse(original[0].content);
+    const callsAfterOriginal = calls();
+    const replanned = await delegateResearchImpl(
+      { replan: arg },
+      { ...(state as any), toolCallId: "t-replan-after-original" },
+    );
+    const replannedParsed = JSON.parse(replanned[0].content);
+    expect(replannedParsed.runId).not.toBe(originalParsed.runId);
+    expect(replannedParsed.repairReplan.planVersion).toBe(2);
+    expect(replannedParsed.workersStarted).toBe(1);
+    expect(calls()).toBeGreaterThan(callsAfterOriginal);
+  });
+
+  it("duplicate replan after restart does not redispatch workers", async () => {
+    const { arg, state, calls } = await replanFixture("restart");
+    vi.resetModules();
+    const { delegateResearchImpl } = await import("./delegateResearch");
+    const first = await delegateResearchImpl({ replan: arg }, state);
+    const firstParsed = JSON.parse(first[0].content);
+    expect(firstParsed.workersStarted).toBe(1);
+    const callsAfterFirst = calls();
+    vi.resetModules();
+    const restarted = await import("./delegateResearch");
+    const second = await restarted.delegateResearchImpl(
+      { replan: arg },
+      { ...(state as any), toolCallId: "t-replan-after-restart" },
+    );
+    const secondParsed = JSON.parse(second[0].content);
+    expect(secondParsed.runId).toBe(firstParsed.runId);
+    expect(secondParsed.workersStarted).toBe(0);
+    expect(calls()).toBe(callsAfterFirst);
   });
 });

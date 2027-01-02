@@ -508,3 +508,33 @@ describe("Phase C writer capacity policy", () => {
     expect(pendingDiffCount()).toBe(0);
   });
 });
+
+describe("delegate_write durable duplicate gap-C", () => {
+  test("write plan same toolCallId without runId blocks second dispatch, no second approval", async () => {
+    let toasts = 0;
+    const plan = {
+      schemaVersion: 1,
+      objective: "Patch",
+      subtasks: [{
+        id: "patch", objective: "Patch", acceptanceCriteria: ["patched"], dependencies: [],
+        requiredReadCapabilities: ["read_file"], kind: "write", mode: "write",
+        writeCapabilities: ["edit_file"], risk: "normal",
+        budget: { contextTokens: 10000, toolCalls: 10, timeSeconds: 120 },
+      }],
+    };
+    const extras = {
+      config: { experimental: { enableSubagentsPhaseB: true, enableDecompositionPlanning: true } },
+      sessionId: "gap-c-session", toolCallId: `gap-c-fixed-${Date.now()}-${Math.random()}`,
+      abortSignal: new AbortController().signal,
+      onPartialOutput: () => undefined,
+      ide: { getWorkspaceDirs: async () => ["/tmp"], showToast: async () => { toasts++; return "Deny"; } },
+      llm: { title: "Fake", model: "fake", providerName: "ollama", apiBase: "http://localhost:11434" },
+    } as never;
+    const first = JSON.parse((await delegateWriteImpl({ plan }, extras))[0].content);
+    expect(first.status).toBe("blocked");
+    const second = JSON.parse((await delegateWriteImpl({ plan }, extras))[0].content);
+    expect(second.status).toBe("blocked");
+    expect(second.workersStarted).toBe(0);
+    expect(toasts).toBe(1);
+  });
+});
