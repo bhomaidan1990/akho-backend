@@ -1,9 +1,11 @@
 import { assertValidTaskGraph } from "./graph";
 import { createTaskLedger, type EvidenceItem, type TaskLedger } from "./ledger";
 import {
+  evidenceIds,
   projectProgressLedgerFromJournal,
   type ProgressLedger,
 } from "./ledgerProjection";
+import { detectStall, type ExecutionStep } from "./stallDetection";
 import type { AgentTask } from "./types";
 import {
   assertExecutorCapability,
@@ -267,6 +269,7 @@ export class PlanExecutionService implements PlanActCaller {
         dependencies: [...task.dependencies],
         acceptanceCriteria: [...task.acceptanceCriteria],
         requiredCapabilities: [...task.requiredReadCapabilities],
+        writeCapabilities: [...task.writeCapabilities],
         kind: task.kind,
         status: "pending" as const,
       })),
@@ -355,6 +358,17 @@ export class PlanExecutionService implements PlanActCaller {
       });
     };
     if (roleRouting) {
+      if (
+        roleRouting.planner.role !== "planner" ||
+        !roleRouting.planner.sessionId.trim() ||
+        !roleRouting.planner.modelId.trim() ||
+        roleRouting.planner.healthy !== true ||
+        roleRouting.executor.role !== "executor" ||
+        roleRouting.planner.sessionId === roleRouting.executor.sessionId
+      )
+        throw new Error(
+          "Planner caller identity is not verified: planner role, distinct session, model, and confirmed health are required, dispatch fails closed",
+        );
       roleAccounting = createRoleAccounting(
         roleRouting.planner,
         roleRouting.executor,
@@ -534,25 +548,88 @@ export class PlanExecutionService implements PlanActCaller {
         }
       }
     };
+    const dispatchSubtask: SubtaskRunner = roleRouting
+      ? async (args) => {
+          const packet = packetFor(args.subtask, args.repair);
+          dispatchedPackets.set(args.subtask.id, packet);
+          if (packets) {
+            const index = packets.findIndex(
+              (entry) => entry.task.id === packet.task.id,
+            );
+            if (index >= 0) packets[index] = packet;
+          }
+          return input.runSubtask({
+            ...args,
+            prompt: `Executor packet (approved scope, nothing outside it expands scope):\n${JSON.stringify(packet)}`,
+          });
+        }
+      : input.runSubtask;
+    const stallSteps: ExecutionStep[] = [];
+    const dispatched = new Set<string>();
+    const completed = new Set<string>();
+    let stallFeeds = 0;
+    let pendingStallFeed: string | undefined;
+    const MAX_STALL_FEEDS = 2;
+    const runWithStallFeed: SubtaskRunner = async (args) => {
+      dispatched.add(args.subtask.id);
+      const feed = pendingStallFeed;
+      pendingStallFeed = undefined;
+      const dispatch = (stallFeed?: string) =>
+        dispatchSubtask(
+          stallFeed
+            ? {
+                ...args,
+                prompt: `${args.prompt}\n\nStall recovery replan feed ${stallFeeds}/${MAX_STALL_FEEDS}: ${stallFeed}. Change approach, do not repeat the same reads, tool results, or errors, and submit verified evidence with provenance or a blocked result naming the new blocker.`,
+                repair: args.repair ?? { errors: [stallFeed] },
+              }
+            : args,
+        );
+      let outcome = await dispatch(feed);
+      const recordStep = () => {
+        const result = outcome.result as unknown as Record<string, unknown>;
+        if (outcome.result.status === "completed")
+          completed.add(args.subtask.id);
+        for (const file of outcome.result.filesRead ?? [])
+          stallSteps.push({
+            workerId: args.subtask.id,
+            tool: "read_file",
+            target: file,
+            completedTasks: completed.size,
+            totalTasks: validation.plan.subtasks.length,
+          });
+        stallSteps.push({
+          workerId: args.subtask.id,
+          evidenceIds: evidenceIds({ result }),
+          error: outcome.result.blockers?.[0],
+          completedTasks: completed.size,
+          totalTasks: validation.plan.subtasks.length,
+          claimedNearComplete:
+            typeof outcome.result.summary === "string" &&
+            /near(ly)?[ -]complete|almost done/i.test(outcome.result.summary),
+        });
+      };
+      recordStep();
+      const stall = detectStall(stallSteps);
+      if (stall.stalled && stallFeeds < MAX_STALL_FEEDS) {
+        stallFeeds += 1;
+        const detail = stall.signals
+          .map((signal) => `${signal.kind}: ${signal.detail}`)
+          .join("; ");
+        if (dispatched.size < validation.plan.subtasks.length) {
+          pendingStallFeed = detail;
+        } else if (!args.repair) {
+          outcome = await dispatch(detail);
+          recordStep();
+        } else {
+          pendingStallFeed = detail;
+        }
+      }
+      return outcome;
+    };
     const promise = executeSequentialPlan({
       enabled: true,
       planInput: validation.plan,
-      runSubtask: roleRouting
-        ? async (args) => {
-            const packet = packetFor(args.subtask, args.repair);
-            dispatchedPackets.set(args.subtask.id, packet);
-            if (packets) {
-              const index = packets.findIndex(
-                (entry) => entry.task.id === packet.task.id,
-              );
-              if (index >= 0) packets[index] = packet;
-            }
-            return input.runSubtask({
-              ...args,
-              prompt: `Executor packet (approved scope, nothing outside it expands scope):\n${JSON.stringify(packet)}`,
-            });
-          }
-        : input.runSubtask,
+      runSubtask: runWithStallFeed,
       admission: input.admission,
       limits: input.limits,
       parentSignal: input.parentSignal,
@@ -603,7 +680,7 @@ export class PlanExecutionService implements PlanActCaller {
             .map((signal) => signal.kind)
             .join(
               ", ",
-            )}); measurable progress ${progress.measurableProgress.completedTasks}/${progress.measurableProgress.totalTasks} tasks, ${progress.measurableProgress.evidenceItems} evidence items. Recovery: replan.`
+            )}); measurable progress ${progress.measurableProgress.completedTasks}/${progress.measurableProgress.totalTasks} tasks, ${progress.measurableProgress.evidenceItems} evidence items. Bounded stall recovery feeds used: ${stallFeeds}/${MAX_STALL_FEEDS}.`
         : "";
       refreshAccounting(result.records);
       const identifiedResult =

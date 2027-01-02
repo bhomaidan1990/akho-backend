@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 export type ModelTier = "fast" | "balanced" | "strong";
 export type ModelOrigin = "local" | "ssh" | "remote" | "cloud" | "unknown";
 
@@ -787,13 +789,15 @@ function packetList(
 }
 
 function scopeHashOf(scope: unknown): string {
-  const text = JSON.stringify(scope);
-  let hash = 0x811c9dc5;
-  for (let i = 0; i < text.length; i++) {
-    hash ^= text.charCodeAt(i);
-    hash = Math.imul(hash, 0x01000193) >>> 0;
+  return `sha256:${createHash("sha256").update(JSON.stringify(scope), "utf8").digest("hex")}`;
+}
+
+function deepFreeze<T>(value: T): T {
+  if (value && typeof value === "object") {
+    for (const entry of Object.values(value)) deepFreeze(entry);
+    Object.freeze(value);
   }
-  return `scope-v1-${hash.toString(16).padStart(8, "0")}`;
+  return value;
 }
 
 export function assertExecutorCapability(
@@ -983,7 +987,7 @@ export function buildExecutorPacket(
     },
     scopeHash: scopeHashOf(scope),
   };
-  return Object.freeze(packet);
+  return deepFreeze(packet);
 }
 
 export interface RoleUsage {

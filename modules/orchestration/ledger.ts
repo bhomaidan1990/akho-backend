@@ -180,6 +180,9 @@ export function createTaskLedger(input: TaskLedgerInput): TaskLedger {
       dependencies: [...task.dependencies],
       acceptanceCriteria: [...task.acceptanceCriteria],
       requiredCapabilities: [...task.requiredCapabilities],
+      ...(task.writeCapabilities
+        ? { writeCapabilities: [...task.writeCapabilities] }
+        : {}),
     })),
   };
 }

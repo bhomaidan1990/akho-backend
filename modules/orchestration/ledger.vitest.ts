@@ -390,3 +390,69 @@ describe("PlanExecutionService ledger wiring", () => {
     expect(progress?.stall.stalled).toBe(false);
   });
 });
+
+describe("review fixes stage3", () => {
+  it("does not count evidence claims without provenance", () => {
+    const { journal } = tempJournal();
+    journal.append({ runId: "run-prov", attempt: 1, type: "run_created", payload: { workerIds: ["a", "b"] } });
+    const record = (id: string, findings: unknown[]) => ({
+      id, objective: id, status: "completed", attempt: 1,
+      result: { summary: "done", findings, filesRead: [], blockers: [] },
+    });
+    journal.append({ runId: "run-prov", workerId: "a", attempt: 1, type: "worker_state", payload: { record: record("a", [
+      { claim: "bare claim", evidence: [] },
+      { claim: "observation only", evidence: [{ observation: "seen", verified: true }] },
+    ]) } });
+    journal.append({ runId: "run-prov", workerId: "b", attempt: 1, type: "worker_state", payload: { record: record("b", [
+      { claim: "provenanced", evidence: [{ path: "b.ts", line: 2, observation: "seen", verified: true }] },
+    ]) } });
+    const progress = projectProgressLedgerFromJournal(journal, "run-prov");
+    expect(progress.workers.find((w) => w.workerId === "a")?.evidenceCount).toBe(0);
+    expect(progress.workers.find((w) => w.workerId === "b")?.evidenceCount).toBe(1);
+    expect(progress.measurableProgress.evidenceItems).toBe(1);
+  });
+
+  it("preserves writeCapabilities in the ledger task graph", () => {
+    const input = ledgerInput();
+    const ledger = createTaskLedger({
+      ...input,
+      taskGraph: [
+        { ...input.taskGraph[0], kind: "write" as const, writeCapabilities: ["edit_file"] },
+        input.taskGraph[1],
+      ] as never,
+    });
+    expect((ledger.taskGraph[0] as { writeCapabilities?: string[] }).writeCapabilities).toEqual(["edit_file"]);
+  });
+
+  it("feeds stall into bounded repair or replan instead of only a settle notice", async () => {
+    const prompts: string[] = [];
+    const planInput = {
+      schemaVersion: 1,
+      objective: "Stall feed",
+      subtasks: ["a", "b", "c", "d"].map((id) => ({
+        id, objective: "Objective " + id, acceptanceCriteria: ["evidence"],
+        dependencies: [], requiredReadCapabilities: ["read_file"], risk: "low",
+        budget: { contextTokens: 8000, toolCalls: 8, timeSeconds: 300 },
+      })),
+    };
+    const runner = async ({ subtask, attemptId, prompt }: never) => {
+      const args = { subtask, attemptId, prompt } as unknown as { subtask: { id: string }; attemptId: string; prompt: string };
+      prompts.push(args.prompt);
+      return {
+        result: {
+          taskId: args.subtask.id, attemptId: args.attemptId, schemaVersion: 1 as const,
+          status: "blocked" as const, summary: "blocked", findings: [], filesRead: [], blockers: ["same blocker"],
+        },
+        usage: { contextTokens: 10, toolCalls: 1, tokens: 5, wallMs: 1 },
+      };
+    };
+    const service = new PlanExecutionService({});
+    const result = await service.submit({
+      planInput, runSubtask: runner as never,
+      idempotencyKey: "stall-feed", runId: "run-stall-feed",
+    }).promise;
+    expect(result.records).toHaveLength(4);
+    expect(prompts.some((prompt) => prompt.includes("Stall recovery"))).toBe(true);
+    expect(prompts.filter((prompt) => prompt.includes("Stall recovery")).length).toBeLessThanOrEqual(2);
+  });
+});
