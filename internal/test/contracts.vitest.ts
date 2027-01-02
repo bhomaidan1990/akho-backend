@@ -220,6 +220,7 @@ describe("pinned reference corpus config", () => {
     localPath: "/work/akho-backend",
     commit: "a".repeat(40),
     license: "Apache-2.0",
+    includePaths: ["src/"],
     refreshPolicy: "manual" as const,
   };
 
