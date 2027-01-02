@@ -923,6 +923,7 @@ export class SequentialPlanExecutor {
           break;
         }
         this.workersStarted++;
+        record.attemptId = deriveRepairAttemptId(this.runId, id, record.attempt, record.repairTurns);
         const attemptSubtask = repairErrors
           ? this.repairSubtask(effective)
           : effective;
@@ -1360,7 +1361,7 @@ export class PlanExecutionService {
     }).then((result) => {
       snapshot.records = structuredClone(result.records);
       snapshot.settled = true;
-      try { this.deps.journal?.append({ runId: args.runId, attempt: 1, type: "worker_state", payload: { planExecutionSettled: true, status: "settled" } }); } catch { /* journal health surfaces elsewhere */ }
+      try { this.deps.journal?.append({ runId: args.runId, attempt: 1, type: "worker_state", payload: { planExecutionSettled: true, status: "settled", attemptIds: Object.fromEntries(result.records.map((r) => [r.id, r.attemptId ?? deriveRepairAttemptId(args.runId, r.id, r.attempt, r.repairTurns)])), workers: result.records.map((r) => ({ workerId: r.id, attemptId: r.attemptId ?? deriveRepairAttemptId(args.runId, r.id, r.attempt, r.repairTurns), attempt: r.attempt, status: r.status, result: r.result })) } }); } catch { /* journal health surfaces elsewhere */ }
       snapshot.repairTurns = result.records.reduce((sum, r) => sum + r.repairTurns, 0);
       return result;
     });
@@ -1413,6 +1414,7 @@ export class PlanExecutionService {
         objective: objectiveById.get(id) ?? id,
         status: (latestStatus.get(id) ?? "unknown") as never,
         attempt: 1,
+        attemptId: deriveRepairAttemptId(runId, id, 1, repairHistory.filter((e) => e.subtaskId === id).length),
         usage: { ...ZERO_USAGE },
         repairTurns: repairHistory.filter((e) => e.subtaskId === id).length,
         repairHistory: repairHistory.filter((e) => e.subtaskId === id),

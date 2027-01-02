@@ -48,6 +48,7 @@ export interface SubtaskExecutionRecord {
   objective: string;
   status: SubtaskExecutionStatus;
   attempt: number;
+  attemptId?: string;
   waitingReason?: string;
   result?: WorkerResult;
   usage: SubtaskUsage;
