@@ -16,46 +16,118 @@ import { CheckOutcome, CheckRecord, parseCheckRecords } from "./verification";
 
 export const WORKER_RESULT_SCHEMA_VERSION = 1;
 
-export function deriveAttemptId(runId: string, workerId: string, attempt: number): string {
+export function deriveAttemptId(
+  runId: string,
+  workerId: string,
+  attempt: number,
+): string {
   return `attempt:${encodeURIComponent(runId)}:${encodeURIComponent(workerId)}:${Math.max(1, Math.floor(attempt) || 1)}`;
 }
 
-export function deriveRepairAttemptId(runId: string, workerId: string, attempt: number, repairTurn: number): string {
+export function deriveRepairAttemptId(
+  runId: string,
+  workerId: string,
+  attempt: number,
+  repairTurn: number,
+): string {
   const turn = Math.max(0, Math.floor(repairTurn) || 0);
   const base = deriveAttemptId(runId, workerId, attempt);
   return turn > 0 ? `${base}:repair:${turn}` : base;
 }
 
-export function parseAttemptId(attemptId: string | undefined): { runId: string; workerId: string; attempt: number; repairTurn: number } | undefined {
-  const match = /^attempt:([^:]+):([^:]+):(\d+)(?::repair:(\d+))?$/.exec(attemptId ?? "");
+export function parseAttemptId(
+  attemptId: string | undefined,
+):
+  | { runId: string; workerId: string; attempt: number; repairTurn: number }
+  | undefined {
+  const match = /^attempt:([^:]+):([^:]+):(\d+)(?::repair:(\d+))?$/.exec(
+    attemptId ?? "",
+  );
   if (!match) return undefined;
   try {
-    const parsed = { runId: decodeURIComponent(match[1]), workerId: decodeURIComponent(match[2]), attempt: Number(match[3]), repairTurn: Number(match[4] ?? 0) };
-    if (!parsed.runId || !parsed.workerId || parsed.attempt < 1 || (match[4] !== undefined && parsed.repairTurn < 1)) return undefined;
-    if (deriveRepairAttemptId(parsed.runId, parsed.workerId, parsed.attempt, parsed.repairTurn) !== attemptId) return undefined;
+    const parsed = {
+      runId: decodeURIComponent(match[1]),
+      workerId: decodeURIComponent(match[2]),
+      attempt: Number(match[3]),
+      repairTurn: Number(match[4] ?? 0),
+    };
+    if (
+      !parsed.runId ||
+      !parsed.workerId ||
+      parsed.attempt < 1 ||
+      (match[4] !== undefined && parsed.repairTurn < 1)
+    )
+      return undefined;
+    if (
+      deriveRepairAttemptId(
+        parsed.runId,
+        parsed.workerId,
+        parsed.attempt,
+        parsed.repairTurn,
+      ) !== attemptId
+    )
+      return undefined;
     return parsed;
-  } catch { return undefined; }
+  } catch {
+    return undefined;
+  }
 }
 
-export function stampWorkerAttempt<T extends { workerId: string; attempt?: number; attemptId?: string; runId?: string; result?: unknown; fleet?: WorkerFleetProvenance }>(worker: T, runId: string, attempt: number, attemptId?: string): T {
+export function stampWorkerAttempt<
+  T extends {
+    workerId: string;
+    attempt?: number;
+    attemptId?: string;
+    runId?: string;
+    result?: unknown;
+    fleet?: WorkerFleetProvenance;
+  },
+>(worker: T, runId: string, attempt: number, attemptId?: string): T {
   const targetAttempt = Math.max(1, Math.floor(attempt) || 1);
   const candidate = attemptId ?? worker.attemptId;
   const parsed = parseAttemptId(candidate);
-  const stale = candidate !== undefined && (!parsed || parsed.runId !== runId || parsed.workerId !== worker.workerId || parsed.attempt !== targetAttempt);
+  const stale =
+    candidate !== undefined &&
+    (!parsed ||
+      parsed.runId !== runId ||
+      parsed.workerId !== worker.workerId ||
+      parsed.attempt !== targetAttempt);
   if (stale) return worker;
-  const expectedId = candidate ?? deriveAttemptId(runId, worker.workerId, targetAttempt);
-  const existing = worker.result && typeof worker.result === "object" ? worker.result as { taskId?: string; attemptId?: string; provenance?: { attemptId?: string } } : undefined;
-  if ((existing?.taskId && existing.taskId !== worker.workerId) || (existing?.attemptId && existing.attemptId !== expectedId) || (existing?.provenance?.attemptId && existing.provenance.attemptId !== expectedId) || (worker.fleet?.attemptId && worker.fleet.attemptId !== expectedId)) return worker;
+  const expectedId =
+    candidate ?? deriveAttemptId(runId, worker.workerId, targetAttempt);
+  const existing =
+    worker.result && typeof worker.result === "object"
+      ? (worker.result as {
+          taskId?: string;
+          attemptId?: string;
+          provenance?: { attemptId?: string };
+        })
+      : undefined;
+  if (
+    (existing?.taskId && existing.taskId !== worker.workerId) ||
+    (existing?.attemptId && existing.attemptId !== expectedId) ||
+    (existing?.provenance?.attemptId &&
+      existing.provenance.attemptId !== expectedId) ||
+    (worker.fleet?.attemptId && worker.fleet.attemptId !== expectedId)
+  )
+    return worker;
   worker.attempt = targetAttempt;
-  worker.attemptId = candidate ?? deriveAttemptId(runId, worker.workerId, worker.attempt);
+  worker.attemptId =
+    candidate ?? deriveAttemptId(runId, worker.workerId, worker.attempt);
   worker.runId = runId;
   if (worker.result && typeof worker.result === "object") {
-    const result = worker.result as { taskId?: string; attemptId?: string; provenance?: { attemptId?: string } };
+    const result = worker.result as {
+      taskId?: string;
+      attemptId?: string;
+      provenance?: { attemptId?: string };
+    };
     if (!result.taskId) result.taskId = worker.workerId;
     if (!result.attemptId) result.attemptId = worker.attemptId;
-    if (result.provenance && !result.provenance.attemptId) result.provenance.attemptId = worker.attemptId;
+    if (result.provenance && !result.provenance.attemptId)
+      result.provenance.attemptId = worker.attemptId;
   }
-  if (worker.fleet && !worker.fleet.attemptId) worker.fleet = { ...worker.fleet, attemptId: worker.attemptId };
+  if (worker.fleet && !worker.fleet.attemptId)
+    worker.fleet = { ...worker.fleet, attemptId: worker.attemptId };
   return worker;
 }
 
@@ -91,7 +163,14 @@ export const TERMINAL_WORKER_STATUSES: ReadonlySet<WorkerStatus> = new Set([
  * a late result can never overwrite a cancelled or timed out worker.
  */
 const LEGAL_TRANSITIONS: Record<WorkerStatus, readonly WorkerStatus[]> = {
-  queued: ["running", "cancelling", "cancelled", "interrupted", "blocked", "unknown"],
+  queued: [
+    "running",
+    "cancelling",
+    "cancelled",
+    "interrupted",
+    "blocked",
+    "unknown",
+  ],
   running: [
     "cancelling",
     "completed",
@@ -127,7 +206,11 @@ export interface WorkerTransitionVerification {
       status: string;
       taskId?: string;
       attemptId?: string;
-      provenance?: { source?: string; attemptId?: string; externalTaskId?: string };
+      provenance?: {
+        source?: string;
+        attemptId?: string;
+        externalTaskId?: string;
+      };
     };
   };
 }
@@ -139,11 +222,19 @@ export function canTransitionWorker(
 ): boolean {
   if (from === "unknown" && to === "completed") {
     const e = verification?.evidence;
-    return !!e && !!verification.expectedAttemptId && !!verification.expectedExternalTaskId &&
-      e.attemptId === verification.expectedAttemptId && e.externalTaskId === verification.expectedExternalTaskId &&
-      e.result.status === "completed" && e.result.taskId === e.taskId && e.result.attemptId === e.attemptId &&
-      e.result.provenance?.source === "local-swarm-mcp" && e.result.provenance.attemptId === e.attemptId &&
-      e.result.provenance.externalTaskId === e.externalTaskId;
+    return (
+      !!e &&
+      !!verification.expectedAttemptId &&
+      !!verification.expectedExternalTaskId &&
+      e.attemptId === verification.expectedAttemptId &&
+      e.externalTaskId === verification.expectedExternalTaskId &&
+      e.result.status === "completed" &&
+      e.result.taskId === e.taskId &&
+      e.result.attemptId === e.attemptId &&
+      e.result.provenance?.source === "local-swarm-mcp" &&
+      e.result.provenance.attemptId === e.attemptId &&
+      e.result.provenance.externalTaskId === e.externalTaskId
+    );
   }
   return LEGAL_TRANSITIONS[from].includes(to);
 }
@@ -241,18 +332,32 @@ export const workerResultSchema = z.object({
     .optional(),
 });
 export type WorkerResult = z.infer<typeof workerResultSchema>;
-export const executionWorkerResultSchema = workerResultSchema.extend({
-  taskId: z.string().min(1).max(200),
-  attemptId: z.string().min(1).max(512),
-}).superRefine((result, ctx) => {
-  const parsed = parseAttemptId(result.attemptId);
-  if (!parsed || parsed.workerId !== result.taskId) {
-    ctx.addIssue({ code: "custom", path: ["attemptId"], message: "attemptId must be canonical for taskId" });
-  }
-  if (result.provenance && (result.provenance.attemptId !== result.attemptId || !result.provenance.externalTaskId)) {
-    ctx.addIssue({ code: "custom", path: ["provenance"], message: "provenance attempt and external task identity are required" });
-  }
-});
+export const executionWorkerResultSchema = workerResultSchema
+  .extend({
+    taskId: z.string().min(1).max(200),
+    attemptId: z.string().min(1).max(512),
+  })
+  .superRefine((result, ctx) => {
+    const parsed = parseAttemptId(result.attemptId);
+    if (!parsed || parsed.workerId !== result.taskId) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["attemptId"],
+        message: "attemptId must be canonical for taskId",
+      });
+    }
+    if (
+      result.provenance &&
+      (result.provenance.attemptId !== result.attemptId ||
+        !result.provenance.externalTaskId)
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["provenance"],
+        message: "provenance attempt and external task identity are required",
+      });
+    }
+  });
 export type ExecutionWorkerResult = z.infer<typeof executionWorkerResultSchema>;
 
 export function normalizeProseWorkerResult(
@@ -260,8 +365,15 @@ export function normalizeProseWorkerResult(
   filesRead: string[] = [],
 ): WorkerResult | undefined {
   const clean = text.replace(/\s+/g, " ").trim();
-  if (/^blocked\b[:\s-]/i.test(clean) || /"status"\s*:\s*"blocked"/i.test(text)) {
-    return emptyWorkerResult("blocked", clean.slice(0, RESULT_CAPS.summaryChars), [clean]);
+  if (
+    /^blocked\b[:\s-]/i.test(clean) ||
+    /"status"\s*:\s*"blocked"/i.test(text)
+  ) {
+    return emptyWorkerResult(
+      "blocked",
+      clean.slice(0, RESULT_CAPS.summaryChars),
+      [clean],
+    );
   }
   if (
     clean.length < 40 ||
@@ -278,10 +390,10 @@ export function normalizeProseWorkerResult(
     ...text.matchAll(/"(?:claim|reason|summary)"\s*:\s*"([^"]{8,})"/g),
   ].map((match) => match[1].trim());
   const pairs = [
-    ...text.matchAll(
-      /"([A-Za-z][\w -]{2,60})"\s*:\s*"(low|medium|high)"/gi,
-    ),
-  ].map((match) => `${match[1].replace(/[-_]+/g, " ")}: ${match[2].toLowerCase()}`);
+    ...text.matchAll(/"([A-Za-z][\w -]{2,60})"\s*:\s*"(low|medium|high)"/gi),
+  ].map(
+    (match) => `${match[1].replace(/[-_]+/g, " ")}: ${match[2].toLowerCase()}`,
+  );
   const parts = text
     .split(/\n+/)
     .map((part) =>
@@ -400,8 +512,11 @@ export function capWorkerResult(input: WorkerResult): WorkerResult {
     .map(({ finding }) => finding);
   const initialDroppedFindings =
     usableFindings.length - selectedFindings.length;
-  const findings = selectedFindings
-    .map((finding) => ({
+  const findings = selectedFindings.map((finding) => {
+    if (finding.evidence.length > RESULT_CAPS.maxEvidencePerFinding) {
+      truncated = true;
+    }
+    return {
       claim: cap(finding.claim, RESULT_CAPS.claimChars),
       evidence: finding.evidence
         .filter(
@@ -421,8 +536,23 @@ export function capWorkerResult(input: WorkerResult): WorkerResult {
             ? { verified: evidence.verified }
             : {}),
         })),
-    }));
+    };
+  });
   if (initialDroppedFindings > 0) {
+    truncated = true;
+  }
+  const uniqueFiles = [...new Set(input.filesRead)].filter(
+    (path) => path.trim().length > 0,
+  );
+  const usableBlockers = input.blockers.filter(
+    (blocker) => blocker.trim().length > 0,
+  );
+  if (
+    uniqueFiles.length > RESULT_CAPS.maxFilesRead ||
+    usableBlockers.length > RESULT_CAPS.maxBlockers ||
+    (input.artifacts?.length ?? 0) > 40 ||
+    (input.tests?.length ?? 0) > 40
+  ) {
     truncated = true;
   }
 
@@ -431,12 +561,10 @@ export function capWorkerResult(input: WorkerResult): WorkerResult {
     status: input.status,
     summary: cap(input.summary, RESULT_CAPS.summaryChars),
     findings,
-    filesRead: [...new Set(input.filesRead)]
-      .filter((path) => path.trim().length > 0)
+    filesRead: uniqueFiles
       .slice(0, RESULT_CAPS.maxFilesRead)
       .map((path) => cap(path, RESULT_CAPS.pathChars)),
-    blockers: input.blockers
-      .filter((blocker) => blocker.trim().length > 0)
+    blockers: usableBlockers
       .slice(0, RESULT_CAPS.maxBlockers)
       .map((blocker) => cap(blocker, RESULT_CAPS.blockerChars)),
     ...(input.provenance ? { provenance: input.provenance } : {}),
@@ -654,7 +782,8 @@ export function parseWorkerResult(
     RESULT_CAPS.maxBlockers,
     RESULT_CAPS.blockerChars,
   ) as string[];
-  const summaryText = typeof record.summary === "string" ? record.summary.trim() : "";
+  const summaryText =
+    typeof record.summary === "string" ? record.summary.trim() : "";
   const declaredStatus =
     record.status === "blocked" || record.status === "failed"
       ? record.status
@@ -763,7 +892,6 @@ export interface WorkerRoutingTrace {
   }>;
 }
 
-
 export interface WorkerFleetContextEvidence {
   provider?: string;
   loadedContextTokens?: number;
@@ -870,8 +998,7 @@ export function measuredContextSlots(args: {
       Math.max(
         0,
         Math.floor(
-          (Math.max(0, args.vramTotalMiB - weights) /
-            requiredVramMiBPerSlot),
+          Math.max(0, args.vramTotalMiB - weights) / requiredVramMiBPerSlot,
         ),
       ),
     );
@@ -894,9 +1021,7 @@ export function measuredContextSlots(args: {
             Math.floor(free / requiredVramMiBPerSlot),
     );
   }
-  const measuredSlots = candidates.length
-    ? Math.min(...candidates)
-    : undefined;
+  const measuredSlots = candidates.length ? Math.min(...candidates) : undefined;
   return {
     ...(kvCacheMiBPerSlot ? { kvCacheMiBPerSlot } : {}),
     ...(requiredVramMiBPerSlot ? { requiredVramMiBPerSlot } : {}),
@@ -1135,7 +1260,12 @@ export function allocateWorkerFleetContext(args: {
     outputTokens: countTokens(args.outputTokens),
     ...(modelContext ? { modelContextTokens: modelContext } : {}),
     ...(hardCap
-      ? { effectiveContextTokens: Math.min(hardCap.value, allocatedTokens || hardCap.value) }
+      ? {
+          effectiveContextTokens: Math.min(
+            hardCap.value,
+            allocatedTokens || hardCap.value,
+          ),
+        }
       : knownWindow
         ? { effectiveContextTokens: knownWindow }
         : {}),
@@ -1219,7 +1349,8 @@ export function normalizeWorkerFleetContext(
     allocationKey,
     sessionId,
     allocatedTokens: count(value.allocatedTokens),
-    requestedTokens: count(value.requestedTokens) || count(value.allocatedTokens),
+    requestedTokens:
+      count(value.requestedTokens) || count(value.allocatedTokens),
     budgetTokens: count(value.budgetTokens),
     usedTokens: count(value.usedTokens),
     inputTokens: count(value.inputTokens),
@@ -1272,7 +1403,6 @@ export interface WorkerFleetProvenance {
   context?: WorkerFleetContext;
 }
 
-
 export function workerFleetProvenance(args: {
   agentId: string;
   attemptId?: string;
@@ -1307,7 +1437,9 @@ export function workerFleetProvenance(args: {
   );
   return {
     agentId,
-    ...(bounded(args.attemptId, 512) ? { attemptId: bounded(args.attemptId, 512) } : {}),
+    ...(bounded(args.attemptId, 512)
+      ? { attemptId: bounded(args.attemptId, 512) }
+      : {}),
     machine,
     origin: args.origin,
     ...(bounded(args.endpointId, 512)
@@ -1320,7 +1452,9 @@ export function workerFleetProvenance(args: {
       ? { instanceId: bounded(args.instanceId, 200) }
       : {}),
     modelId,
-    ...(bounded(args.modelIdentityId, 512) ? { modelIdentityId: bounded(args.modelIdentityId, 512) } : {}),
+    ...(bounded(args.modelIdentityId, 512)
+      ? { modelIdentityId: bounded(args.modelIdentityId, 512) }
+      : {}),
     modelTitle,
     task,
     status: args.status,
@@ -1345,7 +1479,9 @@ export interface FleetBlocker {
   expiresAt: number;
 }
 
-export function validateTailscaleApprovalUrl(value: unknown): string | undefined {
+export function validateTailscaleApprovalUrl(
+  value: unknown,
+): string | undefined {
   if (typeof value !== "string" || value.length > 512) return undefined;
   let url: URL;
   try {
@@ -1368,12 +1504,19 @@ export function validateTailscaleApprovalUrl(value: unknown): string | undefined
   return url.toString();
 }
 
-export function normalizeFleetBlocker(value: unknown): FleetBlocker | undefined {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+export function normalizeFleetBlocker(
+  value: unknown,
+): FleetBlocker | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    return undefined;
   const record = value as Record<string, unknown>;
   const approvalUrl = validateTailscaleApprovalUrl(record.approvalUrl);
-  const machine = typeof record.machine === "string" ? record.machine.trim() : "";
-  const user = typeof record.user === "string" && record.user.trim() ? record.user.trim() : undefined;
+  const machine =
+    typeof record.machine === "string" ? record.machine.trim() : "";
+  const user =
+    typeof record.user === "string" && record.user.trim()
+      ? record.user.trim()
+      : undefined;
   const sshPort = record.sshPort;
   const remotePort = record.remotePort;
   const recordedAt = record.recordedAt;
@@ -1384,10 +1527,18 @@ export function normalizeFleetBlocker(value: unknown): FleetBlocker | undefined 
     !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(machine) ||
     machine.includes("..") ||
     (user !== undefined && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(user)) ||
-    !Number.isInteger(sshPort) || (sshPort as number) < 1 || (sshPort as number) > 65535 ||
-    !Number.isInteger(remotePort) || (remotePort as number) < 1 || (remotePort as number) > 65535 ||
-    typeof recordedAt !== "number" || !Number.isFinite(recordedAt) || recordedAt <= 0 ||
-    typeof expiresAt !== "number" || !Number.isFinite(expiresAt) || expiresAt <= recordedAt
+    !Number.isInteger(sshPort) ||
+    (sshPort as number) < 1 ||
+    (sshPort as number) > 65535 ||
+    !Number.isInteger(remotePort) ||
+    (remotePort as number) < 1 ||
+    (remotePort as number) > 65535 ||
+    typeof recordedAt !== "number" ||
+    !Number.isFinite(recordedAt) ||
+    recordedAt <= 0 ||
+    typeof expiresAt !== "number" ||
+    !Number.isFinite(expiresAt) ||
+    expiresAt <= recordedAt
   ) {
     return undefined;
   }
@@ -1591,7 +1742,12 @@ export const workerSnapshotSchema = z.object({
           usedTokens: z.number().int().min(0).max(10_000_000),
           inputTokens: z.number().int().min(0).max(10_000_000),
           outputTokens: z.number().int().min(0).max(10_000_000),
-          modelContextTokens: z.number().int().min(1).max(10_000_000).optional(),
+          modelContextTokens: z
+            .number()
+            .int()
+            .min(1)
+            .max(10_000_000)
+            .optional(),
           effectiveContextTokens: z
             .number()
             .int()
@@ -1689,10 +1845,13 @@ export const workerSnapshotSchema = z.object({
       ),
       patchPreview: z.string(),
       truncated: z.boolean().optional(),
-  taskId: z.string().min(1).max(200).optional(),
-  attemptId: z.string().min(1).max(512).optional(),
-  artifacts: z.array(cappedString(RESULT_CAPS.pathChars)).max(40).optional(),
-  tests: z.array(cappedString(RESULT_CAPS.blockerChars)).max(40).optional(),
+      taskId: z.string().min(1).max(200).optional(),
+      attemptId: z.string().min(1).max(512).optional(),
+      artifacts: z
+        .array(cappedString(RESULT_CAPS.pathChars))
+        .max(40)
+        .optional(),
+      tests: z.array(cappedString(RESULT_CAPS.blockerChars)).max(40).optional(),
       contentHash: z.string().max(128).optional(),
     })
     .optional(),
@@ -1706,66 +1865,65 @@ export const workerSnapshotSchema = z.object({
   applyBlockedReason: z.string().max(1024).optional(),
 });
 
-const workerRunSynthesisSchema = z
-  .object({
-    status: z.enum(["completed", "partial", "blocked", "failed"]),
-    objective: z.string().max(600),
-    totals: z.object({
-      contextTokens: z.number().min(0).max(10_000_000),
-      toolCalls: z.number().int().min(0).max(100_000),
-      tokens: z.number().min(0).max(10_000_000),
-      wallMs: z.number().min(0).max(86_400_000),
-      costUsd: z.number().min(0).max(1_000_000).optional(),
-      repairTurns: z.number().int().min(0).max(32),
-    }),
-    subtasks: z
-      .array(
-        z.object({
-          id: z.string().min(1).max(128),
-          title: z.string().max(300).optional(),
-          status: z.enum([
-            "pending",
-            "waiting",
-            "queued",
-            "running",
-            "cancelling",
-            "completed",
-            "failed",
-            "cancelled",
-            "timed_out",
-            "budget_exhausted",
-            "blocked",
-            "interrupted",
-          ]),
-          attempt: z.number().int().min(0).max(32),
-          waitingReason: z.string().max(512).optional(),
-          repairTurns: z.number().int().min(0).max(32),
-          decisionReason: z.string().max(512).optional(),
-          blockers: z.array(z.string().max(400)).max(8).optional(),
-        }),
-      )
-      .max(8),
-    completedDependencies: z
-      .array(
-        z.object({
-          id: z.string().min(1).max(128),
-          title: z.string().min(1).max(300),
-        }),
-      )
-      .max(8)
-      .optional(),
-    blockedDependencies: z
-      .array(
-        z.object({
-          id: z.string().min(1).max(128),
-          title: z.string().min(1).max(300),
-          status: z.string().min(1).max(64),
-          blocker: z.string().min(1).max(512),
-        }),
-      )
-      .max(8)
-      .optional(),
-  });
+const workerRunSynthesisSchema = z.object({
+  status: z.enum(["completed", "partial", "blocked", "failed"]),
+  objective: z.string().max(600),
+  totals: z.object({
+    contextTokens: z.number().min(0).max(10_000_000),
+    toolCalls: z.number().int().min(0).max(100_000),
+    tokens: z.number().min(0).max(10_000_000),
+    wallMs: z.number().min(0).max(86_400_000),
+    costUsd: z.number().min(0).max(1_000_000).optional(),
+    repairTurns: z.number().int().min(0).max(32),
+  }),
+  subtasks: z
+    .array(
+      z.object({
+        id: z.string().min(1).max(128),
+        title: z.string().max(300).optional(),
+        status: z.enum([
+          "pending",
+          "waiting",
+          "queued",
+          "running",
+          "cancelling",
+          "completed",
+          "failed",
+          "cancelled",
+          "timed_out",
+          "budget_exhausted",
+          "blocked",
+          "interrupted",
+        ]),
+        attempt: z.number().int().min(0).max(32),
+        waitingReason: z.string().max(512).optional(),
+        repairTurns: z.number().int().min(0).max(32),
+        decisionReason: z.string().max(512).optional(),
+        blockers: z.array(z.string().max(400)).max(8).optional(),
+      }),
+    )
+    .max(8),
+  completedDependencies: z
+    .array(
+      z.object({
+        id: z.string().min(1).max(128),
+        title: z.string().min(1).max(300),
+      }),
+    )
+    .max(8)
+    .optional(),
+  blockedDependencies: z
+    .array(
+      z.object({
+        id: z.string().min(1).max(128),
+        title: z.string().min(1).max(300),
+        status: z.string().min(1).max(64),
+        blocker: z.string().min(1).max(512),
+      }),
+    )
+    .max(8)
+    .optional(),
+});
 
 export const workerRunSnapshotSchema = z.object({
   runId: z.string(),
