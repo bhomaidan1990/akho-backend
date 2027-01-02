@@ -1034,7 +1034,7 @@ export class SequentialPlanExecutor {
         record.status = "verifying";
         this.emit();
         const check = checkTypedWorkerResult(outcome.result, subtask, envelope);
-        if (check.ok && fence && !fence()) {
+        if (check.ok && leaseFence && !leaseFence()) {
           record.status = "unknown";
           record.decisionReason = "Worker lease expired without heartbeat; outcome unknown, never completed.";
           record.result = emptyWorkerResult("blocked", record.decisionReason, [record.decisionReason]);
