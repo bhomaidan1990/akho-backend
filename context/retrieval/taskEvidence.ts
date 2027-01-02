@@ -187,6 +187,54 @@ function evidenceGroups(item: ContextItem, directory: string): SearchGroup[] {
   return groups;
 }
 
+function verifyGroupAgainstCurrentFile(
+  group: SearchGroup,
+  currentContent: string,
+): SearchGroup | undefined {
+  const sourceLines = currentContent.split(/\r?\n/);
+  const expectedLineCount = group.endLine - group.startLine + 1;
+  if (
+    !Number.isSafeInteger(group.startLine) ||
+    !Number.isSafeInteger(group.endLine) ||
+    group.startLine < 1 ||
+    expectedLineCount < 1
+  ) {
+    return undefined;
+  }
+  const citedLines = sourceLines.slice(group.startLine - 1, group.endLine);
+  if (citedLines.length !== expectedLineCount) return undefined;
+
+  const observedLines = group.snippet.split(/\r?\n/);
+  const numberedLines = observedLines.flatMap((line) => {
+    const match = line.match(/^\s*(\d+)(?::|-)(?:\s?)(.*)$/);
+    return match
+      ? [{ line: Number(match[1]), content: match[2] }]
+      : [];
+  });
+  if (numberedLines.length > 0) {
+    for (const observed of numberedLines) {
+      if (
+        observed.line < group.startLine ||
+        observed.line > group.endLine ||
+        citedLines[observed.line - group.startLine]?.trim() !==
+          observed.content.trim()
+      ) {
+        return undefined;
+      }
+    }
+  } else {
+    const expectedPrefix = citedLines.join("\n").slice(0, group.snippet.length);
+    if (expectedPrefix.trimEnd() !== group.snippet.trimEnd()) {
+      return undefined;
+    }
+  }
+
+  return {
+    ...group,
+    snippet: citedLines.join("\n").slice(0, 900),
+  };
+}
+
 async function repositoryEvidence(
   extras: CodebaseRetrievalExtras,
   directory: string,
@@ -218,26 +266,35 @@ async function repositoryEvidence(
   if (!groups.length) return undefined;
 
   const hashes = new Map<string, string>();
-  await Promise.all(groups.map(async (group) => {
+  const verifiedGroups: SearchGroup[] = [];
+  for (const group of groups) {
     try {
       const currentContent = await withTimeout(
         extras.ide.readFile(group.uri),
         SEARCH_TIMEOUT_MS,
         "",
       );
-      if (typeof currentContent === "string" && currentContent.length > 0) {
-        hashes.set(group.path, createHash("sha256").update(currentContent).digest("hex"));
+      if (typeof currentContent !== "string" || currentContent.length === 0) {
+        continue;
       }
+      const verified = verifyGroupAgainstCurrentFile(group, currentContent);
+      if (!verified) continue;
+      hashes.set(
+        group.path,
+        createHash("sha256").update(currentContent).digest("hex"),
+      );
+      verifiedGroups.push(verified);
     } catch {
-      // The exact commit and line citation remain usable when a file read fails.
+      // Unreadable or stale files are not eligible as pre-dispatch evidence.
     }
-  }));
+  }
+  if (!verifiedGroups.length) return undefined;
 
   return {
     repository,
     branch: branchValue.trim() || "detached",
     commit: revision.toLowerCase(),
-    groups,
+    groups: verifiedGroups,
     hashes,
   };
 }
@@ -285,7 +342,7 @@ export async function prefetchTaskEvidence(
       const citation = `${repository.repository}@${repository.branch} ${repository.commit}:${group.path}:${group.startLine}-${group.endLine}`;
       const header = [
         `[${++rank}] ${citation}`,
-        `retrieval=akho-indexed-context; rank=${rank}; sha256=${digest ?? "unavailable"}`,
+        `retrieval=akho-indexed-context; rank=${rank}; working-tree-sha256=${digest}`,
       ].join("\n");
       const section = `${header}\n```text\n${group.snippet}\n````;
       if (used + section.length + 2 > availableChars) {
