@@ -402,14 +402,46 @@ export class MemoryStore {
     const scopes: MemoryScope[] = options.scope
       ? [options.scope]
       : ["workspace", "personal"];
+    const statuses = options.evidenceStatus
+      ? new Set(
+          Array.isArray(options.evidenceStatus)
+            ? options.evidenceStatus
+            : [options.evidenceStatus],
+        )
+      : undefined;
+    const contains = (actual: string | undefined, expected: string | undefined) =>
+      !expected || actual?.toLowerCase().includes(expected.toLowerCase()) === true;
+    const minimumConfidence =
+      typeof options.minConfidence === "number" &&
+      Number.isFinite(options.minConfidence)
+        ? Math.max(0, Math.min(1, options.minConfidence))
+        : undefined;
     const seen = new Set<string>();
     return scopes
       .flatMap((scope) => this.list(query, scope, asOf))
-      .filter(({ text, evidenceStatus }) => {
+      .filter((fact) => {
         // Proposals live in the review queue, not the retrievable fact set.
-        if (evidenceStatus === "model_proposed") return false;
-        const key = text.trim().toLowerCase();
-        if (seen.has(key) || detectSecret(text)) return false;
+        if (fact.evidenceStatus === "model_proposed") return false;
+        if (statuses && !statuses.has(fact.evidenceStatus ?? "legacy_unverified"))
+          return false;
+        if (
+          minimumConfidence !== undefined &&
+          (fact.confidence ?? 0) < minimumConfidence
+        )
+          return false;
+        if (
+          options.source &&
+          !contains(fact.source, options.source) &&
+          !contains(fact.provenance?.kind, options.source)
+        )
+          return false;
+        if (!contains(fact.provenance?.sessionId, options.sessionId)) return false;
+        if (!contains(fact.provenance?.taskId, options.taskId)) return false;
+        if (!contains(fact.provenance?.runId, options.runId)) return false;
+        if (!contains(fact.provenance?.repository, options.repository)) return false;
+        if (!contains(fact.provenance?.path, options.path)) return false;
+        const key = fact.text.trim().toLowerCase();
+        if (seen.has(key) || detectSecret(fact.text)) return false;
         seen.add(key);
         return true;
       });
