@@ -57,14 +57,36 @@ export function productionAgentExecutor(runner: SubtaskRunner): AgentExecutor {
       task: AgentTask,
       context: ExecutionContext,
     ): Promise<AgentResult> {
-      assertValidTaskGraph([task, ...task.dependencies.map((id) => ({
-        id,
-        title: id,
-        prompt: id,
-        dependencies: [],
-        acceptanceCriteria: [],
-        requiredCapabilities: [],
-      }))]);
+      assertValidTaskGraph([
+        task,
+        ...task.dependencies.map((id) => ({
+          id,
+          title: id,
+          prompt: id,
+          dependencies: [],
+          acceptanceCriteria: [],
+          requiredCapabilities: [],
+        })),
+      ]);
+      if (
+        !Number.isInteger(context.attempt) ||
+        context.attempt < 1 ||
+        (context.attemptId !== String(context.attempt) &&
+          !context.attemptId.endsWith(":" + context.attempt))
+      ) {
+        return {
+          taskId: task.id,
+          attemptId: context.attemptId,
+          status: "blocked" as const,
+          evidence: [],
+          blockers: [
+            "attempt identity mismatch: attemptId " +
+              context.attemptId +
+              " does not carry attempt " +
+              context.attempt,
+          ],
+        };
+      }
       const executionId = `${context.runId}:${task.id}:${context.attemptId}`;
       const controller = new AbortController();
       controllers.set(executionId, controller);
@@ -76,7 +98,7 @@ export function productionAgentExecutor(runner: SubtaskRunner): AgentExecutor {
         const outcome = await runner({
           subtask: toSubtask(task),
           prompt: task.prompt,
-          attempt: 1,
+          attempt: context.attempt,
           signal,
         });
         const result: AgentResult = {

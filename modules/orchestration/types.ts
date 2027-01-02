@@ -12,6 +12,7 @@ export interface ExecutionContext {
   runId: string;
   planVersion: number;
   attemptId: string;
+  attempt: number;
   workspaceId?: string;
   signal?: AbortSignal;
 }
