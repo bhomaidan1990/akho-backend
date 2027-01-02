@@ -258,6 +258,7 @@ export function createHttpHandler(ctx: HttpContext) {
         req.headers.origin &&
         !isAllowedOrigin(req.headers.origin, options.allowedOrigins)
       ) {
+        if (url.pathname === "/api/ssh/connect") toolLog("ssh connect rejected state=untrusted-origin");
         return sendJson(res, 403, { error: "untrusted request origin" });
       }
       if (
@@ -384,6 +385,9 @@ export function createHttpHandler(ctx: HttpContext) {
         return sendJson(res, 200, capabilities());
       }
       if (url.pathname === "/api/ssh/status" && req.method === "GET") {
+        const sig = knownSshMachines().map((m) => m.host).join(",");
+        const g = globalThis as any;
+        if (g.__akhoSshStatusSig !== sig) { g.__akhoSshStatusSig = sig; toolLog(`ssh status served hosts=${knownSshMachines().length}`); }
         const blockers = readFleetBlockers();
         return sendJson(res, 200, {
           capability: true,
@@ -1068,6 +1072,7 @@ export function createHttpHandler(ctx: HttpContext) {
           return sendJson(res, 200, { path: relPath, written: true });
         }
       }
+      if (url.pathname.startsWith("/api/ssh/")) toolLog("ssh connect rejected state=unknown-route");
       return sendJson(res, 404, url.pathname.startsWith("/api/ssh/") ? { error: "not found", state: "unknown-route" } : { error: "not found" });
     } catch (error: any) {
       return sendJson(res, 400, { error: String(error?.message ?? error) });
