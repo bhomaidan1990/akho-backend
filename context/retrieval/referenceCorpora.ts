@@ -5,6 +5,7 @@ import type { IDE, PinnedReferenceCorpusConfig } from "../../";
 import { localPathToUri } from "../../util/pathToUri";
 
 const MAX_PINNED_CORPORA = 16;
+const MAX_PINNED_INCLUDE_PATHS = 16;
 
 export interface ResolvedPinnedReferenceCorpus {
   name: string;
@@ -28,7 +29,8 @@ export type PinnedReferenceCorpusSkipReason =
   | "dirty_working_tree"
   | "verification_timeout"
   | "inspection_unavailable"
-  | "inspection_failed";
+  | "inspection_failed"
+  | "duplicate_corpus";
 
 export interface PinnedReferenceCorpusResolution {
   ready: ResolvedPinnedReferenceCorpus[];
@@ -61,12 +63,18 @@ export function normalizeReferenceIncludePaths(
   value: unknown,
 ): string[] | undefined {
   if (value === undefined) return undefined;
-  if (!Array.isArray(value) || value.length === 0 || value.length > 100) {
+  if (
+    !Array.isArray(value) ||
+    value.length === 0 ||
+    value.length > MAX_PINNED_INCLUDE_PATHS
+  ) {
     return undefined;
   }
   const normalized: string[] = [];
   for (const raw of value) {
-    if (typeof raw !== "string") return undefined;
+    if (typeof raw !== "string" || !/[\\/]$/.test(raw.trim())) {
+      return undefined;
+    }
     const candidate = raw.trim().replace(/\\/g, "/").replace(/\/+$/, "");
     if (
       !candidate ||
@@ -81,7 +89,17 @@ export function normalizeReferenceIncludePaths(
     }
     normalized.push(candidate);
   }
-  return [...new Set(normalized)].sort();
+  const unique = [...new Set(normalized)].sort(
+    (left, right) => left.length - right.length || left.localeCompare(right),
+  );
+  // A parent directory already covers all of its descendants.
+  const minimal = unique.filter(
+    (candidate, index) =>
+      !unique
+        .slice(0, index)
+        .some((parent) => candidate.startsWith(parent + "/")),
+  );
+  return minimal.sort((left, right) => left.localeCompare(right));
 }
 
 export function referenceIndexDirectory(localPathValue: string): string | undefined {
@@ -206,10 +224,31 @@ export async function resolvePinnedReferenceCorpora(
   const skipped: PinnedReferenceCorpusResolution["skipped"] = [];
   if (!configured?.length) return { ready, skipped };
 
+  const seenNames = new Set<string>();
+  const seenIdentities = new Set<string>();
   for (const corpus of configured.slice(0, MAX_PINNED_CORPORA)) {
+    const normalizedName = cleanLabel(corpus?.name, 80)?.toLowerCase();
+    if (normalizedName && seenNames.has(normalizedName)) {
+      skipped.push({
+        name: cleanLabel(corpus?.name, 80) ?? "unnamed reference",
+        reason: "duplicate_corpus",
+      });
+      continue;
+    }
+    if (normalizedName) seenNames.add(normalizedName);
+
     const result = await resolveOne(ide, corpus);
-    if ("ready" in result) ready.push(result.ready);
-    else skipped.push(result.skipped);
+    if ("ready" in result) {
+      const identity = result.ready.indexDirectory + "@" + result.ready.indexTag;
+      if (seenIdentities.has(identity)) {
+        skipped.push({ name: result.ready.name, reason: "duplicate_corpus" });
+        continue;
+      }
+      seenIdentities.add(identity);
+      ready.push(result.ready);
+    } else {
+      skipped.push(result.skipped);
+    }
   }
 
   return { ready, skipped };
