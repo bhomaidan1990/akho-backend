@@ -2776,13 +2776,7 @@ export class SubagentOrchestrator {
         const cited = normalize(evidence.path);
         const wasAccessed = accessed.some(
           ({ path, ranges }) =>
-            (path === cited ||
-              (cited.startsWith("/") &&
-                !path.startsWith("/") &&
-                cited.endsWith(`/${path}`)) ||
-              (path.startsWith("/") &&
-                !cited.startsWith("/") &&
-                path.endsWith(`/${cited}`))) &&
+path === cited &&
             (evidence.line === undefined ||
               ranges.some(
                 ([start, end]) =>
