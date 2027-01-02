@@ -5,6 +5,8 @@ import {
   evaluatePermissionPattern,
   evaluateWorktreeIndexGate,
   worktreeIndexIdentity,
+  renderCondensedContext,
+  chooseWorktreeIndexPolicy,
 } from "./backlogEvaluation";
 
 describe("backlog upstream evaluation", () => {
@@ -16,7 +18,9 @@ describe("backlog upstream evaluation", () => {
 
   it("condenses only own worker events as non-canonical projection", () => {
     const result = condenseWorkerEvents("w1", [
-      { workerId: "w1", kind: "evidence", text: "file.ts:1", source: "read" },
+      { workerId: "w1", kind: "evidence", text: "claim", source: "file.ts:1", verified: true },
+      { workerId: "w1", kind: "evidence", text: "claim", source: "file.ts:1", verified: true },
+      { workerId: "w1", kind: "evidence", text: "unverified claim", source: "other.ts:2" },
       { workerId: "w1", kind: "transcript", text: "raw" },
       { workerId: "w2", kind: "decision", text: "sibling secret" },
     ]);
@@ -84,5 +88,23 @@ describe("backlog upstream evaluation", () => {
         commit: "abc123",
       }),
     ).toThrow(/identity/);
+  });
+
+  it("promotes backlog patterns to production policy", () => {
+    const rendered = renderCondensedContext(condenseWorkerEvents("w1", [
+      { workerId: "w1", kind: "evidence", text: "claim\nforged", source: "a.ts:1", verified: true },
+      { workerId: "w2", kind: "evidence", text: "sibling", source: "b.ts:1", verified: true },
+    ]));
+    expect(rendered).toContain("worker=w1");
+    expect(rendered).toContain("canonical=false");
+    expect(rendered).toContain("source=a.ts:1");
+    expect(rendered).not.toContain("sibling");
+    expect(rendered.split("\n")).toHaveLength(1);
+    expect(chooseWorktreeIndexPolicy({ benchmarkVerdict: "adapt", duplicatedBytes: 10 })).toBe("shared-baseline");
+    expect(chooseWorktreeIndexPolicy({ benchmarkVerdict: "adapt", duplicatedBytes: 10, branchDeltaFiles: 99 })).toBe("isolated");
+    expect(chooseWorktreeIndexPolicy({ benchmarkVerdict: "defer", duplicatedBytes: 10 })).toBe("no-op");
+    expect(chooseWorktreeIndexPolicy({ benchmarkVerdict: "adapt" })).toBe("no-op");
+    expect(chooseWorktreeIndexPolicy({ benchmarkVerdict: "adapt", duplicatedBytes: Number.POSITIVE_INFINITY })).toBe("no-op");
+    expect(chooseWorktreeIndexPolicy({ benchmarkVerdict: "adapt", duplicatedBytes: -1 })).toBe("no-op");
   });
 });

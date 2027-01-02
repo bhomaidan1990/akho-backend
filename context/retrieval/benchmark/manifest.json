@@ -1,6 +1,6 @@
 {
   "schema": "akho.retrieval-benchmark/1",
-  "status": "manifest-only, paired runs NOT RUN, verdict pending",
+  "status": "paired local deterministic run 2027-01-02 ai-pc: 15 tasks baseline Hit@5 46.7% MRR 0.356, prefetch identical ranking Hit@5 46.7% MRR 0.356, verdict adapt prefetch timing only, defer XERJ dependency, no model run",
   "arms": [
     "baseline",
     "prefetch",

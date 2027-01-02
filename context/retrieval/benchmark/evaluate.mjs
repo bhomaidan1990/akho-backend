@@ -218,8 +218,18 @@ function compareAlternative(cases, pathsField, successField, metricsField, k) {
     successField,
   );
 
+  const taskDelta = baselineTaskSuccess.rate === null || candidateTaskSuccess.rate === null
+    ? null
+    : candidateTaskSuccess.rate - baselineTaskSuccess.rate;
+  const paired = evaluatedCases.length === cases.length;
+  const noRegression = candidate.hitRate >= baseline.hitRate && candidate.mrr >= baseline.mrr && candidate.recall >= baseline.recall;
   return {
     queries: evaluatedCases.length,
+    verdict: !paired || !noRegression
+      ? "defer"
+      : candidate.hitRate > baseline.hitRate && taskDelta !== null && taskDelta >= 0
+        ? "adopt"
+        : "adapt",
     baseline,
     candidate,
     delta: delta(baseline, candidate),

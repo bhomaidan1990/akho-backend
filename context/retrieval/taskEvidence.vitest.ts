@@ -224,6 +224,30 @@ describe("task-scoped evidence prefetch", () => {
     expect(result).toContain("frontendDispatch()");
   });
 
+  it("distinguishes linked worktrees with same repo branch and commit in retrieval provenance", async () => {
+    const ide = createIde({
+      getWorkspaceDirs: vi.fn(async () => ["/work/main", "/work/linked"]),
+      subprocess: vi.fn(async (command: string, directory: string) => [
+        command.includes("git-common-dir")
+          ? directory === "/work/main" ? ".git\n" : "/work/main/.git\n"
+          : commit + "\n",
+        "",
+      ] as [string, string]),
+      readFile: vi.fn(async (uri: string) =>
+        uri.includes("/linked/") ? "\nconst worker = linkedDispatch();" : "\nconst worker = mainDispatch();",
+      ),
+    });
+    const retrieve = retrieverFor([
+      contextItem("file:///work/main/src/worker.ts", "worker.ts (2-2)", fence + "src/worker.ts\nconst worker = mainDispatch();\n" + fence),
+      contextItem("file:///work/linked/src/worker.ts", "worker.ts (2-2)", fence + "src/worker.ts\nconst worker = linkedDispatch();\n" + fence),
+    ]);
+    const result = await prefetchTaskEvidence(createExtras(ide), "Inspect worker dispatch in linked worktrees.", 8_000, retrieve);
+    expect(result).toContain("worktree=%2Fwork%2Fmain%2F.git:%2Fwork%2Fmain:devel:" + commit);
+    expect(result).toContain("worktree=%2Fwork%2Fmain%2F.git:%2Fwork%2Flinked:devel:" + commit);
+    expect(result).toContain("mainDispatch()");
+    expect(result).toContain("linkedDispatch()");
+  });
+
   it("keeps successful workspace evidence when another root lacks stable provenance", async () => {
     const ide = createIde({
       getWorkspaceDirs: vi.fn(async () => ["/work/one", "/work/two"]),
