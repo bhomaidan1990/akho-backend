@@ -59,9 +59,9 @@ import {
 import {
   buildSubtaskPrompt,
   createPhaseASubtaskRunner,
-  executeSequentialPlan,
   PhaseASubtaskModelAssignment,
 } from "../../subagents/sequentialExecutor";
+import { executePlanAct } from "../../modules/orchestration/planAct";
 import { WorkerJournal } from "../../subagents/journal";
 import {
   createLocalDelegationSubtaskRunner,
@@ -947,11 +947,7 @@ async function delegatePlanImpl(
   // notified, so a disconnect or restart can reconstruct the plan
   // run from the journal alone. Journal failure is reported on the
   // snapshot persistence field, never silent.
-  const journal =
-    options.journal ??
-    (extras.config.experimental?.enableSubagentsPhaseC === true
-      ? new WorkerJournal()
-      : undefined);
+  const journal = options.journal ?? new WorkerJournal();
   let journalError: string | undefined = options.journalError;
   if (journal && !options.skipJournalSetup) {
     try {
@@ -1293,11 +1289,13 @@ async function delegatePlanImpl(
     },
     extras.sessionId,
   );
-  const result = await executeSequentialPlan({
-    enabled: true,
+  const result = await executePlanAct({
     planInput: validation.plan,
-    limits: planLimits,
     runSubtask: runner,
+    idempotencyKey: `${extras.sessionId ?? "session"}:plan:${runId}:v${planVersion}:${validation.planHash}`,
+    runId,
+    planVersion,
+    limits: planLimits,
     admission: {
       pools: [],
       perRunLimit: perRunWorkerLimit,
@@ -1349,7 +1347,7 @@ async function delegatePlanImpl(
       }
       emit();
     },
-  });
+  }).promise;
   records = result.records;
   // Deterministic verification (issue #19): evidence locations and
   // the completion claim are checked against the exact run,

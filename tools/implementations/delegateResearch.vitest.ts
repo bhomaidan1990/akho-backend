@@ -322,7 +322,10 @@ describe("delegate_research decomposition plan path", () => {
 
   it("parallel read-only is safe-default off with per-worker scheduling state visible", async () => {
     const { delegateResearchImpl } = await import("./delegateResearch");
-    const items = await delegateResearchImpl({ plan }, extras(true));
+    const items = await delegateResearchImpl(
+      { plan },
+      extras(true, [], "Deny", false, false, "-parallel-off"),
+    );
     const parsed = JSON.parse(items[0].content);
     expect(parsed.capacity).toBeUndefined();
     const started = parsed.workers.find(
@@ -346,7 +349,7 @@ describe("delegate_research decomposition plan path", () => {
     const { delegateResearchImpl } = await import("./delegateResearch");
     const items = await delegateResearchImpl(
       { plan },
-      extras(true, [], "Deny", true),
+      extras(true, [], "Deny", true, false, "-parallel-on"),
     );
     const parsed = JSON.parse(items[0].content);
     expect(parsed.workers[0].scheduling.parallelEnabled).toBe(true);
