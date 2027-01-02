@@ -41,20 +41,6 @@ export interface CodebaseRetrievalExtras {
   fetch: FetchFunction;
 }
 
-function corpusConfigFromResolved(
-  corpus: ResolvedPinnedReferenceCorpus,
-): PinnedReferenceCorpusConfig {
-  return {
-    name: corpus.name,
-    repositoryUrl: corpus.repositoryUrl,
-    localPath: corpus.localPath,
-    commit: corpus.commit,
-    license: corpus.license,
-    ...(corpus.includePaths ? { includePaths: corpus.includePaths } : {}),
-    refreshPolicy: "manual",
-  };
-}
-
 function corpusPathAllowed(
   relativePath: string,
   corpus: ResolvedPinnedReferenceCorpus,
@@ -115,7 +101,13 @@ async function searchPinnedReferenceCorpora(
 ): Promise<ContextItem[]> {
   if (filterDirectory || !query) return [];
   const configured = extras.config.experimental?.referenceCorpora;
-  if (!resolvedOverride?.length && !configured?.length) return [];
+  if (
+    resolvedOverride !== undefined
+      ? resolvedOverride.length === 0
+      : !configured?.length
+  ) {
+    return [];
+  }
 
   const resolution = resolvedOverride
     ? { ready: resolvedOverride, skipped: [] }
