@@ -138,20 +138,24 @@ async function repositoryEvidence(
   if (!groups.length) return undefined;
 
   const revision = revisionValue[0]?.trim() ?? "";
-  const commit = /^[a-f0-9]{40}$/i.test(revision) ? revision : "unavailable";
+  const repositoryName = repositoryValue?.trim();
+  if (!repositoryName || !/^[a-f0-9]{40}$/i.test(revision)) return undefined;
+  const commit = revision.toLowerCase();
   const hashes = new Map<string, string>();
   await Promise.all(groups.map(async (group) => {
     try {
       const uri = `${directory.replace(/\/$/, "")}/${group.path}`;
       const content = await withTimeout(ide.readFile(uri), SEARCH_TIMEOUT_MS, "");
-      if (content) hashes.set(group.path, createHash("sha256").update(content).digest("hex"));
+      if (typeof content === "string") {
+        hashes.set(group.path, createHash("sha256").update(content).digest("hex"));
+      }
     } catch {
       // The line citation remains useful when the file is temporarily unreadable.
     }
   }));
 
   return {
-    repository: repositoryLabel(directory, repositoryValue),
+    repository: repositoryName,
     branch: branchValue.trim() || "unavailable",
     commit,
     groups,
