@@ -12,6 +12,7 @@ async function withServer(run: (port: number) => Promise<void>) {
     port: 0,
     token: TOKEN,
     allowedOrigins: [ORIGIN],
+    allowedHosts: [],
     ollamaUrl: "",
     sshConfigPath: "/nonexistent",
   };

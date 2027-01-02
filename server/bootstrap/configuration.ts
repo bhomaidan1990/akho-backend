@@ -28,6 +28,7 @@ export interface ServerOptions {
   pairingCodeExpiresAt?: number;
   pairingCodePath?: string;
   allowedOrigins: string[];
+  allowedHosts: string[];
 }
 
 export function loadOptions(
@@ -139,6 +140,10 @@ export function loadOptions(
     )
       .split(",")
       .map((origin) => origin.trim())
+      .filter(Boolean),
+    allowedHosts: (env.AKHO_ALLOWED_HOSTS ?? "")
+      .split(",")
+      .map((host) => host.trim())
       .filter(Boolean),
   };
 }

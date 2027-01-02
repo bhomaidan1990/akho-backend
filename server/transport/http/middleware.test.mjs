@@ -14,6 +14,10 @@ test("host validation allows loopback and configured hosts only", () => {
   assert.equal(isAllowedHost(undefined, [], "127.0.0.1", 8080), false);
   assert.equal(isAllowedHost("localhost:9999", [], "127.0.0.1", 8080), false);
   assert.equal(isAllowedHost("localhost", [], "127.0.0.1", 8080), false);
+  assert.equal(
+    isAllowedHost("127.0.0.1:18080", [], "127.0.0.1", 8080, ["127.0.0.1:18080"]),
+    true,
+  );
 });
 
 test("origin validation stays strict", () => {

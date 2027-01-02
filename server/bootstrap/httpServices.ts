@@ -186,6 +186,7 @@ export function createHttpHandler(ctx: HttpContext) {
           options.allowedOrigins,
           options.host,
           options.port,
+          options.allowedHosts,
         )
       ) {
         return sendJson(res, 403, { error: "untrusted request host" });

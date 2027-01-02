@@ -8,6 +8,7 @@ export function isAllowedHost(
   allowedOrigins: string[],
   configuredHost: string,
   configuredPort: number,
+  allowedHosts: string[] = [],
 ): boolean {
   if (!hostHeader) return false;
   let authority: string;
@@ -25,6 +26,11 @@ export function isAllowedHost(
   for (const origin of allowedOrigins) {
     try {
       allowed.add(new URL(origin).host);
+    } catch {}
+  }
+  for (const host of allowedHosts) {
+    try {
+      allowed.add(new URL("http://" + host).host);
     } catch {}
   }
   return allowed.has(authority);
