@@ -171,6 +171,57 @@ describe("task-scoped evidence prefetch", () => {
     expect(await prefetchTaskEvidence(extras, prompt, 100, empty)).toBe(prompt);
   });
 
+  it("separates same-path evidence across approved sibling workspace repositories", async () => {
+    const backendCommit = "a".repeat(40);
+    const frontendCommit = "c".repeat(40);
+    const ide = createIde({
+      getWorkspaceDirs: vi.fn(async () => ["/work/backend", "/work/frontend"]),
+      getRepoName: vi.fn(async (directory: string) =>
+        directory === "/work/backend" ? "akho-backend" : "akho-frontend",
+      ),
+      getBranch: vi.fn(async (directory: string) =>
+        directory === "/work/backend" ? "devel" : "feature/agent-reach",
+      ),
+      subprocess: vi.fn(async (_command: string, directory: string) => [
+        directory === "/work/backend" ? backendCommit : frontendCommit,
+        "",
+      ] as [string, string]),
+      readFile: vi.fn(async (uri: string) =>
+        uri.includes("/backend/")
+          ? "\nconst worker = backendDispatch();"
+          : "\nconst worker = frontendDispatch();",
+      ),
+    });
+    const retrieve = retrieverFor([
+      contextItem(
+        "file:///work/backend/src/worker.ts",
+        "worker.ts (2-2)",
+        fence + "src/worker.ts\nconst worker = backendDispatch();\n" + fence,
+      ),
+      contextItem(
+        "file:///work/frontend/src/worker.ts",
+        "worker.ts (2-2)",
+        fence + "src/worker.ts\nconst worker = frontendDispatch();\n" + fence,
+      ),
+    ]);
+
+    const result = await prefetchTaskEvidence(
+      createExtras(ide),
+      "Inspect worker dispatch across the application repositories.",
+      8_000,
+      retrieve,
+    );
+
+    expect(result).toContain(
+      "akho-backend@devel " + backendCommit + ":src/worker.ts:2-2",
+    );
+    expect(result).toContain(
+      "akho-frontend@feature/agent-reach " + frontendCommit + ":src/worker.ts:2-2",
+    );
+    expect(result).toContain("backendDispatch()");
+    expect(result).toContain("frontendDispatch()");
+  });
+
   it("keeps successful workspace evidence when another root lacks stable provenance", async () => {
     const ide = createIde({
       getWorkspaceDirs: vi.fn(async () => ["/work/one", "/work/two"]),
