@@ -193,7 +193,7 @@ describe("Agent-Reach local research adapter", () => {
     expect(calls.map(({ args }) => args)).toEqual([
       ["version"],
       ["channels", "youtube"],
-      ["youtube", "search", "Akho agent orchestration", "--limit", "3"],
+      ["youtube", "search", "Akho agent orchestration", "--limit", "3", "--timeout", "45"],
     ]);
     expect(calls.every(({ executable }) => executable.length > 0)).toBe(true);
     expect(result[0].content).toContain("Pinned CLI: v1.6.3");
@@ -233,6 +233,8 @@ describe("Agent-Reach local research adapter", () => {
         "5",
         "--backend",
         "public-web",
+        "--timeout",
+        "45",
       ],
     ]);
     expect(result[0].content).toContain("Backend: jina");
@@ -343,7 +345,7 @@ describe("Agent-Reach local research adapter", () => {
       ["channels", "bilibili"],
       ["browser", "profiles"],
       ["browser", "use", "profile-selected"],
-      ["bilibili", "subtitle", "BV1xx411c7mD"],
+      ["bilibili", "subtitle", "BV1xx411c7mD", "--timeout", "120"],
     ]);
     expect(result[0].content).toContain("first video part");
     expect(result[0].content).toContain("Full returned subtitle track text.");
