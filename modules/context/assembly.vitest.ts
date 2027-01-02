@@ -12,6 +12,7 @@ import {
 import {
   preloadedSkills,
   assembleContextWithMemory,
+  recalledMemory,
   skillDeclaresPreload,
   MAX_INJECTED_FACT_CHARS,
   MAX_INJECTED_MEMORY_CHARS,
@@ -23,8 +24,13 @@ import { assembleChatContext } from "../../context/defaultContextPorts";
 import { llmStreamChat } from "../../llm/streamChat";
 import { MemoryFact } from "../../memory/memoryStore";
 
-function fact(id: string, text: string, updatedAt = 1): MemoryFact {
-  return { id, text, createdAt: updatedAt, updatedAt };
+function fact(
+  id: string,
+  text: string,
+  updatedAt = 1,
+  metadata: Partial<MemoryFact> = {},
+): MemoryFact {
+  return { id, text, createdAt: updatedAt, updatedAt, ...metadata };
 }
 
 const base: ChatMessage[] = [
@@ -98,6 +104,39 @@ describe("assembleContextWithMemory", () => {
     expect(fresh.injectedFactIds).toEqual(["2"]);
   });
 
+  test("labels evidence status and source provenance without changing recalled fact text", () => {
+    const sourceFact = fact(
+      "source",
+      "The retrieval pipeline is workspace-scoped",
+      20,
+      {
+        validFrom: 20,
+        evidenceStatus: "user_confirmed",
+        confidence: 1,
+        provenance: {
+          kind: "reviewed_issue",
+          recordedAt: 25,
+          repository: "akho-backend",
+          commit: "a".repeat(40),
+          path: "context/retrieval/retrieval.ts",
+          startLine: 10,
+          endLine: 20,
+        },
+      },
+    );
+    const result = assembleContextWithMemory(base, [sourceFact]);
+    const content = result.messages[0].content as string;
+
+    expect(content).toContain("status");
+    expect(content).toContain("user_confirmed");
+    expect(content).toContain("reviewed_issue");
+    expect(content).toContain("akho-backend");
+    expect(content).toContain("context/retrieval/retrieval.ts");
+    expect(recalledMemory(result.messages)).toEqual([
+      "The retrieval pipeline is workspace-scoped",
+    ]);
+  });
+
   test("caps: fact count, per-fact chars, and total chars; newest wins", () => {
     const many = Array.from(
       { length: MAX_INJECTED_MEMORY_FACTS + 20 },
@@ -118,7 +157,8 @@ describe("assembleContextWithMemory", () => {
     const line = (long.messages[0].content as string)
       .split("\n")
       .find((l) => l.startsWith("- x"))!;
-    expect(line.length).toBeLessThanOrEqual(MAX_INJECTED_FACT_CHARS + 2);
+    const factText = line.slice(2).split(" ⟦memory:")[0];
+    expect(factText.length).toBeLessThanOrEqual(MAX_INJECTED_FACT_CHARS);
     expect(long.truncated).toBe(true);
 
     const bulky = Array.from({ length: 50 }, (_, i) =>
