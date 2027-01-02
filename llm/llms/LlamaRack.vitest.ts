@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import LlamaRack, { llamarackApiBaseFromEnv } from "./LlamaRack";
+import { inferenceRequestContext } from "../../internal/llm/localInference";
 
-afterEach(() => vi.unstubAllEnvs());
+afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
 
 describe("LlamaRack provider", () => {
   it("registers as llamarack with the private-network default apiBase", () => {
@@ -148,5 +149,26 @@ describe("LlamaRack provider", () => {
       "LFM2.5 1.2B Instruct Q4_K_M CUDA0 32K parallel 1 replica 2",
     ]);
     expect(identities[0].metadata).toMatchObject({ contextLength: 32768, device: "CUDA0", slot: "replica 1", quantization: "Q4_K_M" });
+  });
+
+  it("non-adapter streamChat journals header and chunk request ids gap-I", async () => {
+    const llm = new LlamaRack({ model: "slug", apiBase: "http://llamarack:8000/v1/", apiKey: "k" });
+    const sse = [
+      `data: ${JSON.stringify({ id: "chatcmpl-1", choices: [{ delta: { role: "assistant", content: "hi" }, finish_reason: null }] })}`,
+      `data: ${JSON.stringify({ id: "chatcmpl-1", choices: [{ delta: {}, finish_reason: "stop" }] })}`,
+      "data: [DONE]",
+      "",
+    ].join("\n\n");
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(sse, {
+      status: 200,
+      headers: { "content-type": "text/event-stream", "x-request-id": "req-header-1" },
+    })));
+    const seen: string[] = [];
+    await inferenceRequestContext.run({ onRequestId: (id) => seen.push(id) }, async () => {
+      for await (const _chunk of llm.streamChat([{ role: "user", content: "hi" }], new AbortController().signal, {} as never)) {
+        // consume
+      }
+    });
+    expect(seen).toEqual(["req-header-1", "chatcmpl-1"]);
   });
 });
