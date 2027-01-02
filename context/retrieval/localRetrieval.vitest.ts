@@ -67,6 +67,21 @@ async function update(
   }
 }
 
+async function updateForTag(
+  index: CodebaseIndex,
+  target: { directory: string; branch: string },
+  changes: Partial<RefreshIndexResults>,
+) {
+  for await (const _ of index.update(
+    { ...target, artifactId: index.artifactId },
+    { compute: [], addTag: [], removeTag: [], del: [], ...changes },
+    async () => {},
+    undefined,
+  )) {
+    // Consume the entire indexing operation.
+  }
+}
+
 beforeAll(async () => {
   await update(chunks, { compute: files });
   await update(fts, { compute: files });
@@ -202,6 +217,96 @@ it("does not search pinned repositories through an explicit directory filter", a
     folder,
   );
   expect(subprocess).not.toHaveBeenCalled();
+});
+
+it("isolates reference FTS tags and same-relative-path repositories, including moved files", async () => {
+  const repositoryA = "file:///references/repo-a";
+  const repositoryB = "file:///references/repo-b";
+  const commitA = "a".repeat(40);
+  const commitB = "b".repeat(40);
+  const tagA = { directory: repositoryA, branch: "main@" + commitA };
+  const tagB = { directory: repositoryB, branch: "main@" + commitB };
+  const pathA = repositoryA + "/src/shared.ts";
+  const pathB = repositoryB + "/src/shared.ts";
+  const movedA = repositoryA + "/src/renamed.ts";
+  contents.set(pathA, "zirconium repository alpha cross reference");
+  contents.set(pathB, "zirconium repository beta collision check");
+
+  await updateForTag(chunks, tagA, {
+    compute: [{ path: pathA, cacheKey: "reference-a" }],
+  });
+  await updateForTag(fts, tagA, {
+    compute: [{ path: pathA, cacheKey: "reference-a" }],
+  });
+  await updateForTag(chunks, tagB, {
+    compute: [{ path: pathB, cacheKey: "reference-b" }],
+  });
+  await updateForTag(fts, tagB, {
+    compute: [{ path: pathB, cacheKey: "reference-b" }],
+  });
+
+  const query = {
+    text: "zirconium",
+    n: 10,
+    bm25Threshold: 0,
+  };
+  const onlyA = await fts.retrieve({
+    ...query,
+    tags: [{ ...tagA, artifactId: chunks.artifactId }],
+  });
+  const onlyB = await fts.retrieve({
+    ...query,
+    tags: [{ ...tagB, artifactId: chunks.artifactId }],
+  });
+  const both = await fts.retrieve({
+    ...query,
+    tags: [
+      { ...tagA, artifactId: chunks.artifactId },
+      { ...tagB, artifactId: chunks.artifactId },
+    ],
+  });
+  expect(onlyA.map(({ filepath }) => filepath)).toEqual([pathA]);
+  expect(onlyB.map(({ filepath }) => filepath)).toEqual([pathB]);
+  expect(both.map(({ filepath }) => filepath).sort()).toEqual([pathA, pathB].sort());
+
+  await updateForTag(chunks, tagA, {
+    compute: [{ path: movedA, cacheKey: "reference-a-moved" }],
+    del: [{ path: pathA, cacheKey: "reference-a" }],
+  });
+  await updateForTag(fts, tagA, {
+    compute: [{ path: movedA, cacheKey: "reference-a-moved" }],
+    del: [{ path: pathA, cacheKey: "reference-a" }],
+  });
+  const afterMove = await fts.retrieve({
+    ...query,
+    tags: [{ ...tagA, artifactId: chunks.artifactId }],
+  });
+  expect(afterMove.map(({ filepath }) => filepath)).toEqual([movedA]);
+
+  const staleCommit = await fts.retrieve({
+    ...query,
+    tags: [
+      {
+        directory: repositoryA,
+        branch: "main@" + "c".repeat(40),
+        artifactId: chunks.artifactId,
+      },
+    ],
+  });
+  expect(staleCommit).toEqual([]);
+
+  await updateForTag(chunks, tagB, {
+    del: [{ path: pathB, cacheKey: "reference-b" }],
+  });
+  await updateForTag(fts, tagB, {
+    del: [{ path: pathB, cacheKey: "reference-b" }],
+  });
+  expect(
+    await fts.retrieve({
+      ...query,
+      tags: [{ ...tagB, artifactId: chunks.artifactId }],
+    }),
+  ).toEqual([]);
 });
 
 it("selects the reranked file through codebase retrieval", async () => {
