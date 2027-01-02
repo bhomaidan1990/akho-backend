@@ -322,7 +322,12 @@ function validateRequest(value: unknown): AgentReachResearchRequest {
       "This action is not in Akho's read-only Agent-Reach allowlist.",
     );
   }
-  const allowedFields = new Set(["channel", "action", "allowQuotaUse"]);
+  const allowedFields = new Set([
+    "channel",
+    "action",
+    "allowQuotaUse",
+    "allowBrowserSessionReuse",
+  ]);
   if (["search"].includes(action)) {
     allowedFields.add("query");
     allowedFields.add("limit");
