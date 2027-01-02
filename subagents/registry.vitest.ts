@@ -859,4 +859,33 @@ describe("attempt identity (issue #45)", () => {
     expect(registry.retryEligibility("run-unknown-op").eligible).toBe(false);
   });
 
+  test("async startup failure before snapshot resolves claim gap-C", async () => {
+    const events: any[] = [];
+    const journal = fakeJournal(events);
+    let starts = 0;
+    const start = () => { starts++; return starts === 1 ? Promise.reject(new Error("async startup boom")) : new Promise<WorkerRunSnapshot>(() => undefined); };
+    const registry = new AsyncRunRegistry({ journal: journal as never });
+    const ref = registry.launch({ idempotencyKey: "s:async-fail", workerIds: ["w1"], start, cancelWorker: () => true });
+    await expect(registry.promiseFor(ref.runRef)).rejects.toThrow("async startup boom");
+    expect(events.map((e) => e.type)).toEqual(["dispatch_claim", "dispatch_claim_resolved"]);
+    expect(events[1].payload.state).toBe("startup_failed");
+    const retry = new AsyncRunRegistry({ journal: journal as never }).launch({ idempotencyKey: "s:async-fail", workerIds: ["w1"], start, cancelWorker: () => true });
+    expect(retry.duplicate).toBe(false);
+    expect(starts).toBe(2);
+  });
+
+  test("long idempotency key claim survives payload cap gap-C", () => {
+    const events: any[] = [];
+    const journal = fakeJournal(events);
+    const key = `session:plan:${"x".repeat(5000)}`;
+    let starts = 0;
+    const start = () => { starts++; return new Promise<WorkerRunSnapshot>(() => undefined); };
+    const first = new AsyncRunRegistry({ journal: journal as never }).launch({ idempotencyKey: key, workerIds: ["w1"], start, cancelWorker: () => true });
+    expect(JSON.stringify(events[0].payload).length).toBeLessThan(2000);
+    const dup = new AsyncRunRegistry({ journal: journal as never }).launch({ idempotencyKey: key, workerIds: ["w1"], start, cancelWorker: () => true });
+    expect(dup.duplicate).toBe(true);
+    expect(dup.runRef).toBe(first.runRef);
+    expect(starts).toBe(1);
+  });
+
 });

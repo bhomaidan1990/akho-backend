@@ -21,6 +21,8 @@ import { redactSecrets } from "../internal/util/errorReport";
 import {
   deriveAttemptId,
   normalizeWorkerFleetContext,
+  workerResultSchema,
+  WorkerResult,
   workerFleetProvenance,
   WorkerFleetProvenance,
   WorkerRoutingTrace,
@@ -1240,6 +1242,7 @@ export interface ReconciledWorker {
   scheduling?: WorkerSchedulingState;
   routing?: WorkerRoutingTrace;
   fleet?: WorkerFleetProvenance;
+  result?: WorkerResult;
 }
 
 function parseFleet(value: unknown): WorkerFleetProvenance | undefined {
@@ -1592,6 +1595,7 @@ export function reconcileJournal(journal: WorkerJournal): ReconciledRun[] {
             existing.scheduling =
               parseScheduling(entry.scheduling) ?? existing.scheduling;
             existing.fleet = parseFleet(entry.fleet) ?? existing.fleet;
+            existing.result = (workerResultSchema.safeParse(entry.result).success ? workerResultSchema.parse(entry.result) : undefined) ?? existing.result;
             const routing = parseRouting(entry.routing);
             existing.routing = routing
               ? {
@@ -1636,6 +1640,7 @@ export function reconcileJournal(journal: WorkerJournal): ReconciledRun[] {
               scheduling: parseScheduling(entry.scheduling),
               routing: parseRouting(entry.routing),
               fleet: parseFleet(entry.fleet),
+              result: workerResultSchema.safeParse(entry.result).success ? workerResultSchema.parse(entry.result) : undefined,
             });
           }
         }
