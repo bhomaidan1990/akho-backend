@@ -25,7 +25,7 @@ describe("MultiMachineInferenceRegistry", () => {
   it("qualification and heartbeat gate background routing gap-E", () => {
     const r = new MultiMachineInferenceRegistry();
     r.upsert({ ...ep("unqualified", 0, 1), models: [{ id: "m", contextTokens: 32768, qualification: "unqualified", supervisedOnly: true }] } as never);
-    r.upsert({ ...ep("qualified", 0, 900), models: [{ id: "m", contextTokens: 32768, qualification: "qualified" }] } as never);
+    r.upsert({ ...ep("qualified", 0, 900), models: [{ id: "m", contextTokens: 32768, qualification: "qualified", qualificationExpiresAt: now + 60000 }] } as never);
     r.upsert({ ...ep("stale-heartbeat", 0, 1), lastHeartbeat: now - 120000, models: [{ id: "m", contextTokens: 32768, qualification: "qualified" }] } as never);
     const route = r.route({ priority: "background", idempotent: true }, now);
     expect(route?.endpoint.id).toBe("qualified");
@@ -53,6 +53,14 @@ describe("MultiMachineInferenceRegistry", () => {
     expect(reset.route({ priority: "background", idempotent: true }, now)).toBeUndefined();
     reset.setQualificationArtifact(undefined);
     expect(reset.route({ priority: "background", idempotent: true }, now)?.endpoint.id).toBe("unknown");
+    const scoped = new MultiMachineInferenceRegistry();
+    scoped.setQualificationArtifact({ generatedAt: now, results: [] });
+    scoped.upsert({ ...ep("unknown", 0, 1), models: [{ id: "m", contextTokens: 32768 }] } as never);
+    expect(scoped.route({ priority: "background", idempotent: true, endpointId: "unknown", explicitQualificationOverride: true }, now)?.endpoint.id).toBe("unknown");
+    expect(scoped.route({ priority: "background", idempotent: true, endpointId: "unknown" }, now)).toBeUndefined();
+    const expiredRestart = new MultiMachineInferenceRegistry();
+    expiredRestart.upsert({ ...ep("expired", 0, 1), models: [{ id: "m", contextTokens: 32768, qualification: "qualified", qualificationExpiresAt: now - 1 }] } as never);
+    expect(expiredRestart.route({ priority: "background", idempotent: true }, now)).toBeUndefined();
     const nan = new MultiMachineInferenceRegistry();
     nan.upsert({ ...ep("nan", 0, 1), lastHeartbeat: Number.NaN, models: [{ id: "m", contextTokens: 32768, qualification: "qualified" }] } as never);
     expect(nan.route({ priority: "background", idempotent: true }, now)).toBeUndefined();

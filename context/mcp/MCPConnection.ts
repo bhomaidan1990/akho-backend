@@ -65,6 +65,7 @@ import { getOauthToken } from "./MCPOauth";
 import {
   MCP_ADVERTISED_CLIENT_CAPABILITIES,
   MCP_CLIENT_INFO,
+  MCP_INTERNAL_CALL,
   McpCallToolOptions,
   McpListChangeKind,
   McpPromptResult,
@@ -1396,7 +1397,7 @@ Alternatively set them in ~/.continue/.env or the process environment.`,
     options?: McpCallToolOptions,
   ): Promise<McpToolCallResult> {
     const policy = this.toolPolicy();
-    if (!options?.internal && policy?.allowedTools && !policy.allowedTools.includes(name)) {
+    if (options?.internal !== MCP_INTERNAL_CALL && policy?.allowedTools && !policy.allowedTools.includes(name)) {
       throw new McpError(
         ErrorCode.InvalidRequest,
         `Tool "${name}" is not allowed for this MCP preset. Allowed tools: ${policy.allowedTools.join(", ")}`,

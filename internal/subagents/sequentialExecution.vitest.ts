@@ -99,6 +99,20 @@ describe("checkTypedWorkerResult", () => {
     expect(checkTypedWorkerResult({ ...good, taskId: task.id, attemptId: envelope.attemptId, provenance: { source: "local-swarm-mcp", kind: "summarization", attemptId: envelope.attemptId } }, task, envelope).ok).toBe(false);
     expect(checkTypedWorkerResult({ ...good, taskId: undefined, attemptId: undefined }, task).ok).toBe(false);
     expect(() => buildTaskEnvelope({ ...envelope, contextBudget: 0 })).toThrow();
+    expect(() => buildTaskEnvelope({ ...envelope, attemptId: "attempt:other:a:1" })).toThrow();
+    expect(() => buildTaskEnvelope({ ...envelope, attemptId: "bogus" })).toThrow();
+    const mutableSchema: Record<string, unknown> = { nested: { type: "worker-result" } };
+    const frozen = buildTaskEnvelope({ ...envelope, outputSchema: mutableSchema });
+    (mutableSchema.nested as Record<string, unknown>).type = "mutated";
+    expect((frozen.outputSchema.nested as Record<string, unknown>).type).toBe("worker-result");
+    expect(Object.isFrozen(frozen)).toBe(true);
+    expect(Object.isFrozen(frozen.outputSchema.nested)).toBe(true);
+    expect(Object.isFrozen(frozen.allowedTools)).toBe(true);
+    expect(() => buildTaskEnvelope({ ...envelope, allowedTools: Array(65).fill("read_file") })).toThrow();
+    expect(() => buildTaskEnvelope({ ...envelope, allowedTools: ["read_file", "read_file"] })).toThrow();
+    expect(() => buildTaskEnvelope({ ...envelope, acceptanceCriteria: [""] })).toThrow();
+    expect(() => buildTaskEnvelope({ ...envelope, inputArtifacts: ["../secret"] })).toThrow();
+    expect(() => buildTaskEnvelope({ ...envelope, outputSchema: { big: "x".repeat(10001) } })).toThrow();
   });
 
   it("envelope result identity is exact and required gap-G", () => {
