@@ -372,10 +372,20 @@ export class MemoryStore {
   list(
     query?: string,
     scope: MemoryScope = "workspace",
-    asOf: number = Date.now(),
+    asOf?: number,
   ): MemoryFact[] {
-    const facts = this.read(scope).facts
-      .filter((fact) => validAt(fact, asOf))
+    const data = this.read(scope);
+    // A logical millisecond is advanced if two corrections share the same
+    // wall-clock tick. For "now" queries, use the latest stored version
+    // boundary so the just-written correction is immediately current.
+    const latestVersionTime = data.facts.reduce(
+      (latest, fact) => Math.max(latest, fact.validFrom ?? fact.createdAt),
+      0,
+    );
+    const effectiveAsOf =
+      asOf === undefined ? Math.max(Date.now(), latestVersionTime) : asOf;
+    const facts = data.facts
+      .filter((fact) => validAt(fact, effectiveAsOf))
       .sort((a, b) => b.updatedAt - a.updatedAt);
     const q = query?.trim().toLowerCase();
     if (!q) return facts;
@@ -388,19 +398,21 @@ export class MemoryStore {
 
   recall(query?: string, options: MemoryRecallOptions = {}) {
     if (!this.enabled) return [];
-    const asOf = Number.isFinite(options.asOf) ? options.asOf! : Date.now();
+    const asOf = Number.isFinite(options.asOf) ? options.asOf : undefined;
     const scopes: MemoryScope[] = options.scope
       ? [options.scope]
       : ["workspace", "personal"];
     const seen = new Set<string>();
-    return scopes.flatMap((scope) => this.list(query, scope, asOf)).filter(
-      ({ text }) => {
+    return scopes
+      .flatMap((scope) => this.list(query, scope, asOf))
+      .filter(({ text, evidenceStatus }) => {
+        // Proposals live in the review queue, not the retrievable fact set.
+        if (evidenceStatus === "model_proposed") return false;
         const key = text.trim().toLowerCase();
         if (seen.has(key) || detectSecret(text)) return false;
         seen.add(key);
         return true;
-      },
-    );
+      });
   }
 
   capture(input: string) {
@@ -452,10 +464,7 @@ export class MemoryStore {
       text: trimmed,
       createdAt: now,
       updatedAt: now,
-      validFrom:
-        typeof options.validFrom === "number" && Number.isFinite(options.validFrom)
-          ? Math.max(now, options.validFrom)
-          : now,
+      validFrom: now,
       source,
       evidenceStatus: options.evidenceStatus ?? "user_confirmed",
       confidence: normalizedConfidence(options.confidence, 1),
@@ -478,15 +487,16 @@ export class MemoryStore {
     if (scope === "legacy") throw new Error("Legacy memory is review only");
     const data = this.read(scope);
     const previous = data.facts.find((fact) => fact.id === id);
-    if (!previous || !validAt(previous, Date.now())) {
+    const isCurrent = this.list(undefined, scope).some((fact) => fact.id === id);
+    if (!previous || !isCurrent) {
       throw new Error(`Active memory fact ${id} not found`);
     }
     if (sameText(previous.text, trimmed)) return previous;
     const now = Date.now();
-    const validFrom =
-      typeof options.validFrom === "number" && Number.isFinite(options.validFrom)
-        ? Math.max(now, options.validFrom)
-        : now;
+    const validFrom = Math.max(
+      now,
+      (previous.validFrom ?? previous.createdAt) + 1,
+    );
     previous.validTo = validFrom;
     previous.updatedAt = now;
     const fact: MemoryFact = {
@@ -587,9 +597,7 @@ export class MemoryStore {
     for (const { text, replacesId } of facts) {
       if (known.some((other) => sameText(other, text))) continue;
       known.push(text);
-      const replaced = data.facts.find(
-        (fact) => fact.id === replacesId && validAt(fact, Date.now()),
-      );
+      const replaced = this.list().find((fact) => fact.id === replacesId);
       const recordedAt = Date.now();
       data.suggestions.push({
         id: crypto.randomUUID(),
