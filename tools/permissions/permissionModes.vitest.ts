@@ -167,6 +167,40 @@ describe("classifyToolRisk", () => {
     expect(blocked.policy).toBe("disabled");
   });
 
+  it("requires a fresh user approval for Agent-Reach browser-session and quota consent in every mode", () => {
+    for (const flag of ["allowBrowserSessionReuse", "allowQuotaUse"]) {
+      const requested = decidePermission(
+        base({
+          mode: "autonomous",
+          autonomousOptedIn: true,
+          toolName: "agent_reach_research",
+          args: { channel: "bilibili", action: "subtitle", [flag]: true },
+          basePolicy: "allowedWithPermission",
+          defaultToolPolicy: "allowedWithPermission",
+          rules: [rule({ toolName: "agent_reach_research", decision: "allow" })],
+        }),
+      );
+      expect(requested.policy).toBe("allowedWithPermission");
+      expect(requested.reason).toBe("explicit-tool-ask");
+      expect(requested.autoApproved).toBe(false);
+    }
+  });
+
+  it("does not force a consent approval for public Agent-Reach actions", () => {
+    const publicResearch = decidePermission(
+      base({
+        mode: "autonomous",
+        autonomousOptedIn: true,
+        toolName: "agent_reach_research",
+        args: { channel: "reddit", action: "search", query: "agents" },
+        basePolicy: "allowedWithPermission",
+        defaultToolPolicy: "allowedWithPermission",
+      }),
+    );
+    expect(publicResearch.policy).toBe("allowedWithoutPermission");
+    expect(publicResearch.reason).toBe("autonomous-auto");
+  });
+
   it("classifies image loading as sensitive, never read", () => {
     expect(classifyToolRisk("read_image", { readonly: true })).toBe(
       "sensitive",
