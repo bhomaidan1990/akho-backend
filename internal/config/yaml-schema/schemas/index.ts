@@ -146,6 +146,28 @@ export const experimentalConfigYamlSchema = z.object({
         localPath: z.string().trim().min(1).max(1024),
         commit: z.string().regex(/^[a-f0-9]{40}$/i),
         license: z.string().trim().min(1).max(80),
+        includePaths: z
+          .array(
+            z
+              .string()
+              .trim()
+              .min(1)
+              .max(500)
+              .refine((value) => {
+                const normalized = value.replace(/\\/g, "/");
+                return (
+                  !normalized.startsWith("/") &&
+                  !/^[A-Za-z]:/.test(normalized) &&
+                  !/[\\u0000-\\u001f\\u007f]/.test(normalized) &&
+                  normalized.split("/").every(
+                    (part) => part.length > 0 && part !== "." && part !== "..",
+                  )
+                );
+              }, "includePaths entries must be safe root-relative directories"),
+          )
+          .min(1)
+          .max(100)
+          .optional(),
         refreshPolicy: z.literal("manual").optional(),
       }),
     )
