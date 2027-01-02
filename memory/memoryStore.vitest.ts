@@ -593,6 +593,110 @@ describe("MemoryStore", () => {
     expect(detectSecret("User likes dark mode")).toBeNull();
   });
 
+  test("isolates agent and task scopes in separate local files", () => {
+    const store = new MemoryStore(filepath);
+    store.setEnabled(true);
+    const agent = store.add(
+      "Worker A found the API boundary",
+      "tool",
+      "agent:worker-a",
+      {
+        evidenceStatus: "agent_inferred",
+        confidence: 0.72,
+        provenance: {
+          kind: "worker_result",
+          recordedAt: Date.now(),
+          taskId: "task-17",
+          runId: "run-22",
+        },
+      },
+    );
+    const task = store.add(
+      "Task 17 requires a regression test",
+      "tool",
+      "task:task-17",
+      { evidenceStatus: "user_confirmed", confidence: 1 },
+    );
+
+    expect(store.list()).toEqual([]);
+    expect(store.recall(undefined, { scope: "agent:worker-a" })).toEqual([
+      expect.objectContaining({
+        id: agent.id,
+        evidenceStatus: "agent_inferred",
+        confidence: 0.72,
+      }),
+    ]);
+    expect(store.recall(undefined, { scope: "task:task-17" })).toEqual([
+      expect.objectContaining({ id: task.id }),
+    ]);
+    expect(fs.readdirSync(path.join(dir, "scoped"))).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/^agent-[a-f0-9]{32}\.json$/),
+        expect.stringMatching(/^task-[a-f0-9]{32}\.json$/),
+      ]),
+    );
+
+    expect(store.delete(agent.id, "agent:worker-a")).toBe(true);
+    expect(store.recall(undefined, { scope: "agent:worker-a" })).toEqual([]);
+    expect(store.recall(undefined, { scope: "task:task-17" })).toHaveLength(1);
+  });
+
+  test("keeps session proposals untrusted until accepted and scrubs provenance when forgotten", () => {
+    const store = new MemoryStore(filepath);
+    store.setEnabled(true);
+    store.recordSession(
+      { sessionId: "session-7", title: "Architecture review", messageCount: 12 },
+      {
+        summary: "Reviewed the architecture",
+        facts: [{ text: "The service uses a local SQLite index" }],
+      },
+    );
+
+    const [suggestion] = store.suggestions();
+    expect(suggestion).toEqual(
+      expect.objectContaining({
+        evidenceStatus: "model_proposed",
+        provenance: expect.objectContaining({
+          kind: "model_proposal",
+          sessionId: "session-7",
+        }),
+      }),
+    );
+    expect(store.recall("SQLite")).toEqual([]);
+
+    const accepted = store.keepSuggestion(suggestion.id);
+    expect(accepted).toEqual(
+      expect.objectContaining({
+        evidenceStatus: "user_confirmed",
+        provenance: expect.objectContaining({
+          kind: "session_review",
+          sessionId: "session-7",
+          sessionTitle: "Architecture review",
+        }),
+      }),
+    );
+    expect(store.recall("SQLite")).toHaveLength(1);
+
+    store.forgetSession("session-7");
+    const forgotten = store.list()[0];
+    expect(forgotten.sessionId).toBeUndefined();
+    expect(forgotten.provenance?.sessionId).toBeUndefined();
+    expect(forgotten.provenance?.sessionTitle).toBeUndefined();
+    expect(forgotten.provenance?.kind).toBe("session_review");
+  });
+
+  test("forgets an entire fact correction lineage", () => {
+    const store = new MemoryStore(filepath);
+    store.setEnabled(true);
+    const first = store.add("We use npm");
+    const second = store.update(first.id, "We use pnpm");
+    const third = store.update(second.id, "We use bun");
+
+    expect(store.list().map(({ id }) => id)).toEqual([third.id]);
+    expect(store.delete(third.id)).toBe(true);
+    expect(store.list()).toEqual([]);
+  });
+
   test("corrupt file is moved aside, not silently destroyed", () => {
     fs.writeFileSync(filepath, "{not json");
     const store = new MemoryStore(filepath);
