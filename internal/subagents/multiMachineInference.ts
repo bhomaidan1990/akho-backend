@@ -977,7 +977,7 @@ export class MultiMachineInferenceRegistry {
         if (
           request.priority === "background" &&
           !explicitChoice &&
-          ((model.supervisedOnly && (this.qualificationConfigured || qualification !== "unknown")) ||
+          (model.supervisedOnly ||
             qualification === "unqualified" ||
             qualificationExpired ||
             (qualification === "unknown" &&
