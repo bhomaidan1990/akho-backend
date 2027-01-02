@@ -4,7 +4,7 @@ import type { Message } from "../../internal/protocol/messenger/index.ts";
 type MessageBoxOptions = { message: string; detail?: string; buttons?: string[]; defaultId?: number; cancelId?: number; signal?: AbortSignal };
 type MessageBoxReturnValue = { response: number; checkboxChecked?: boolean };
 
-import { IPCMessengerBase } from "../engine/IpcMessenger.ts";
+import { IPCMessengerBase } from "../../runtime/engine/IpcMessenger.ts";
 import {
   createContextApprovals,
   forgetContextApprovals,

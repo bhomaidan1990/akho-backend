@@ -39,6 +39,11 @@ export interface ToolExtras {
     toolCallId: string;
     webActivity: WebActivityMetrics;
   }) => void;
+  onToolExecutionEvent?: (event: {
+    toolName: string;
+    stage: "start" | "result" | "error";
+    detail?: string;
+  }) => void;
   recordWebBytes?: (bytes: {
     bytesIn?: number;
     bytesOut?: number;

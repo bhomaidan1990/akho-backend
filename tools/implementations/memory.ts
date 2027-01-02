@@ -1,7 +1,7 @@
 // Design adapted from aaif-goose/goose (Apache-2.0), memory extension and
 // chatrecall. Reimplemented in TypeScript for Continue; no goose branding.
 import { ToolImpl } from ".";
-import { MAX_INJECTED_MEMORY_CHARS } from "../../memory/contextAssembly";
+import { MAX_INJECTED_MEMORY_CHARS } from "../../modules/context/assembly";
 import { detectSecret, getMemoryStore } from "../../memory/memoryStore";
 import historyManager from "../../util/history";
 import { getOptionalStringArg, getStringArg } from "../parseArgs";
