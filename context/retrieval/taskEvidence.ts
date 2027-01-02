@@ -242,7 +242,7 @@ async function repositoryEvidence(
   extras: CodebaseRetrievalExtras,
   directory: string,
   query: string,
-  retrieve: ContextRetriever | undefined = registeredRetriever,
+  retrieve: ContextRetriever,
 ): Promise<RepositoryEvidence | undefined> {
   const [branchValue, repositoryValue, revisionValue, items] = await Promise.all([
     withTimeout(extras.ide.getBranch(directory), SEARCH_TIMEOUT_MS, "").catch(() => ""),
