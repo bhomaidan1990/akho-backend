@@ -99,6 +99,8 @@ describe("checkTypedWorkerResult", () => {
     expect(checkTypedWorkerResult({ ...good, taskId: task.id, attemptId: envelope.attemptId, provenance: { source: "local-swarm-mcp", kind: "summarization", attemptId: envelope.attemptId } }, task, envelope).ok).toBe(false);
     expect(checkTypedWorkerResult({ ...good, taskId: undefined, attemptId: undefined }, task).ok).toBe(false);
     expect(() => buildTaskEnvelope({ ...envelope, contextBudget: 0 })).toThrow();
+    expect(() => buildTaskEnvelope({ ...envelope, attemptId: "attempt:other:a:1" })).toThrow();
+    expect(() => buildTaskEnvelope({ ...envelope, attemptId: "bogus" })).toThrow();
   });
 
   it("envelope result identity is exact and required gap-G", () => {

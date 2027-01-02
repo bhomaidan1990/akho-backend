@@ -718,10 +718,16 @@ export class LocalDelegationAdapter {
         return "interrupted";
       }
       const state = mapExternalTaskState(rawState);
+      const resultBackend = fieldFromToolResult(result, "backend");
+      const fingerprint = (this.options.scopeId ? LocalDelegationAdapter.sharedFingerprints : this.fingerprints).get(key);
+      if (resultBackend && fingerprint && resultBackend !== fingerprint.split("\n")[0]) {
+        this.safeState(workerId, "interrupted", "External task backend mismatch, failing closed without redirect.");
+        return "interrupted";
+      }
       if (state === "running" || state === "pending") this.options.onHeartbeat?.();
       if (state === "cancelled") this.cancelledSet().add(key);
       this.safeState(workerId, state, "External task status read.");
-      return state;
+      return state === "completed" && this.options.fence && !this.options.fence() ? "interrupted" : state;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       const state = /not found|unknown task|missing/i.test(message)
@@ -873,10 +879,19 @@ export class LocalDelegationAdapter {
         state: effectiveState,
       };
     }
+    const resultBackend = fieldFromToolResult(result, "backend");
+    if (resultBackend && resultBackend !== request.backend) {
+      this.safeState(workerId, "interrupted", "External task backend mismatch, failing closed without redirect.");
+      return { ok: false, text: "", reason: "External task backend mismatch, failing closed without redirect.", provenance: "local-swarm-mcp", externalTaskId, state: "interrupted" };
+    }
     const validated = validateDelegatedResult(
       fieldFromToolResult(result, "result") || textFromToolResult(result),
       request,
     );
+    if (validated.ok && this.options.fence && !this.options.fence()) {
+      this.safeState(workerId, "interrupted", "Worker lease expired during verification; outcome unknown, never completed.");
+      return { ok: false, text: "", reason: "Worker lease expired during verification; outcome unknown, never completed.", provenance: "local-swarm-mcp", externalTaskId, state: "interrupted" };
+    }
     const acceptedState = validated.ok ? "completed" : "failed";
     const persisted = this.safeState(workerId, acceptedState, validated.reason);
     if (!persisted || this.persistenceMap().has(key)) {

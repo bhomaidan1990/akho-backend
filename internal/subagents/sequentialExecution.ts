@@ -3,7 +3,7 @@ import type {
   DecompositionSubtask,
 } from "./decompositionPlan";
 import type { RepairHistoryEntry } from "./repairReplan";
-import { capTotalResults, RESULT_CAPS, WorkerResult } from "./workerResult";
+import { capTotalResults, executionWorkerResultSchema, parseAttemptId, RESULT_CAPS, WorkerResult } from "./workerResult";
 
 /**
  * Sequential read-only execution contracts (issue #17, M2.S3).
@@ -122,7 +122,8 @@ export interface TaskEnvelope {
 }
 
 export function buildTaskEnvelope(input: TaskEnvelope): TaskEnvelope {
-  if (!input.runId || !input.taskId || !input.attemptId || !input.objective.trim()) {
+  const parsedAttempt = parseAttemptId(input.attemptId);
+  if (!input.runId || !input.taskId || !parsedAttempt || parsedAttempt.runId !== input.runId || parsedAttempt.workerId !== input.taskId || !input.objective.trim()) {
     throw new Error("Task envelope identity and objective are required.");
   }
   if (!Number.isInteger(input.planVersion) || input.planVersion < 1) {
@@ -162,6 +163,9 @@ export function checkTypedWorkerResult(
   envelope?: TaskEnvelope,
 ): ResultCheck {
   const errors: string[] = [];
+  if (!executionWorkerResultSchema.safeParse(result).success) {
+    errors.push(`subtask ${subtask.id}: execution result identity schema rejected missing or malformed task/attempt/provenance identity`);
+  }
   if (envelope && envelope.taskId !== subtask.id) {
     errors.push(`subtask ${subtask.id}: envelope taskId ${envelope.taskId} does not match`);
   }
