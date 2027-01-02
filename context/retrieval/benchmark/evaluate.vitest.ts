@@ -227,6 +227,23 @@ describe("retrieval benchmark evaluator", () => {
     expect(result.listwise.hits).toBe(2);
   });
 
+  it("verdict requires paired coverage and no mrr, recall, or task success regression", () => {
+    const arm = (cases: Array<Record<string, unknown>>) => evaluateRetrievalCases(cases as never, 5).prefetch!.verdict;
+    const base = { expectedPaths: ["src/a.ts", "src/b.ts"], baselinePaths: ["src/a.ts"], selectedPaths: ["src/a.ts"] };
+    expect(arm([{ ...base, prefetchPaths: ["src/a.ts"] }])).toBe("adapt");
+    expect(arm([{ ...base, baselinePaths: ["src/a.ts", "src/b.ts"], prefetchPaths: ["src/x.ts", "src/a.ts"] }])).toBe("defer");
+    expect(arm([
+      { ...base, baselinePaths: [], prefetchPaths: ["src/a.ts", "src/b.ts"], baselineTaskSuccess: true, prefetchTaskSuccess: false },
+    ])).toBe("adapt");
+    expect(arm([
+      { ...base, baselinePaths: [], prefetchPaths: ["src/a.ts", "src/b.ts"], baselineTaskSuccess: false, prefetchTaskSuccess: true },
+    ])).toBe("adopt");
+    expect(arm([
+      { ...base, baselinePaths: [], prefetchPaths: ["src/a.ts", "src/b.ts"] },
+      { ...base },
+    ])).toBe("defer");
+  });
+
   it("validates optional prefetch and XERJ result arms", () => {
     const base = {
       query: "validate optional arms",

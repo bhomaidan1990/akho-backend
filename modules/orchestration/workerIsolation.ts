@@ -10,7 +10,7 @@ import {
 } from "../../internal/subagents/workerResult";
 import {
   consumeToolApproval,
-  decidePermission,
+  decideToolAuthorization,
   getSessionToolAuthorization,
   type ToolApproval,
 } from "../../internal/tools/permissions/permissionModes";
@@ -169,7 +169,10 @@ export function issueDelegationGrant(input: {
     input.sessionId,
     toolName,
   );
-  const decision = decidePermission({
+  const decision = decideToolAuthorization({
+    sessionMode: authorization.sessionMode,
+    toolModeAccess: authorization.toolModeAccess,
+    hasPlan: authorization.hasPlan,
     mode: authorization.permissionMode,
     autonomousOptedIn: authorization.autonomousOptedIn,
     toolName,
@@ -227,7 +230,10 @@ export function assertDelegationAllowed(
     grant.sessionId,
     grant.toolName,
   );
-  const decision = decidePermission({
+  const decision = decideToolAuthorization({
+    sessionMode: authorization.sessionMode,
+    toolModeAccess: authorization.toolModeAccess,
+    hasPlan: authorization.hasPlan,
     mode: authorization.permissionMode,
     autonomousOptedIn: authorization.autonomousOptedIn,
     toolName: grant.toolName,

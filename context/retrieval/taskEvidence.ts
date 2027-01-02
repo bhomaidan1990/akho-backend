@@ -3,6 +3,7 @@ import { isAbsolute, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import type { ContextItem, IDE } from "../../index.js";
+import { worktreeIndexIdentity } from "../../modules/context/backlogEvaluation.js";
 import type { CodebaseRetrievalExtras } from "./retrieval.js";
 
 const SEARCH_TIMEOUT_MS = 1_500;
@@ -33,6 +34,7 @@ interface RepositoryEvidence {
   commit: string;
   license?: string;
   indexTag?: string;
+  worktreeIdentity?: string;
   groups: SearchGroup[];
   hashes: Map<string, string>;
 }
@@ -43,6 +45,7 @@ interface WorkspaceIdentity {
   repository: string;
   branch: string;
   commit: string;
+  worktreeIdentity?: string;
 }
 
 interface PinnedReferenceConfig {
@@ -482,6 +485,7 @@ async function verifyRepositoryGroups(
   license?: string,
   indexTag?: string,
   readFile?: (uri: string) => Promise<string>,
+  worktreeIdentity?: string,
 ): Promise<RepositoryEvidence | undefined> {
   if (!/^[a-f0-9]{40}$/i.test(commit) || !branch || branch === "NONE" || branch === "detached") return undefined;
   const read = readFile;
@@ -524,6 +528,7 @@ async function verifyRepositoryGroups(
     commit: commit.toLowerCase(),
     ...(license ? { license } : {}),
     ...(indexTag ? { indexTag } : {}),
+    ...(worktreeIdentity ? { worktreeIdentity } : {}),
     groups: verifiedGroups,
     hashes,
   };
@@ -533,11 +538,16 @@ async function workspaceIdentity(
   ide: IDE,
   directory: string,
 ): Promise<WorkspaceIdentity | undefined> {
-  const [branchValue, repositoryValue, revisionValue] = await Promise.all([
+  const [branchValue, repositoryValue, revisionValue, commonDirValue] = await Promise.all([
     withTimeout(ide.getBranch(directory), SEARCH_TIMEOUT_MS, "").catch(() => ""),
     withTimeout(ide.getRepoName(directory), SEARCH_TIMEOUT_MS, undefined).catch(() => undefined),
     withTimeout(
       ide.subprocess("git rev-parse HEAD", directory),
+      SEARCH_TIMEOUT_MS,
+      ["", ""] as [string, string],
+    ).catch(() => ["", ""] as [string, string]),
+    withTimeout(
+      ide.subprocess("git rev-parse --git-common-dir", directory),
       SEARCH_TIMEOUT_MS,
       ["", ""] as [string, string],
     ).catch(() => ["", ""] as [string, string]),
@@ -555,12 +565,18 @@ async function workspaceIdentity(
   ) {
     return undefined;
   }
+  const commonDirRaw = commonDirValue[0]?.trim() ?? "";
+  const commonDir = commonDirRaw ? resolve(rootPath, commonDirRaw) : "";
+  const worktreeIdentity = /(^|\/)\.git$/.test(commonDir.replace(/\\/g, "/"))
+    ? worktreeIndexIdentity({ commonDir, worktreeId: rootPath, branch, commit: commit.toLowerCase() })
+    : undefined;
   return {
     directory,
     rootPath,
     repository,
     branch,
     commit: commit.toLowerCase(),
+    ...(worktreeIdentity ? { worktreeIdentity } : {}),
   };
 }
 
@@ -591,6 +607,7 @@ async function repositoryEvidence(
     undefined,
     undefined,
     ide.readFile.bind(ide),
+    workspace.worktreeIdentity,
   );
 }
 
@@ -727,6 +744,7 @@ export async function prefetchTaskEvidence(
         "retrieval=akho-indexed-context; working-tree-sha256=" + digest,
         source.license ? "license=" + source.license : "",
         source.indexTag ? "index=" + source.indexTag : "",
+        source.worktreeIdentity ? "worktree=" + source.worktreeIdentity : "",
       ].filter(Boolean).join("\n");
       const fence = "`".repeat(Math.max(3, ...[...group.snippet.matchAll(/`+/g)].map((m) => m[0].length + 1)));
       const section = header + "\n" + fence + "text\n" + group.snippet + "\n" + fence;
