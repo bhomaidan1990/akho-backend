@@ -1,4 +1,9 @@
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+
 import type { WorkerRunSnapshot } from "../internal/subagents/workerResult";
+import { deriveAttemptId } from "../internal/subagents/workerResult";
 import { describe, expect, test } from "vitest";
 
 import { AsyncRunRef, AsyncRunRegistry } from "./registry";
@@ -25,10 +30,19 @@ function snapshot(status: string): WorkerRunSnapshot {
   };
 }
 
+function fakeJournal(events: any[]) {
+  return {
+    append: (e: any) => { events.push(e); return e; },
+    readAll: () => events,
+    appendIfAbsent: (e: any, present: (events: any[]) => boolean) =>
+      present(events) ? { appended: false, events } : (events.push(e), { appended: true, event: e, events }),
+  };
+}
+
 describe("AsyncRunRegistry (issue 442)", () => {
   test("durable idempotency claim survives restart gap-C", () => {
     const events: any[] = [];
-    const journal = { append: (e: any) => { events.push(e); return e; }, readAll: () => events.map((e) => ({ ...e, payload: e.payload })) };
+    const journal = fakeJournal(events);
     let starts = 0;
     const start = () => { starts++; return new Promise<WorkerRunSnapshot>(() => undefined); };
     const first = new AsyncRunRegistry({ journal: journal as never }).launch({ idempotencyKey: "s:t", workerIds: ["w1"], start, cancelWorker: () => true });
@@ -42,7 +56,7 @@ describe("AsyncRunRegistry (issue 442)", () => {
 
   test("write claim restart duplicate, research key distinct gap-C", async () => {
     const events: any[] = [];
-    const journal = { append: (e: any) => { events.push(e); return e; }, readAll: () => events };
+    const journal = fakeJournal(events);
     let starts = 0;
     const start = () => { starts++; return new Promise<WorkerRunSnapshot>(() => undefined); };
     const first = new AsyncRunRegistry({ journal: journal as never }).launch({ idempotencyKey: "delegate_write:s:t", workerIds: ["w1"], start, cancelWorker: () => true });
@@ -56,6 +70,168 @@ describe("AsyncRunRegistry (issue 442)", () => {
     expect(research.duplicate).toBe(false);
     expect(starts).toBe(2);
   });
+
+  test("sync startup failure resolves claim so retry succeeds gap-C", () => {
+    const events: any[] = [];
+    const journal = fakeJournal(events);
+    let starts = 0;
+    const start = () => {
+      starts++;
+      if (starts === 1) throw new Error("startup boom");
+      return new Promise<WorkerRunSnapshot>(() => undefined);
+    };
+    const first = new AsyncRunRegistry({ journal: journal as never });
+    expect(() => first.launch({ idempotencyKey: "s:fail", workerIds: ["w1"], start, cancelWorker: () => true })).toThrow("startup boom");
+    expect(events.map((e) => e.type)).toEqual(["dispatch_claim", "dispatch_claim_resolved"]);
+    expect(events[1].payload.state).toBe("startup_failed");
+    expect(events[1].payload.runRef).toBe(events[0].payload.runRef);
+    const restarted = new AsyncRunRegistry({ journal: journal as never });
+    const retry = restarted.launch({ idempotencyKey: "s:fail", workerIds: ["w1"], start, cancelWorker: () => true });
+    expect(retry.duplicate).toBe(false);
+    expect(retry.runRef).not.toBe(events[0].payload.runRef);
+    expect(starts).toBe(2);
+  });
+
+  test("sync cancellation resolves claim so retry succeeds gap-C", () => {
+    const events: any[] = [];
+    const journal = fakeJournal(events);
+    let starts = 0;
+    const start = () => {
+      starts++;
+      if (starts === 1) {
+        const error = new Error("cancelled before dispatch");
+        error.name = "AbortError";
+        throw error;
+      }
+      return new Promise<WorkerRunSnapshot>(() => undefined);
+    };
+    const registry = new AsyncRunRegistry({ journal: journal as never });
+    expect(() => registry.launch({ idempotencyKey: "s:cancel", workerIds: ["w1"], start, cancelWorker: () => true })).toThrow("cancelled");
+    expect(events[1].payload.state).toBe("cancelled");
+    const retry = new AsyncRunRegistry({ journal: journal as never }).launch({ idempotencyKey: "s:cancel", workerIds: ["w1"], start, cancelWorker: () => true });
+    expect(retry.duplicate).toBe(false);
+    expect(starts).toBe(2);
+  });
+
+  test("recovery after real runId assigned preserves runRef and runId gap-C", async () => {
+    const events: any[] = [];
+    const journal = fakeJournal(events);
+    let starts = 0;
+    const start = () => { starts++; return new Promise<WorkerRunSnapshot>(() => undefined); };
+    const first = new AsyncRunRegistry({ journal: journal as never });
+    const ref = first.launch({ idempotencyKey: "s:real", workerIds: ["w1"], start, cancelWorker: () => true });
+    first.update(ref.runRef, snapshot("running"));
+    const resolved = events.find((e) => e.type === "dispatch_claim_resolved");
+    expect(resolved?.payload.state).toBe("started");
+    expect(resolved?.payload.runRef).toBe(ref.runRef);
+    expect(resolved?.payload.actualRunId).toBe("run-1");
+    const restarted = new AsyncRunRegistry({ journal: journal as never });
+    const dup = restarted.launch({ idempotencyKey: "s:real", workerIds: ["w1"], start, cancelWorker: () => true });
+    expect(dup.duplicate).toBe(true);
+    expect(dup.runRef).toBe(ref.runRef);
+    expect(dup.runId).toBe("run-1");
+    expect(dup.runId).not.toBe(dup.runRef);
+    const snap = await restarted.promiseFor(dup.runRef);
+    expect(snap?.runId).toBe("run-1");
+    expect(snap?.workers[0].status).toBe("unknown");
+    expect(snap?.workers[0].attemptId).toBe(deriveAttemptId("run-1", "w1", 1));
+    expect(starts).toBe(1);
+  });
+
+  test("latest claim state wins over first claim gap-C", () => {
+    const claim = (runRef: string) => ({ runId: runRef, attempt: 1, ts: 1, type: "dispatch_claim", payload: { idempotencyKey: "s:latest", runRef, workerIds: ["w1"] } });
+    const resolved = (runRef: string, state: string) => ({ runId: runRef, attempt: 1, ts: 2, type: "dispatch_claim_resolved", payload: { idempotencyKey: "s:latest", runRef, state } });
+    let starts = 0;
+    const start = () => { starts++; return new Promise<WorkerRunSnapshot>(() => undefined); };
+    const blockedEvents: any[] = [claim("ref-1"), resolved("ref-1", "cancelled"), claim("ref-2")];
+    const blockedJournal = fakeJournal(blockedEvents);
+    const dup = new AsyncRunRegistry({ journal: blockedJournal as never }).launch({ idempotencyKey: "s:latest", workerIds: ["w1"], start, cancelWorker: () => true });
+    expect(dup.duplicate).toBe(true);
+    expect(dup.runRef).toBe("ref-2");
+    expect(dup.runId).toBeUndefined();
+    expect(starts).toBe(0);
+    const freeEvents: any[] = [claim("ref-1"), resolved("ref-1", "startup_failed"), claim("ref-2"), resolved("ref-2", "cancelled")];
+    const freeJournal = fakeJournal(freeEvents);
+    const fresh = new AsyncRunRegistry({ journal: freeJournal as never }).launch({ idempotencyKey: "s:latest", workerIds: ["w1"], start, cancelWorker: () => true });
+    expect(fresh.duplicate).toBe(false);
+    expect(starts).toBe(1);
+  });
+
+  test("unresolved claim stays fail closed unknown with no duplicate start gap-C", async () => {
+    const events: any[] = [{ runId: "ref-only", attempt: 1, ts: 1, type: "dispatch_claim", payload: { idempotencyKey: "s:unknown", runRef: "ref-only", workerIds: ["w1"] } }];
+    const journal = fakeJournal(events);
+    let starts = 0;
+    const start = () => { starts++; return new Promise<WorkerRunSnapshot>(() => undefined); };
+    const registry = new AsyncRunRegistry({ journal: journal as never });
+    const dup = registry.launch({ idempotencyKey: "s:unknown", workerIds: ["w1"], start, cancelWorker: () => true });
+    expect(dup.duplicate).toBe(true);
+    expect(dup.runRef).toBe("ref-only");
+    expect(dup.runId).toBeUndefined();
+    const snap = await registry.promiseFor(dup.runRef);
+    expect(snap?.workers[0].status).toBe("unknown");
+    expect(starts).toBe(0);
+  });
+
+  test("journal without atomic claim fails closed gap-C", () => {
+    const events: any[] = [];
+    const journal = { append: (e: any) => { events.push(e); return e; }, readAll: () => events };
+    let starts = 0;
+    expect(() => new AsyncRunRegistry({ journal: journal as never }).launch({
+      idempotencyKey: "s:noatomic", workerIds: ["w1"],
+      start: () => { starts++; return new Promise<WorkerRunSnapshot>(() => undefined); },
+      cancelWorker: () => true,
+    })).toThrow(/appendIfAbsent/);
+    expect(starts).toBe(0);
+    expect(events).toHaveLength(0);
+  });
+
+  test("cross-process race claims idempotency key exactly once gap-C", async () => {
+    const { execFile, execFileSync } = await import("node:child_process");
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "registry-xp-"));
+    const here = path.dirname(new URL(import.meta.url).pathname);
+    const esbuild = path.join(process.cwd(), "node_modules", ".bin", "esbuild");
+    const bundle = path.join(dir, "registry.cjs");
+    execFileSync(esbuild, [path.join(here, "registry.ts"), "--bundle", "--platform=node", "--format=cjs", `--outfile=${bundle}`]);
+    const child = path.join(dir, "child.cjs");
+    fs.writeFileSync(child, `
+      const fs = require("node:fs");
+      const path = require("node:path");
+      const { AsyncRunRegistry } = require(process.argv[2]);
+      const { WorkerJournal } = require(process.argv[3]);
+      const dir = process.argv[4];
+      fs.writeFileSync(path.join(dir, "ready-" + process.pid), "");
+      while (!fs.existsSync(path.join(dir, "go"))) {
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2);
+      }
+      const registry = new AsyncRunRegistry({ journal: new WorkerJournal(path.join(dir, "journal")) });
+      const ref = registry.launch({
+        idempotencyKey: "race:key",
+        workerIds: ["w1"],
+        start: () => {
+          fs.writeFileSync(path.join(dir, "started-" + process.pid), "");
+          return new Promise(() => undefined);
+        },
+        cancelWorker: () => true,
+      });
+      process.stdout.write(JSON.stringify(ref));
+      process.exit(0);
+    `);
+    const journalBundle = path.join(dir, "journal.cjs");
+    execFileSync(esbuild, [path.join(here, "journal.ts"), "--bundle", "--platform=node", "--format=cjs", `--outfile=${journalBundle}`]);
+    const runs = Array.from({ length: 8 }, () => new Promise<string>((resolve, reject) => {
+      execFile(process.execPath, [child, bundle, journalBundle, dir], (error, stdout) => error ? reject(error) : resolve(stdout));
+    }));
+    while (fs.readdirSync(dir).filter((name) => name.startsWith("ready-")).length < 8) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    fs.writeFileSync(path.join(dir, "go"), "");
+    const refs = (await Promise.all(runs)).map((out) => JSON.parse(out));
+    expect(fs.readdirSync(dir).filter((name) => name.startsWith("started-"))).toHaveLength(1);
+    expect(refs.filter((ref) => !ref.duplicate)).toHaveLength(1);
+    expect(new Set(refs.map((ref) => ref.runRef)).size).toBe(1);
+    const events = fs.readFileSync(path.join(dir, "journal", "events.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+    expect(events.filter((event) => event.type === "dispatch_claim")).toHaveLength(1);
+  }, 60_000);
 
   test("launch returns refs immediately without waiting for workers", async () => {
     const registry = new AsyncRunRegistry();

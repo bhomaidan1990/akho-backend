@@ -22,6 +22,67 @@ describe("ReservationManager", () => {
     expect(b.ok).toBe(true);
   });
 
+  it("expired renewal rejected and fences before replacement gap-D", () => {
+    let now = 1000;
+    const order: string[] = [];
+    const manager = new ReservationManager({ leaseMs: 100, now: () => now });
+    const a = manager.tryAcquire("a", [{ poolKey: "p", capacity: 1 }], {
+      onExpire: (r) => order.push(`fenced:${r.holderId}:${r.generation}`),
+    });
+    if (!a.ok) throw new Error("expected acquire");
+    now = 1050;
+    expect(a.reservation.renew()).toBe(true);
+    expect(a.reservation.isCurrent()).toBe(true);
+    now = 1150;
+    expect(a.reservation.isCurrent()).toBe(false);
+    expect(a.reservation.renew()).toBe(false);
+    expect(a.reservation.expired).toBe(true);
+    expect(order).toEqual([`fenced:a:${a.reservation.generation}`]);
+    const b = manager.tryAcquire("b", [{ poolKey: "p", capacity: 1 }]);
+    if (!b.ok) throw new Error("expected replacement");
+    order.push(`replacement:${b.reservation.generation}`);
+    expect(b.reservation.generation).toBeGreaterThan(a.reservation.generation);
+    expect(manager.activeCount("p")).toBe(1);
+    expect(a.reservation.release()).toBe(false);
+    expect(manager.activeCount("p")).toBe(1);
+    b.reservation.release();
+  });
+
+  it("expireLeases fences holder before freeing capacity gap-D", () => {
+    let now = 0;
+    const manager = new ReservationManager({ leaseMs: 50, now: () => now });
+    let activeDuringFence = -1;
+    const a = manager.tryAcquire("a", [{ poolKey: "p", capacity: 1 }], {
+      onExpire: () => {
+        activeDuringFence = manager.snapshot()[0]?.holders.length ?? 0;
+      },
+    });
+    if (!a.ok) throw new Error("expected acquire");
+    now = 50;
+    expect(manager.expireLeases()).toEqual(["a"]);
+    expect(activeDuringFence).toBe(1);
+    expect(a.reservation.isCurrent()).toBe(false);
+    expect(manager.tryAcquire("b", [{ poolKey: "p", capacity: 1 }]).ok).toBe(true);
+  });
+
+  it("generation check fences stale holder at commit gap-D", () => {
+    let now = 1000;
+    const manager = new ReservationManager({ leaseMs: 100, now: () => now });
+    const a = manager.tryAcquire("a", [{ poolKey: "p", capacity: 1 }]);
+    if (!a.ok) throw new Error("expected acquire");
+    const generation = a.reservation.generation;
+    expect(a.reservation.checkGeneration(generation)).toBe(true);
+    expect(a.reservation.checkGeneration(generation + 1)).toBe(false);
+    now = 1200;
+    expect(a.reservation.checkGeneration(generation)).toBe(false);
+    const b = manager.tryAcquire("b", [{ poolKey: "p", capacity: 1 }]);
+    if (!b.ok) throw new Error("expected replacement");
+    expect(b.reservation.checkGeneration(b.reservation.generation)).toBe(true);
+    expect(a.reservation.checkGeneration(generation)).toBe(false);
+    b.reservation.release();
+    expect(b.reservation.checkGeneration(b.reservation.generation)).toBe(false);
+  });
+
   it("per-reservation lease on global manager, interactive no lease gap-D", () => {
     let now = 1000;
     const manager = new ReservationManager({ now: () => now });

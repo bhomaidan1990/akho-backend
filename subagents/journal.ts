@@ -76,7 +76,8 @@ export type WorkerEventType =
   | "check_provenance"
   | "workspace_state"
   | "checkpoint"
-  | "dispatch_claim";
+  | "dispatch_claim"
+  | "dispatch_claim_resolved";
 
 export interface WorkerEvent {
   v: typeof WORKER_JOURNAL_SCHEMA_VERSION;
@@ -216,6 +217,16 @@ const LOCK_STALE_MS = 30_000;
 
 function sleepSync(ms: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+export interface JournalAppendInput {
+  runId: string;
+  workerId?: string;
+  attemptId?: string;
+  attempt?: number;
+  type: WorkerEventType;
+  payload?: Record<string, unknown>;
+  ts?: number;
 }
 
 export class WorkerJournal {
@@ -464,16 +475,43 @@ export class WorkerJournal {
    * execute the journaled operation. The next append reconciles
    * the tail under the lock before allocating a fresh sequence.
    */
-  append(input: {
-    runId: string;
-    workerId?: string;
-    attemptId?: string;
-    attempt?: number;
-    type: WorkerEventType;
-    payload?: Record<string, unknown>;
-    ts?: number;
-  }): WorkerEvent {
+  append(input: JournalAppendInput): WorkerEvent {
     const release = this.acquireLock();
+    try {
+      return this.appendLocked(input);
+    } finally {
+      release();
+    }
+  }
+
+  /**
+   * Atomic check-and-append under the same cross-process lock:
+   * the only single-writer-safe way to claim. A separate readAll
+   * then append races another process doing the same, so claim
+   * callers must use this generic primitive, never that pair.
+   * present decides from the locked event snapshot; when it
+   * returns true nothing is appended and that snapshot is
+   * returned so the caller can recover the winning record.
+   */
+  appendIfAbsent(
+    input: JournalAppendInput,
+    present: (events: WorkerEvent[]) => boolean,
+  ): { appended: boolean; event?: WorkerEvent; events: WorkerEvent[] } {
+    const release = this.acquireLock();
+    try {
+      this.reconcileTailLocked();
+      const events = this.readAll();
+      if (present(events)) {
+        return { appended: false, events };
+      }
+      const event = this.appendLocked(input);
+      return { appended: true, event, events: [...events, event] };
+    } finally {
+      release();
+    }
+  }
+
+  private appendLocked(input: JournalAppendInput): WorkerEvent {
     let event: WorkerEvent | undefined;
     let writeStarted = false;
     try {
@@ -555,8 +593,6 @@ export class WorkerJournal {
         this.shared.size = undefined;
       }
       throw error;
-    } finally {
-      release();
     }
   }
 
@@ -1424,7 +1460,7 @@ export function reconcileJournal(journal: WorkerJournal): ReconciledRun[] {
     ReconciledRun & { checkpoint?: unknown; checkpointEventSeq?: number }
   >();
   for (const event of events) {
-    if (event.type === "dispatch_claim") continue;
+    if (event.type === "dispatch_claim" || event.type === "dispatch_claim_resolved") continue;
     const key = `${event.runId}:${event.attempt}`;
     let run = runs.get(key);
     if (!run) {
