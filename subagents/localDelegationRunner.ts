@@ -877,6 +877,7 @@ export function createLocalDelegationSubtaskRunner(deps: {
       selected: LocalSwarmEndpoint,
       durableState: DelegationDurableState,
       leaseSignal?: AbortSignal,
+      lease?: { generation: number; isCurrent: () => boolean },
     ) => {
       const signal = leaseSignal
         ? args.signal
@@ -909,7 +910,7 @@ export function createLocalDelegationSubtaskRunner(deps: {
             },
           });
         },
-      }, { fence: args.fence, scopeId: `${deps.runId}:${attemptId}`, durableState, onHeartbeat: () => { args.onHeartbeat?.(); leaseHeartbeat?.(); } });
+      }, { fence: args.fence, fencingToken: lease ? { holderId: attemptId, generation: lease.generation } : undefined, currentGeneration: lease ? () => lease.isCurrent() ? lease.generation : lease.generation + 1 : undefined, scopeId: `${deps.runId}:${attemptId}`, durableState, onHeartbeat: () => { args.onHeartbeat?.(); leaseHeartbeat?.(); } });
       try {
         return await adapter.execute(workerId, request, {
           timeoutMs: Math.max(1000, args.subtask.budget.timeSeconds * 1000),
@@ -975,7 +976,7 @@ export function createLocalDelegationSubtaskRunner(deps: {
             }
             const durableState = claimDelegationSubmission(deps.journal, deps.runId, workerId, args.attempt, request.kind, endpoint, attemptId);
             leaseHeartbeat = release.heartbeat;
-          delegated = await executeOnce(endpoint, durableState, release.signal);
+          delegated = await executeOnce(endpoint, durableState, release.signal, release);
           leaseHeartbeat = undefined;
             if (!release.isCurrent()) {
               delegated = {
@@ -1082,7 +1083,7 @@ export function createLocalDelegationSubtaskRunner(deps: {
           return deps.nativeRunner(args);
         }
         leaseHeartbeat = grant.heartbeat;
-        const result = await executeOnce(endpoint, durableState, grant.signal);
+        const result = await executeOnce(endpoint, durableState, grant.signal, grant);
         leaseHeartbeat = undefined;
         if (!grant.isCurrent()) {
           grant.release();

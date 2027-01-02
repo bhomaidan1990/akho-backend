@@ -16,6 +16,7 @@ export type ReadOnlyWorkerPromptResult =
       prompt: string;
       context: string;
       promptChars: number;
+      boilerplateChars: number;
       truncatedSections: string[];
     }
   | {
@@ -108,7 +109,7 @@ export function buildReadOnlyWorkerPrompt(
 
   // Verified dependency evidence is more useful than general plan context.
   const dependencyError = appendOptional(
-    "Verified dependency results; recheck source files when needed",
+    "Dependency results, verified and blocked provenance; recheck source files when needed",
     (input.dependencyResults ?? []).filter(Boolean).join("\n\n"),
   );
   if (dependencyError) {
@@ -138,6 +139,7 @@ export function buildReadOnlyWorkerPrompt(
     prompt,
     context: boundedContext,
     promptChars: prompt.length,
+    boilerplateChars: mandatory.length,
     truncatedSections,
   };
 }

@@ -29,6 +29,7 @@ import { createNewPromptFileV2 } from "./promptFiles/createNewPromptFile";
 import { Scheduler } from "./scheduler/scheduler";
 import { createConfigExecutor, createMockExecutor } from "./scheduler/runner";
 import { SchedulerStore } from "./scheduler/store";
+import { withGuiPlanAutoFleet } from "./tools/implementations/delegateResearch";
 import { callTool } from "./tools/callTool";
 import { toolAbortRegistry } from "./tools/toolAbortRegistry";
 import { reconcileJournal, WorkerJournal } from "./subagents/journal";
@@ -2277,7 +2278,7 @@ export class Core {
         autonomousOptedIn: resolvedAutonomousOptedIn,
         mcpSessionRecoveryApproved,
         mcpSessionRecoveryApprovalBinding,
-        internalOptions,
+        internalOptions: withGuiPlanAutoFleet(toolCall.function.name, gateArgs, internalOptions),
       });
 
     try {

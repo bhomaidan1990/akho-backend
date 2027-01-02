@@ -9,7 +9,7 @@ import {
   snapshotProviderModels,
 } from "../../internal/subagents/multiMachineInference";
 
-import { parseDelegateTasks } from "./delegateResearch";
+import { autoFleetEnabled, buildActHandoff, parseDelegateTasks, withGuiPlanAutoFleet } from "./delegateResearch";
 
 function liveModels(models: unknown[]): void {
   snapshotProviderModels(models as never[], undefined, Date.now(), (model) =>
@@ -19,6 +19,25 @@ function liveModels(models: unknown[]): void {
 function clearLiveModels(): void {
   snapshotProviderModels([]);
 }
+
+
+describe("GUI Plan autoFleet and Act handoff #128", () => {
+  it("enables fleet on GUI Plan path with routing on and no internal flag", () => {
+    expect(withGuiPlanAutoFleet("delegate_research", { plan: {} }, undefined)).toEqual({ autoFleet: true });
+    expect(withGuiPlanAutoFleet("delegate_research", { tasks: [] }, undefined)).toBeUndefined();
+    expect(withGuiPlanAutoFleet("read_file", { plan: {} }, undefined)).toBeUndefined();
+  });
+  it("accumulates verified and blocked provenance with explicit truncation", () => {
+    const packet = buildActHandoff({ objective: "Fix plan", maxChars: 500, records: [
+      { id: "a", status: "completed", toolsCalled: ["read_file"], result: { summary: "done", filesRead: ["x.ts"], findings: [{ claim: "c", evidence: [{ path: "x.ts", line: 3, verified: true, observation: "o".repeat(600) }] }], blockers: [] } },
+      { id: "b", status: "blocked", result: { summary: "stuck", findings: [], filesRead: [], blockers: ["no evidence"] } },
+    ]});
+    expect(packet).toContain("verified: x.ts:3");
+    expect(packet).toContain("toolsCalled: read_file");
+    expect(packet).toContain("ACT HANDOFF TRUNCATED");
+    expect(packet.length).toBeLessThanOrEqual(500);
+  });
+});
 
 describe("parseDelegateTasks", () => {
   it("accepts a native tasks array", () => {
