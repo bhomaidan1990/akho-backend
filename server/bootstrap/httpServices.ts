@@ -35,10 +35,8 @@ import {
   IPC_SCHEMA_VERSION,
 } from "../../shared/contracts/envelope";
 import { workspaceIdForPath } from "../../shared/contracts/workspaceId";
-import {
-  EngineManager,
-  type EngineMessage,
-} from "../../runtime/engine/EngineManager";
+import { EngineManager } from "../../runtime/engine/EngineManager";
+import type { EngineMessage } from "../../shared/contracts/envelope";
 import { installBundledSkills } from "../../host/main/bundledSkills";
 import { handleGitRequest, type GitRequest } from "../../host/main/gitService";
 import {
