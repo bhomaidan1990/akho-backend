@@ -1,33 +1,16 @@
 {
   "extends": "./tsconfig.base.json",
   "compilerOptions": {
-    "lib": [
-      "DOM",
-      "DOM.Iterable",
-      "ES2024"
-    ],
+    "lib": ["DOM", "DOM.Iterable", "ES2024"],
     "allowJs": true,
     "noEmit": true,
     "rootDir": ".",
     "jsx": "react-jsx",
     "experimentalDecorators": true,
     "emitDecoratorMetadata": true,
-    "types": [
-      "jest",
-      "node"
-    ],
+    "types": ["jest", "node"],
     "allowImportingTsExtensions": true
   },
-  "include": [
-    "./**/*.ts",
-    "./**/*.js",
-    "./**/*.d.ts"
-  ],
-  "exclude": [
-    "dist",
-    "out",
-    "node_modules",
-    "vendor",
-    "coverage"
-  ]
+  "include": ["./**/*.ts", "./**/*.js", "./**/*.d.ts"],
+  "exclude": ["dist", "out", "node_modules", "vendor", "coverage"]
 }
