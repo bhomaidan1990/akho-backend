@@ -9,6 +9,7 @@ import {
 import { findMcpPreset } from "../../internal/context/mcp/mcpPresets";
 import * as ideUtils from "../../internal/util/ideUtils";
 import MCPConnection, { resolveMcpCommand } from "./MCPConnection";
+import { MCP_INTERNAL_CALL } from "./mcpAdapter";
 import { MCPManagerSingleton } from "./MCPManagerSingleton";
 
 // Mock the shell path utility
@@ -528,6 +529,25 @@ describe("MCPConnection", () => {
       await conn.connectClient(false, new AbortController().signal);
       expect(conn.errors).toEqual([expect.stringMatching(/retry/)]);
       expect(conn.errors[0]).not.toContain("private-value");
+    });
+  });
+
+
+  describe("local-swarm internal call boundary", () => {
+    const options = {
+      name: "local-swarm-mcp",
+      id: "local-swarm-mcp",
+      type: "streamable-http" as const,
+      url: "http://local-swarm-mcp:8090/mcp",
+    };
+    it("model-shaped internal flag cannot invoke spawn_task, trusted token can", async () => {
+      const conn = new MCPConnection(options);
+      const callTool = vi.fn().mockResolvedValue({ content: [{ type: "text", text: "ok" }] });
+      (conn as any).client.callTool = callTool;
+      await expect(conn.callTool("spawn_task", { internal: true } as never, { internal: true } as never)).rejects.toThrow(/not allowed/);
+      expect(callTool).not.toHaveBeenCalled();
+      await conn.callTool("spawn_task", {}, { internal: MCP_INTERNAL_CALL });
+      expect(callTool).toHaveBeenCalledTimes(1);
     });
   });
 

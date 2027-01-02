@@ -191,6 +191,8 @@ function restoredRecord(
     objective: record.objective,
     status: record.status,
     attempt: typeof record.attempt === "number" ? record.attempt : 1,
+    attemptId:
+      typeof record.attemptId === "string" ? record.attemptId : undefined,
     waitingReason: record.waitingReason,
     result: record.result,
     usage: record.usage ?? { ...ZERO_USAGE },
@@ -316,6 +318,88 @@ function remainingReplanBudget(
   };
 }
 
+type ValidatedPlan = Extract<
+  ReturnType<typeof validateDecompositionPlan>,
+  { ok: true }
+>;
+
+function settlePlanExecutionError(
+  journal: WorkerJournal | undefined,
+  input: PlanActCallerInput,
+  validation: ValidatedPlan,
+  error: unknown,
+): SequentialExecutionResult {
+  const message = error instanceof Error ? error.message : String(error);
+  const records = validation.plan.subtasks.map((task) => ({
+    id: task.id,
+    objective: task.objective,
+    status: "blocked" as const,
+    attempt: 0,
+    waitingReason: `Plan execution failed before worker completion: ${message}`,
+    usage: { ...ZERO_USAGE },
+    repairTurns: 0,
+  }));
+  try {
+    journal?.append({
+      runId: input.runId,
+      attempt: 1,
+      type: "worker_state",
+      payload: {
+        planExecution: true,
+        planExecutionSettled: true,
+        status: "settled",
+        executionError: message,
+        workers: records.map((r) => ({
+          workerId: r.id,
+          status: r.status,
+          attempt: r.attempt,
+          objective: r.objective,
+          repairTurns: 0,
+        })),
+      },
+    });
+    journal?.append({
+      runId: input.runId,
+      attempt: 1,
+      type: "dispatch_claim_resolved",
+      payload: {
+        idempotencyKey: input.idempotencyKey,
+        planExecution: true,
+        resolution: "execution-failed",
+      },
+    });
+  } catch {
+    return {
+      mode: "decomposed",
+      notice: `Plan execution failed, claim resolved without redispatch: ${message}`,
+      workersStarted: 0,
+      records,
+      repairHistory: [],
+      planHash: validation.planHash,
+    };
+  }
+  return {
+    mode: "decomposed",
+    notice: `Plan execution failed, claim resolved without redispatch: ${message}`,
+    workersStarted: 0,
+    records,
+    repairHistory: [],
+    planHash: validation.planHash,
+  };
+}
+
+function stallNoticeText(
+  assessment: StallAssessment | undefined,
+  replansUsed: number,
+  maxReplans: number,
+  notes: string[],
+): string {
+  if (!assessment?.stalled) return "";
+  const kinds = assessment.signals.map((signal) => signal.kind).join(", ");
+  const progress = assessment.measurableProgress;
+  return ` Stall detected deterministically (${kinds}); measurable progress ${progress.completedTasks}/${progress.totalTasks} tasks, ${progress.evidenceItems} evidence items. Bounded stall replans used: ${replansUsed}/${maxReplans}. ${notes.join(" ")}`;
+}
+
 export class PlanExecutionService implements PlanActCaller {
   private readonly runs = new Map<
     string,
@@ -389,6 +473,10 @@ export class PlanExecutionService implements PlanActCaller {
         status: "pending" as const,
       })),
     });
+    if (!this.deps.journal)
+      throw new Error(
+        "Plan execution requires a durable journal; refusing dispatch without crash-safe claim.",
+      );
     let journalError: string | undefined;
     let journalEvents: WorkerEvent[] = [];
     if (this.deps.journal) {
@@ -476,6 +564,25 @@ export class PlanExecutionService implements PlanActCaller {
       } catch (error) {
         journalError = error instanceof Error ? error.message : String(error);
       }
+    }
+    if (journalError) {
+      try {
+        this.deps.journal.append({
+          runId: input.runId,
+          attempt: 1,
+          type: "dispatch_claim_resolved",
+          payload: {
+            idempotencyKey: input.idempotencyKey,
+            planExecution: true,
+            resolution: "journal-failed-before-dispatch",
+          },
+        });
+      } catch {
+        /* claim-only recovery */
+      }
+      throw new Error(
+        `Plan execution journal unavailable before dispatch: ${journalError}`,
+      );
     }
     const persistedTransitions = new Map<string, string>();
     const persistTransitions = (records: SubtaskExecutionRecord[]) => {
@@ -757,6 +864,13 @@ export class PlanExecutionService implements PlanActCaller {
                 workerId: record.id,
                 status: record.status,
                 attempt: record.attempt,
+                attemptId: record.attemptId,
+                objective: record.objective,
+                result: record.result,
+                usage: record.usage,
+                repairTurns: record.repairTurns,
+                waitingReason: record.waitingReason,
+                decisionReason: record.decisionReason,
               })),
             },
           });
@@ -764,20 +878,13 @@ export class PlanExecutionService implements PlanActCaller {
           journalError = error instanceof Error ? error.message : String(error);
         }
       }
-      const progress = this.progressLedger(input.runId);
-      const stallAssessment = lastStall ?? progress?.stall;
-      const stallNotice = stallAssessment?.stalled
-        ? ` Stall detected deterministically (${stallAssessment.signals
-            .map((signal) => signal.kind)
-            .join(
-              ", ",
-            )}); measurable progress ${stallAssessment.measurableProgress.completedTasks}/${stallAssessment.measurableProgress.totalTasks} tasks, ${stallAssessment.measurableProgress.evidenceItems} evidence items. Bounded stall replans used: ${replansUsed}/${maxReplans}. ${replanNotes.join(" ")}`
-        : "";
-      const notice = `${result.notice}${stallNotice}${
-        journalError ? ` Plan execution journal degraded: ${journalError}` : ""
-      }`;
+      const stallAssessment =
+        lastStall ?? this.progressLedger(input.runId)?.stall;
+      const notice = `${result.notice}${stallNoticeText(stallAssessment, replansUsed, maxReplans, replanNotes)}${journalError ? ` Plan execution journal degraded: ${journalError}` : ""}`;
       return notice === result.notice ? result : { ...result, notice };
-    })();
+    })().catch((error) =>
+      settlePlanExecutionError(this.deps.journal, input, validation, error),
+    );
     this.runs.set(input.idempotencyKey, { runId: input.runId, promise });
     submissionRef = { runId: input.runId, duplicate: false, promise, ledger };
     return submissionRef;
