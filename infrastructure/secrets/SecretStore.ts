@@ -11,6 +11,7 @@ import {
   readFileSync,
   openSync,
   closeSync,
+  linkSync,
   renameSync,
   rmSync,
   statSync,
@@ -59,13 +60,36 @@ export class SecretStoreFile implements SecretStore {
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
         try {
-          const before = readFileSync(this.lockFile, "utf8");
-          if (Date.now() - statSync(this.lockFile).mtimeMs > 10_000) {
-            if (readFileSync(this.lockFile, "utf8") === before)
-              rmSync(this.lockFile, { force: true });
+          const observed = statSync(this.lockFile);
+          if (Date.now() - observed.mtimeMs > 10_000) {
+            const before = readFileSync(this.lockFile, "utf8");
+            const claim =
+              this.lockFile +
+              ".stale-" +
+              process.pid +
+              "-" +
+              randomBytes(6).toString("hex");
+            renameSync(this.lockFile, claim);
+            const claimed = statSync(claim);
+            if (
+              claimed.ino !== observed.ino ||
+              readFileSync(claim, "utf8") !== before
+            ) {
+              try {
+                linkSync(claim, this.lockFile);
+              } catch {}
+              rmSync(claim, { force: true });
+              if (Date.now() > deadline)
+                throw new Error("secret store is locked");
+              Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+            } else {
+              rmSync(claim, { force: true });
+            }
             continue;
           }
-        } catch {
+        } catch (error) {
+          if ((error as Error).message === "secret store is locked")
+            throw error;
           continue;
         }
         if (Date.now() > deadline) throw new Error("secret store is locked");
@@ -73,6 +97,8 @@ export class SecretStoreFile implements SecretStore {
       }
     }
     try {
+      if (readFileSync(this.lockFile, "utf8") !== token)
+        throw new Error("secret store lock ownership lost");
       return run();
     } finally {
       try {
