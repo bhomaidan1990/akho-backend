@@ -118,6 +118,92 @@ function extras(rerank: ILLM | null): CodebaseRetrievalExtras {
   };
 }
 
+it("retrieves only explicitly pinned clean local reference repositories", async () => {
+  const options = extras(null);
+  const localPath = "/work/reference-library";
+  const commit = "b".repeat(40);
+  const repositoryUrl = "https://github.com/example/reference-library.git";
+  options.config = {
+    ...options.config,
+    disableIndexing: true,
+    experimental: {
+      referenceCorpora: [
+        {
+          name: "Reference library",
+          repositoryUrl,
+          localPath,
+          commit,
+          license: "Apache-2.0",
+          refreshPolicy: "manual",
+        },
+      ],
+    },
+  };
+  vi.spyOn(options.ide, "subprocess").mockImplementation(async (command) => {
+    if (command.includes("--show-toplevel")) return [localPath, ""];
+    if (command.endsWith("rev-parse HEAD")) return [commit, ""];
+    if (command.includes("remote get-url")) return [repositoryUrl, ""];
+    if (command.includes("status --porcelain")) return ["", ""];
+    if (command.includes("branch --show-current")) return ["devel", ""];
+    return ["", "unexpected command"];
+  });
+  const searches = vi
+    .spyOn(options.ide, "getSearchResults")
+    .mockImplementation(async (_query, _max, directory) =>
+      directory === localPath
+        ? "./src/reference.ts\n  42: export const pinned = true;"
+        : "",
+    );
+
+  const result = await retrieveContextItemsFromEmbeddings(
+    options,
+    { useReranking: false, nFinal: 4 },
+    undefined,
+  );
+  const pinned = result.find((item) => item.name === "Pinned repository references");
+  expect(pinned?.content).toContain(repositoryUrl + "@" + commit);
+  expect(pinned?.content).toContain("Apache-2.0");
+  expect(pinned?.content).toContain("src/reference.ts");
+  expect(pinned?.content).toContain("42: export const pinned = true;");
+  expect(searches).toHaveBeenCalledWith(
+    expect.any(String),
+    expect.any(Number),
+    localPath,
+  );
+  expect(options.ide.subprocess).toHaveBeenCalledTimes(5);
+  expect(options.ide.subprocess).not.toHaveBeenCalledWith(
+    expect.stringMatching(/clone|fetch|pull|checkout/),
+    expect.anything(),
+  );
+});
+
+it("does not search pinned repositories through an explicit directory filter", async () => {
+  const options = extras(null);
+  const localPath = "/work/reference-library";
+  options.config = {
+    ...options.config,
+    disableIndexing: true,
+    experimental: {
+      referenceCorpora: [
+        {
+          name: "Reference library",
+          repositoryUrl: "https://github.com/example/reference-library",
+          localPath,
+          commit: "c".repeat(40),
+          license: "Apache-2.0",
+        },
+      ],
+    },
+  };
+  const subprocess = vi.spyOn(options.ide, "subprocess");
+  await retrieveContextItemsFromEmbeddings(
+    options,
+    { useReranking: false, nFinal: 4 },
+    folder,
+  );
+  expect(subprocess).not.toHaveBeenCalled();
+});
+
 it("selects the reranked file through codebase retrieval", async () => {
   const reranker = new LLMReranker({ model: "local" });
   const complete = vi
