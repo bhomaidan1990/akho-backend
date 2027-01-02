@@ -202,6 +202,76 @@ function restoredRecord(
   };
 }
 
+
+function createStallFeedRunner(
+  dispatchSubtask: SubtaskRunner,
+  totalTasks: number,
+): { runner: SubtaskRunner; feeds: () => number; maxFeeds: number } {
+  const stallSteps: ExecutionStep[] = [];
+  const dispatched = new Set<string>();
+  const completed = new Set<string>();
+  let stallFeeds = 0;
+  let pendingStallFeed: string | undefined;
+  const MAX_STALL_FEEDS = 2;
+  const runner: SubtaskRunner = async (args) => {
+    dispatched.add(args.subtask.id);
+    const feed = pendingStallFeed;
+    pendingStallFeed = undefined;
+    const dispatch = (stallFeed?: string) =>
+      dispatchSubtask(
+        stallFeed
+          ? {
+              ...args,
+              prompt: `${args.prompt}\n\nStall recovery replan feed ${stallFeeds}/${MAX_STALL_FEEDS}: ${stallFeed}. Change approach, do not repeat the same reads, tool results, or errors, and submit verified evidence with provenance or a blocked result naming the new blocker.`,
+              repair: args.repair ?? { errors: [stallFeed] },
+            }
+          : args,
+      );
+    let outcome = await dispatch(feed);
+    const recordStep = () => {
+      const result = outcome.result as unknown as Record<string, unknown>;
+      if (outcome.result.status === "completed")
+        completed.add(args.subtask.id);
+      for (const file of outcome.result.filesRead ?? [])
+        stallSteps.push({
+          workerId: args.subtask.id,
+          tool: "read_file",
+          target: file,
+          completedTasks: completed.size,
+          totalTasks: totalTasks,
+        });
+      stallSteps.push({
+        workerId: args.subtask.id,
+        evidenceIds: evidenceIds({ result }),
+        error: outcome.result.blockers?.[0],
+        completedTasks: completed.size,
+        totalTasks: totalTasks,
+        claimedNearComplete:
+          typeof outcome.result.summary === "string" &&
+          /near(ly)?[ -]complete|almost done/i.test(outcome.result.summary),
+      });
+    };
+    recordStep();
+    const stall = detectStall(stallSteps);
+    if (stall.stalled && stallFeeds < MAX_STALL_FEEDS) {
+      stallFeeds += 1;
+      const detail = stall.signals
+        .map((signal) => `${signal.kind}: ${signal.detail}`)
+        .join("; ");
+      if (dispatched.size < totalTasks) {
+        pendingStallFeed = detail;
+      } else if (!args.repair) {
+        outcome = await dispatch(detail);
+        recordStep();
+      } else {
+        pendingStallFeed = detail;
+      }
+    }
+    return outcome;
+  };
+  return { runner, feeds: () => stallFeeds, maxFeeds: MAX_STALL_FEEDS };
+}
+
 export class PlanExecutionService implements PlanActCaller {
   private readonly runs = new Map<
     string,
@@ -564,68 +634,11 @@ export class PlanExecutionService implements PlanActCaller {
           });
         }
       : input.runSubtask;
-    const stallSteps: ExecutionStep[] = [];
-    const dispatched = new Set<string>();
-    const completed = new Set<string>();
-    let stallFeeds = 0;
-    let pendingStallFeed: string | undefined;
-    const MAX_STALL_FEEDS = 2;
-    const runWithStallFeed: SubtaskRunner = async (args) => {
-      dispatched.add(args.subtask.id);
-      const feed = pendingStallFeed;
-      pendingStallFeed = undefined;
-      const dispatch = (stallFeed?: string) =>
-        dispatchSubtask(
-          stallFeed
-            ? {
-                ...args,
-                prompt: `${args.prompt}\n\nStall recovery replan feed ${stallFeeds}/${MAX_STALL_FEEDS}: ${stallFeed}. Change approach, do not repeat the same reads, tool results, or errors, and submit verified evidence with provenance or a blocked result naming the new blocker.`,
-                repair: args.repair ?? { errors: [stallFeed] },
-              }
-            : args,
-        );
-      let outcome = await dispatch(feed);
-      const recordStep = () => {
-        const result = outcome.result as unknown as Record<string, unknown>;
-        if (outcome.result.status === "completed")
-          completed.add(args.subtask.id);
-        for (const file of outcome.result.filesRead ?? [])
-          stallSteps.push({
-            workerId: args.subtask.id,
-            tool: "read_file",
-            target: file,
-            completedTasks: completed.size,
-            totalTasks: validation.plan.subtasks.length,
-          });
-        stallSteps.push({
-          workerId: args.subtask.id,
-          evidenceIds: evidenceIds({ result }),
-          error: outcome.result.blockers?.[0],
-          completedTasks: completed.size,
-          totalTasks: validation.plan.subtasks.length,
-          claimedNearComplete:
-            typeof outcome.result.summary === "string" &&
-            /near(ly)?[ -]complete|almost done/i.test(outcome.result.summary),
-        });
-      };
-      recordStep();
-      const stall = detectStall(stallSteps);
-      if (stall.stalled && stallFeeds < MAX_STALL_FEEDS) {
-        stallFeeds += 1;
-        const detail = stall.signals
-          .map((signal) => `${signal.kind}: ${signal.detail}`)
-          .join("; ");
-        if (dispatched.size < validation.plan.subtasks.length) {
-          pendingStallFeed = detail;
-        } else if (!args.repair) {
-          outcome = await dispatch(detail);
-          recordStep();
-        } else {
-          pendingStallFeed = detail;
-        }
-      }
-      return outcome;
-    };
+    const stallFeed = createStallFeedRunner(
+      dispatchSubtask,
+      validation.plan.subtasks.length,
+    );
+    const runWithStallFeed = stallFeed.runner;
     const promise = executeSequentialPlan({
       enabled: true,
       planInput: validation.plan,
@@ -680,7 +693,7 @@ export class PlanExecutionService implements PlanActCaller {
             .map((signal) => signal.kind)
             .join(
               ", ",
-            )}); measurable progress ${progress.measurableProgress.completedTasks}/${progress.measurableProgress.totalTasks} tasks, ${progress.measurableProgress.evidenceItems} evidence items. Bounded stall recovery feeds used: ${stallFeeds}/${MAX_STALL_FEEDS}.`
+            )}); measurable progress ${progress.measurableProgress.completedTasks}/${progress.measurableProgress.totalTasks} tasks, ${progress.measurableProgress.evidenceItems} evidence items. Bounded stall recovery feeds used: ${stallFeed.feeds()}/${stallFeed.maxFeeds}.`
         : "";
       refreshAccounting(result.records);
       const identifiedResult =
