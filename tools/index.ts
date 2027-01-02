@@ -72,6 +72,7 @@ export const getConfigDependentToolDefinitions = async (
   // not experimental features.
   tools.push(
     toolDefinitions.searchWebTool,
+    toolDefinitions.agentReachTool,
     toolDefinitions.codebaseTool,
     toolDefinitions.searchMcpToolsTool,
     toolDefinitions.callMcpToolTool,

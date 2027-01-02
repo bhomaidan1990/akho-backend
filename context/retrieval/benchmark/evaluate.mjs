@@ -244,6 +244,23 @@ function delta(baseline, listwise) {
   };
 }
 
+export function validateBenchmarkManifest(manifest) {
+  if (!manifest || manifest.schema !== "akho.retrieval-benchmark/1") throw new Error("Invalid benchmark manifest schema");
+  if (!Array.isArray(manifest.tasks) || manifest.tasks.length < 15 || manifest.tasks.length > 20) throw new Error("Manifest needs 15..20 tasks");
+  const ids = new Set();
+  for (const task of manifest.tasks) {
+    if (!task.id || ids.has(task.id)) throw new Error("Duplicate or missing task id");
+    ids.add(task.id);
+    for (const f of ["query","taskType","repo","commit","modelConfig"]) if (!task[f]) throw new Error(task.id + " missing " + f);
+    if (!/^[0-9a-f]{7,40}$/.test(task.commit)) throw new Error(task.id + " commit not pinned");
+    if (!Array.isArray(task.expectedPaths) || !task.expectedPaths.length) throw new Error(task.id + " expectedPaths empty");
+    if (!Array.isArray(task.acceptanceTests) || !task.acceptanceTests.length) throw new Error(task.id + " acceptanceTests empty");
+  }
+  const types = new Set(manifest.tasks.map((t) => t.taskType));
+  for (const t of ["unfamiliar-api","cross-repo","architecture","bugfix","negative-control"]) if (!types.has(t)) throw new Error("Manifest missing task type " + t);
+  return { tasks: manifest.tasks.length, taskTypes: [...types].sort() };
+}
+
 export function evaluateRetrievalCases(cases, k = 15) {
   if (!Number.isInteger(k) || k < 1) {
     throw new Error("K must be a positive integer.");

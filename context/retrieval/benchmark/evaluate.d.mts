@@ -106,3 +106,5 @@ export function evaluateRetrievalCases(
   cases: RetrievalBenchmarkCase[],
   k?: number,
 ): RetrievalBenchmarkResult;
+
+export function validateBenchmarkManifest(manifest: unknown): { tasks: number; taskTypes: string[] };

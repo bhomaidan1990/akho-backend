@@ -20,6 +20,7 @@ export { runTerminalCommandTool } from "./runTerminalCommand";
 export { terminalSessionTool } from "./terminalSession";
 export { interactiveTerminalTool } from "./interactiveTerminal";
 export { searchWebTool } from "../../internal/tools/definitions/searchWeb";
+export { agentReachTool } from "../../internal/tools/definitions/agentReach";
 export { expandToolOutputTool } from "../../internal/tools/definitions/expandToolOutput";
 export { loadToolsTool } from "../../internal/tools/definitions/loadTools";
 export { readImageTool } from "../../internal/tools/definitions/readImage";

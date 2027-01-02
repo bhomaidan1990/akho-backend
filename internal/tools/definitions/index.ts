@@ -20,6 +20,7 @@ export { runTerminalCommandTool } from "./runTerminalCommand";
 export { terminalSessionTool } from "./terminalSession";
 export { interactiveTerminalTool } from "./interactiveTerminal";
 export { searchWebTool } from "./searchWeb";
+export { agentReachTool } from "./agentReach";
 export { readImageTool } from "./readImage";
 export { singleFindAndReplaceTool } from "./singleFindAndReplace";
 export { viewDiffTool } from "./viewDiff";
