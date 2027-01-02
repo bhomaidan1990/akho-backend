@@ -81,6 +81,22 @@ describe("pinned reference corpora", () => {
     ]);
   });
 
+  it("treats repository URL path casing as significant", async () => {
+    const result = await resolvePinnedReferenceCorpora(
+      createIde({
+        remote: "https://github.com/Example/Repo.git",
+      }),
+      [
+        {
+          ...corpus,
+          repositoryUrl: "https://github.com/example/repo.git",
+        },
+      ],
+    );
+    expect(result.ready).toEqual([]);
+    expect(result.skipped[0].reason).toBe("wrong_repository_origin");
+  });
+
   it("rejects invalid URLs, non-absolute paths and mutable revisions", async () => {
     const unsafe = [
       { ...corpus, repositoryUrl: "git@github.com:example/repo.git" },
