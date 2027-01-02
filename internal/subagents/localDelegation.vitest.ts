@@ -10,6 +10,8 @@ import {
   LocalDelegationGate,
   mapExternalTaskState,
   validateDelegatedResult,
+  assertExternalFenceCurrent,
+  runFencedSideEffect,
 } from "./localDelegation";
 
 describe("list_backends contract gap-F", () => {
@@ -665,5 +667,69 @@ describe("local delegation gate and recovery", () => {
         detail: "x".repeat(900),
       }).detail.length,
     ).toBe(500);
+  });
+});
+
+describe("external fencing #96", () => {
+  const req = { kind: "summarization", prompt: "summarize this bounded text", risk: "low", backend: "alpha" } as const;
+  it("stale generation rejected at external submit, no spawn_task", async () => {
+    const calls: string[] = [];
+    const adapter = new LocalDelegationAdapter(async (tool) => { calls.push(tool); return { backends: [{ name: "alpha" }] }; }, {}, { fencingToken: { holderId: "h1", generation: 1 }, currentGeneration: () => 2 });
+    await expect(adapter.submit("w-stale-submit", { ...req })).rejects.toThrow(/Stale external fencing/);
+    expect(calls).not.toContain("spawn_task");
+  });
+  it("current generation submits with fencing_token", async () => {
+    const seen: unknown[] = [];
+    const adapter = new LocalDelegationAdapter(async (tool, args) => {
+      if (tool === "list_backends") return { backends: [{ name: "alpha" }] };
+      seen.push(args); return { task_id: "ext-ok" };
+    }, {}, { fencingToken: { holderId: "h1", generation: 3 }, currentGeneration: () => 3 });
+    await expect(adapter.submit("w-ok", { ...req })).resolves.toBe("ext-ok");
+    expect(seen[0]).toMatchObject({ fencing_token: { holderId: "h1", generation: 3 } });
+  });
+  it("stale generation rejected at external commit, never completed", async () => {
+    let generation = 1;
+    const adapter = new LocalDelegationAdapter(async (tool) => {
+      if (tool === "list_backends") return { backends: [{ name: "alpha" }] };
+      if (tool === "spawn_task") return { task_id: "ext-commit" };
+      if (tool === "wait_task") { generation = 2; return { state: "completed", backend: "alpha", result: "summary text here" }; }
+      return {};
+    }, {}, { fencingToken: { holderId: "h1", generation: 1 }, currentGeneration: () => generation });
+    const result = await adapter.execute("w-commit", { ...req });
+    expect(result.ok).toBe(false);
+    expect(result.state).toBe("interrupted");
+    expect(result.reason).toMatch(/Stale external fencing.*commit/);
+  });
+  it("side-effect gateway checks generation immediately before effect", async () => {
+    let ran = false;
+    await expect(runFencedSideEffect({ holderId: "h", generation: 1 }, () => 2, async () => { ran = true; })).rejects.toThrow(/side-effect/);
+    expect(ran).toBe(false);
+    expect(() => assertExternalFenceCurrent({ holderId: "", generation: 1 }, 1, "submit")).toThrow(/malformed/);
+  });
+  it("unverified cancellation stays unknown, verified cancel allows replacement", async () => {
+    let externalState = "running";
+    const adapter = new LocalDelegationAdapter(async (tool) => {
+      if (tool === "list_backends") return { backends: [{ name: "alpha" }] };
+      if (tool === "spawn_task") return { task_id: "ext-cancel" };
+      if (tool === "cancel_task") return {};
+      if (tool === "task_status") return { state: externalState };
+      return {};
+    }, {}, { fencingToken: { holderId: "h1", generation: 1 }, currentGeneration: () => 1 });
+    await adapter.submit("w-cancel", { ...req });
+    await expect(adapter.cancel("w-cancel")).resolves.toBe(false);
+    externalState = "cancelled";
+    const adapter2 = new LocalDelegationAdapter(async (tool) => {
+      if (tool === "list_backends") return { backends: [{ name: "alpha" }] };
+      if (tool === "spawn_task") return { task_id: "ext-cancel-2" };
+      if (tool === "cancel_task") return {};
+      if (tool === "task_status") return { state: "cancelled" };
+      return {};
+    }, {}, { fencingToken: { holderId: "h2", generation: 2 }, currentGeneration: () => 2 });
+    await adapter2.submit("w-cancel-2", { ...req });
+    await expect(adapter2.cancel("w-cancel-2")).resolves.toBe(true);
+  });
+  it("uncertain durable state refuses duplicate submission", async () => {
+    const adapter = new LocalDelegationAdapter(async () => ({}), {}, { durableState: { uncertain: true } });
+    await expect(adapter.submit("w-uncertain", { ...req })).rejects.toThrow(/duplicate submission refused/);
   });
 });

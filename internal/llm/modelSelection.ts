@@ -24,6 +24,7 @@ export interface ModelIdentityContext {
   provider?: string;
   origin?: string;
   originName?: string;
+  endpointId?: string;
 }
 
 const PLACEHOLDER = /^(fleet|instance|slot|worker)[-_ ]?[a-z0-9]{1,2}$/i;
@@ -179,7 +180,13 @@ function shortHash(value: string): string {
   return hash.toString(16).padStart(8, "0").slice(0, 6);
 }
 
-export function stableModelIdentityId(upstreamId: string, context: ModelIdentityContext = {}): string {
+export function stableRecordKey(endpointId: string, instanceId: string): string {
+  return "model:v2:" + encodeURIComponent(endpointId) + ":" + encodeURIComponent(instanceId);
+}
+
+export function stableModelIdentityId(upstreamId: string, context: ModelIdentityContext = {}, instanceId?: string): string {
+  const endpointId = context.endpointId || context.originName || context.origin;
+  if (instanceId && endpointId) return stableRecordKey(endpointId, instanceId);
   const enc = (v: string) => encodeURIComponent(v);
   return [
     "model:v1",
@@ -221,7 +228,7 @@ export function deriveModelIdentities(
     const metadata = metadataOf(entry);
     const base = baseDisplay(upstreamId, metadata);
     return [{
-      id: stableModelIdentityId(upstreamId, context),
+      id: stableModelIdentityId(upstreamId, context, metadata.instanceId),
       upstreamId,
       displayName: base,
       publishable: Boolean(base),
@@ -288,4 +295,44 @@ export function modelMatchesSelection(
         model.modelIdentity?.id.includes(":local:") ||
         (model.providerName === "llamarack" && model.origin !== "ssh")))
   );
+}
+
+export interface PersistedModelRecord {
+  endpointId?: string;
+  instanceId?: string;
+  slug?: string;
+  stableId?: string;
+  [key: string]: unknown;
+}
+
+export function auditSlugOnlyRecords(records: PersistedModelRecord[]): PersistedModelRecord[] {
+  return records.filter((r) => Boolean(r.slug) && !(r.endpointId && r.instanceId) && !r.stableId);
+}
+
+export function migrateSlugOnlyRecord(
+  record: PersistedModelRecord,
+  identities: DiscoveredModelIdentity[],
+  endpointId: string,
+): PersistedModelRecord & { identityState: "stable" | "migrated" | "tolerated-slug-only" } {
+  if (record.endpointId && record.instanceId) {
+    return { ...record, stableId: stableRecordKey(record.endpointId, record.instanceId), identityState: "stable" };
+  }
+  const match = identities.find((i) => i.upstreamId === record.slug && i.metadata.instanceId);
+  if (match?.metadata.instanceId) {
+    return { ...record, endpointId, instanceId: match.metadata.instanceId, stableId: stableRecordKey(endpointId, match.metadata.instanceId), identityState: "migrated" };
+  }
+  return { ...record, identityState: "tolerated-slug-only" };
+}
+
+export function resolveRoutedSlug(
+  identities: DiscoveredModelIdentity[],
+  selection: string,
+): string | undefined {
+  const match = identities.find((i) => i.id === selection || i.upstreamId === selection);
+  return match?.publishable ? match.upstreamId : undefined;
+}
+
+export function formatModelDisplay(identity: DiscoveredModelIdentity): string {
+  const display = identity.displayName ?? identity.upstreamId;
+  return display === identity.upstreamId ? display : display + " (" + identity.upstreamId + ")";
 }
