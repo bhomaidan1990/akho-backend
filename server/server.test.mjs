@@ -271,7 +271,7 @@ test("backend server health, auth, workspace files, websocket streamChat", async
     assert.equal(toolsStatus.codeReview.state, "ready");
     assert.match(toolsStatus.codeReview.cacheDir, /code-review-graph\/[0-9a-f]{16}$/);
     assert.equal(toolsStatus.github.state, "error");
-    assert.match(toolsStatus.github.detail, /gh auth login/);
+    assert.match(toolsStatus.github.detail, /gh auth login|signed in on the host.*keyring/);
     mkdirSync(join(dataDir, "global", "logs"), { recursive: true });
     const dispatchLine = JSON.stringify({
       ts: new Date(Date.now() - 60000).toISOString(),
