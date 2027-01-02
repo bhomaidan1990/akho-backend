@@ -1004,11 +1004,24 @@ describe("attempt identity (issue #45)", () => {
   });
 });
 
+describe("journal recovery verification", () => {
+  it("accepted flag alone never promotes unknown to completed", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "journal-forge-"));
+    const journal = new WorkerJournal(dir);
+    journal.append({ runId: "r-forge", type: "run_created", payload: { titles: ["T"], workerIds: ["w1"] } });
+    journal.append({ runId: "r-forge", workerId: "w1", attempt: 1, type: "worker_state", payload: { workers: [{ workerId: "w1", status: "unknown" }] } });
+    journal.append({ runId: "r-forge", workerId: "w1", attempt: 1, type: "worker_result", payload: { accepted: true, externalTaskId: "ext-1" } });
+    expect(reconcileJournal(new WorkerJournal(dir))[0].workers[0].status).toBe("unknown");
+    journal.append({ runId: "r-forge", workerId: "w1", attempt: 1, attemptId: "attempt:r-forge:w1:1", type: "worker_result", payload: { accepted: true, status: "completed", provenance: "local-swarm-mcp", externalTaskId: "ext-1", attemptId: "attempt:r-forge:w1:1", resultText: "done" } });
+    expect(reconcileJournal(new WorkerJournal(dir))[0].workers[0].status).toBe("completed");
+  });
+});
+
 describe("LlamaRack request correlation gap-I", () => {
   it("journals provided request id with run task attempt, missing stays absent", async () => {
     const { extractInferenceRequestId } = await import("../internal/llm/localInference");
     expect(extractInferenceRequestId({ headers: { "x-request-id": "req-123" } })).toBe("req-123");
-    expect(extractInferenceRequestId({ body: { id: "chatcmpl-9" } })).toBe("chatcmpl-9");
+    expect(extractInferenceRequestId({ body: { id: "chatcmpl-9" } })).toBeUndefined();
     expect(extractInferenceRequestId({ headers: {}, body: {} })).toBeUndefined();
     expect(extractInferenceRequestId({ body: { id: "generic-object-id" } })).toBeUndefined();
     expect(extractInferenceRequestId({ body: { request_id: "req-body" } })).toBe("req-body");
