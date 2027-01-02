@@ -454,6 +454,23 @@ export function prepareDecompositionPlan(
       rejected.set(String(task.id), "escalated capability isolated: subtask rejected, read-only plan continues");
     }
   }
+  const knownIds = new Set(normalized.map((task) => String(task.id)));
+  for (const task of normalized) {
+    const id = String(task.id);
+    if (rejected.has(id)) continue;
+    const deps = Array.isArray(task.dependencies) ? task.dependencies : [];
+    const invalidDep = deps.find(
+      (dep) => typeof dep !== "string" || !dep || dep === id || !knownIds.has(dep),
+    );
+    if (invalidDep !== undefined) {
+      rejected.set(
+        id,
+        invalidDep === id
+          ? `depends on itself: subtask blocked`
+          : `depends on missing subtask ${String(invalidDep)}: subtask blocked`,
+      );
+    }
+  }
   let changed = true;
   while (changed) {
     changed = false;
