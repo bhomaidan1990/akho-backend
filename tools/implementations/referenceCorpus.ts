@@ -35,7 +35,7 @@ export const refreshReferenceCorpusImpl: ToolImpl = async (
   await extras.codeBaseIndexer.refreshCodebaseIndex(
     [resolved.indexDirectory],
     { [resolved.indexDirectory]: resolved.indexTag },
-    { localOnly: true },
+    { localOnly: true, requireIdle: true },
   );
   const state = extras.codeBaseIndexer.currentIndexingState;
   if (state.status === "failed" || state.status === "disabled") {
@@ -78,20 +78,39 @@ export const refreshReferenceCorpusImpl: ToolImpl = async (
 };
 
 export const cancelReferenceCorpusRefreshImpl: ToolImpl = async (
-  _args,
+  args,
   extras: ToolExtras,
 ) => {
+  const name =
+    args && typeof args.name === "string" ? args.name.trim() : "";
+  if (!name) {
+    throw new Error("name must identify the configured reference corpus to cancel.");
+  }
+  const configured = extras.config.experimental?.referenceCorpora ?? [];
+  const corpus = configured.find((item) => item.name === name);
+  if (!corpus) {
+    throw new Error(`No configured reference corpus named "${name}".`);
+  }
   if (!extras.codeBaseIndexer) {
     throw new Error("The codebase indexer is unavailable in this runtime.");
   }
-  const cancelled = extras.codeBaseIndexer.cancelCodebaseIndexRefresh();
+  const resolution = await resolvePinnedReferenceCorpora(extras.ide, [corpus]);
+  const directory =
+    resolution.ready[0]?.indexDirectory;
+  if (!directory) {
+    throw new Error(
+      `Cannot cancel "${name}" because its local checkout no longer matches the configured pin.`,
+    );
+  }
+  const cancelled =
+    extras.codeBaseIndexer.cancelCodebaseIndexRefresh([directory]);
   return [
     {
       name: "Reference corpus refresh cancellation",
-      description: "Cancel the currently active local codebase indexing operation",
+      description: "Cancel only the named pinned reference index operation",
       content: cancelled
-        ? "Cancellation requested for the active codebase indexing operation."
-        : "No codebase indexing operation is currently active.",
+        ? `Cancellation requested for reference corpus "${name}". Other workspace indexing operations are not targeted.`
+        : `No active or queued indexing operation matches reference corpus "${name}".`,
     },
   ];
 };
