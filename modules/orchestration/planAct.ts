@@ -200,6 +200,122 @@ function restoredRecord(
   };
 }
 
+function createStallFreezeRunner(
+  dispatch: SubtaskRunner,
+  totalTasks: number,
+): { runner: SubtaskRunner; stall: () => StallAssessment | undefined } {
+  const stallSteps: ExecutionStep[] = [];
+  const completed = new Set<string>();
+  let stall: StallAssessment | undefined;
+  const runner: SubtaskRunner = async (args) => {
+    if (stall && !args.repair) {
+      return {
+        result: {
+          schemaVersion: 1 as const,
+          status: "blocked" as const,
+          summary:
+            "Old task graph frozen after deterministic stall detection; no unrelated task was dispatched and no attempt was reinvoked. A revised task graph is required.",
+          findings: [],
+          filesRead: [],
+          blockers: [
+            "Stall replan required before further dispatch on the old task graph.",
+          ],
+          taskId: args.subtask.id,
+          attemptId: args.attemptId,
+        },
+        usage: { ...ZERO_USAGE },
+      };
+    }
+    const outcome = await dispatch(args);
+    if (outcome.result.status === "completed") completed.add(args.subtask.id);
+    for (const file of outcome.result.filesRead ?? [])
+      stallSteps.push({
+        workerId: args.subtask.id,
+        tool: "read_file",
+        target: file,
+        completedTasks: completed.size,
+        totalTasks,
+      });
+    stallSteps.push({
+      workerId: args.subtask.id,
+      evidenceIds: evidenceIds({
+        result: outcome.result as unknown as Record<string, unknown>,
+      }),
+      error: outcome.result.blockers?.[0],
+      completedTasks: completed.size,
+      totalTasks,
+      claimedNearComplete:
+        typeof outcome.result.summary === "string" &&
+        /near(ly)?[ -]complete|almost done/i.test(outcome.result.summary),
+    });
+    const detected = detectStall(stallSteps);
+    if (detected.stalled && !stall) stall = detected;
+    return outcome;
+  };
+  return { runner, stall: () => stall };
+}
+
+function replanRejection(input: {
+  proposed: Extract<ReturnType<typeof validateDecompositionPlan>, { ok: true }>;
+  current: Extract<ReturnType<typeof validateDecompositionPlan>, { ok: true }>;
+  records: SubtaskExecutionRecord[];
+  allowWrite: boolean;
+  limits?: DecompositionBudgetLimits;
+}): string | undefined {
+  const { proposed, current, records } = input;
+  const completedIds = new Set(
+    records.filter((record) => record.status === "completed").map((r) => r.id),
+  );
+  if (proposed.planHash === current.planHash)
+    return "proposed task graph is identical to the stalled graph";
+  if (proposed.plan.objective !== current.plan.objective)
+    return "proposed task graph changes the approved objective";
+  if (proposed.plan.subtasks.some((task) => completedIds.has(task.id)))
+    return "proposed task graph redispatches a completed task";
+  if (
+    proposed.plan.subtasks.some((task) => task.kind === "write") &&
+    !input.allowWrite
+  )
+    return "proposed task graph contains write tasks without mandatory isolation";
+  const limits = input.limits ?? DEFAULT_DECOMPOSITION_LIMITS;
+  const used = records.reduce(
+    (sum, record) => ({
+      contextTokens: sum.contextTokens + record.usage.contextTokens,
+      toolCalls: sum.toolCalls + record.usage.toolCalls,
+      timeSeconds: sum.timeSeconds + record.usage.wallMs / 1000,
+    }),
+    { contextTokens: 0, toolCalls: 0, timeSeconds: 0 },
+  );
+  if (
+    used.contextTokens + proposed.totals.contextTokens >
+      limits.maxContextTokens ||
+    used.toolCalls + proposed.totals.toolCalls > limits.maxToolCalls ||
+    used.timeSeconds + proposed.totals.timeSeconds > limits.maxTimeSeconds ||
+    (limits.maxCostUsd !== undefined && proposed.totals.costUsd === undefined)
+  )
+    return "proposed task graph exceeds the remaining bounded budget";
+  return undefined;
+}
+
+function remainingReplanBudget(
+  records: SubtaskExecutionRecord[],
+  limits: DecompositionBudgetLimits,
+) {
+  const used = records.reduce(
+    (sum, record) => ({
+      contextTokens: sum.contextTokens + record.usage.contextTokens,
+      toolCalls: sum.toolCalls + record.usage.toolCalls,
+      timeSeconds: sum.timeSeconds + record.usage.wallMs / 1000,
+    }),
+    { contextTokens: 0, toolCalls: 0, timeSeconds: 0 },
+  );
+  return {
+    contextTokens: limits.maxContextTokens - used.contextTokens,
+    toolCalls: limits.maxToolCalls - used.toolCalls,
+    timeSeconds: limits.maxTimeSeconds - used.timeSeconds,
+  };
+}
+
 export class PlanExecutionService implements PlanActCaller {
   private readonly runs = new Map<
     string,
@@ -404,55 +520,11 @@ export class PlanExecutionService implements PlanActCaller {
       result: SequentialExecutionResult;
       stall?: StallAssessment;
     }> => {
-      const stallSteps: ExecutionStep[] = [];
-      const completed = new Set<string>();
-      let stall: StallAssessment | undefined;
-      const runner: SubtaskRunner = async (args) => {
-        if (stall && !args.repair) {
-          return {
-            result: {
-              schemaVersion: 1 as const,
-              status: "blocked" as const,
-              summary:
-                "Old task graph frozen after deterministic stall detection; no unrelated task was dispatched and no attempt was reinvoked. A revised task graph is required.",
-              findings: [],
-              filesRead: [],
-              blockers: [
-                "Stall replan required before further dispatch on the old task graph.",
-              ],
-              taskId: args.subtask.id,
-              attemptId: args.attemptId,
-            },
-            usage: { ...ZERO_USAGE },
-          };
-        }
-        const outcome = await input.runSubtask(args);
-        if (outcome.result.status === "completed")
-          completed.add(args.subtask.id);
-        for (const file of outcome.result.filesRead ?? [])
-          stallSteps.push({
-            workerId: args.subtask.id,
-            tool: "read_file",
-            target: file,
-            completedTasks: completed.size,
-            totalTasks: versionValidation.plan.subtasks.length,
-          });
-        stallSteps.push({
-          workerId: args.subtask.id,
-          evidenceIds: evidenceIds({
-            result: outcome.result as unknown as Record<string, unknown>,
-          }),
-          error: outcome.result.blockers?.[0],
-          completedTasks: completed.size,
-          totalTasks: versionValidation.plan.subtasks.length,
-          claimedNearComplete:
-            typeof outcome.result.summary === "string" &&
-            /near(ly)?[ -]complete|almost done/i.test(outcome.result.summary),
-        });
-        const detected = detectStall(stallSteps);
-        if (detected.stalled && !stall) stall = detected;
-        return outcome;
-      };
+      const freeze = createStallFreezeRunner(
+        input.runSubtask,
+        versionValidation.plan.subtasks.length,
+      );
+      const runner = freeze.runner;
       const result = await executeSequentialPlan({
         enabled: true,
         planInput: versionValidation.plan,
@@ -489,7 +561,7 @@ export class PlanExecutionService implements PlanActCaller {
           input.onState?.(records);
         },
       });
-      return { result, stall };
+      return { result, stall: freeze.stall() };
     };
     const promise = (async (): Promise<SequentialExecutionResult> => {
       let repairHistory = this.journalRepairHistory(input.runId);
@@ -549,48 +621,18 @@ export class PlanExecutionService implements PlanActCaller {
           );
           break;
         }
-        const completedIds = new Set(
-          records
-            .filter((record) => record.status === "completed")
-            .map((record) => record.id),
-        );
-        const rejection =
-          proposed.planHash === currentValidation.planHash
-            ? "proposed task graph is identical to the stalled graph"
-            : proposed.plan.objective !== currentValidation.plan.objective
-              ? "proposed task graph changes the approved objective"
-              : proposed.plan.subtasks.some((task) => completedIds.has(task.id))
-                ? "proposed task graph redispatches a completed task"
-                : proposed.plan.subtasks.some((task) => task.kind === "write")
-                  ? "proposed task graph contains write tasks outside the read-only executor"
-                  : undefined;
+        const rejection = replanRejection({
+          proposed,
+          current: currentValidation,
+          records,
+          allowWrite: false,
+          limits: input.limits,
+        });
         if (rejection) {
           replanNotes.push(`Stall replan rejected, no dispatch: ${rejection}.`);
           break;
         }
         const limits = input.limits ?? DEFAULT_DECOMPOSITION_LIMITS;
-        const used = records.reduce(
-          (sum, record) => ({
-            contextTokens: sum.contextTokens + record.usage.contextTokens,
-            toolCalls: sum.toolCalls + record.usage.toolCalls,
-            timeSeconds: sum.timeSeconds + record.usage.wallMs / 1000,
-          }),
-          { contextTokens: 0, toolCalls: 0, timeSeconds: 0 },
-        );
-        if (
-          used.contextTokens + proposed.totals.contextTokens >
-            limits.maxContextTokens ||
-          used.toolCalls + proposed.totals.toolCalls > limits.maxToolCalls ||
-          used.timeSeconds + proposed.totals.timeSeconds >
-            limits.maxTimeSeconds ||
-          (limits.maxCostUsd !== undefined &&
-            proposed.totals.costUsd === undefined)
-        ) {
-          replanNotes.push(
-            "Stall replan exceeds the remaining bounded budget, no dispatch.",
-          );
-          break;
-        }
         const claimKey = `${input.idempotencyKey}:stall-replan:${nextPlanVersion}:${proposed.planHash}`;
         let claimed = false;
         if (this.deps.journal && !journalError) {
@@ -611,11 +653,7 @@ export class PlanExecutionService implements PlanActCaller {
                   signals: stall.signals.map((signal) => signal.kind),
                   replansUsed: replansUsed + 1,
                   maxReplans,
-                  remainingBudget: {
-                    contextTokens: limits.maxContextTokens - used.contextTokens,
-                    toolCalls: limits.maxToolCalls - used.toolCalls,
-                    timeSeconds: limits.maxTimeSeconds - used.timeSeconds,
-                  },
+                  remainingBudget: remainingReplanBudget(records, limits),
                 },
               },
               (events) => events.some((event) => isClaimFor(event, claimKey)),
