@@ -169,6 +169,29 @@ describe("local delegation plan runner", () => {
     }
   });
 
+  it("cancel failure after spawn fence journals recovery pending gap-D", async () => {
+    const events: any[] = [];
+    let current = true;
+    const callTool = vi.fn(async (tool: string) => {
+      if (tool === "spawn_task") { current = false; return { task_id: "ext-orphan" }; }
+      if (tool === "cancel_task") throw new Error("cancel failed");
+      return { state: "completed", result: "Short summary" };
+    });
+    const runner = createLocalDelegationSubtaskRunner({
+      nativeRunner: vi.fn(async () => { throw new Error("native should not run"); }),
+      callTool, backend: "test",
+      journal: { append: (event: any) => events.push(event), readAll: () => events } as any,
+      runId: "run-cancel-fail",
+    });
+    const outcome = await runner({
+      subtask: subtask({ localDelegation: { kind: "summarization", backend: "test" } as never }),
+      prompt: "prompt", attempt: 1, signal: new AbortController().signal, fence: () => current,
+    } as never);
+    expect(outcome.result.status).toBe("blocked");
+    expect(events.some((e) => e.type === "worker_result")).toBe(false);
+    expect(events.some((e) => e.type === "worker_state" && e.payload.status === "unknown" && e.payload.recoveryPending === true && e.payload.externalTaskId === "ext-orphan")).toBe(true);
+  });
+
   it("durable journal external id prevents duplicate after adapter restart", async () => {
     const events: any[] = [{
       runId: "run-durable",
