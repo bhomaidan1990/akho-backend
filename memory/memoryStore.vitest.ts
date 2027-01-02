@@ -585,6 +585,25 @@ describe("MemoryStore", () => {
     expect(store.list()).toHaveLength(1);
   });
 
+  test("re-adding a corrected fact in the same clock tick does not fork history", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000);
+    try {
+      const store = new MemoryStore(filepath);
+      store.setEnabled(true);
+      const original = store.add("We use npm");
+      const corrected = store.update(original.id, "We use pnpm");
+      const duplicate = store.add("we use pnpm");
+
+      expect(duplicate.id).toBe(corrected.id);
+      expect(store.list()).toHaveLength(1);
+      expect(store.recall("npm")).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+
   test("secrets are refused and never written", () => {
     const store = new MemoryStore(filepath);
     for (const secret of [
