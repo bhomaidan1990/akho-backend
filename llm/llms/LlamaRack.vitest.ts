@@ -152,23 +152,30 @@ describe("LlamaRack provider", () => {
   });
 
   it("non-adapter streamChat journals header and chunk request ids gap-I", async () => {
-    const llm = new LlamaRack({ model: "slug", apiBase: "http://llamarack:8000/v1/", apiKey: "k" });
+    const { createServer } = await import("node:http");
     const sse = [
       `data: ${JSON.stringify({ id: "chatcmpl-1", choices: [{ delta: { role: "assistant", content: "hi" }, finish_reason: null }] })}`,
       `data: ${JSON.stringify({ id: "chatcmpl-1", choices: [{ delta: {}, finish_reason: "stop" }] })}`,
       "data: [DONE]",
       "",
     ].join("\n\n");
-    vi.stubGlobal("fetch", vi.fn(async () => new Response(sse, {
-      status: 200,
-      headers: { "content-type": "text/event-stream", "x-request-id": "req-header-1" },
-    })));
-    const seen: string[] = [];
-    await inferenceRequestContext.run({ onRequestId: (id) => seen.push(id) }, async () => {
-      for await (const _chunk of llm.streamChat([{ role: "user", content: "hi" }], new AbortController().signal, {} as never)) {
-        // consume
-      }
+    const server = createServer((_req, res) => {
+      res.writeHead(200, { "content-type": "text/event-stream", "x-request-id": "req-header-1" });
+      res.end(sse);
     });
-    expect(seen).toEqual(["req-header-1", "chatcmpl-1"]);
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const port = (server.address() as { port: number }).port;
+      const llm = new LlamaRack({ model: "slug", apiBase: `http://127.0.0.1:${port}/v1/`, apiKey: "k" });
+      const seen: string[] = [];
+      await inferenceRequestContext.run({ onRequestId: (id) => seen.push(id) }, async () => {
+        for await (const _chunk of llm.streamChat([{ role: "user", content: "hi" }], new AbortController().signal, {} as never)) {
+          // consume
+        }
+      });
+      expect(seen).toEqual(["req-header-1", "chatcmpl-1"]);
+    } finally {
+      server.close();
+    }
   });
 });
