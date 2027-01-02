@@ -629,6 +629,15 @@ function validateCapabilityParameters(
       }
     }
   }
+  if (action === "subtitle" && params.has("lang")) {
+    const lang = params.get("lang") as Record<string, any>;
+    if (lang.type !== "str" || lang.required === true) {
+      throw new AgentReachFailure(
+        "CLI_CAPABILITY_MISMATCH",
+        "The pinned subtitle action's optional language parameter changed.",
+      );
+    }
+  }
   const requiredNames = capability.params
     .filter((param: any) => param?.required === true)
     .map((param: any) => param.name);
@@ -812,11 +821,17 @@ function buildResearchContext(
     ? meta.attempts.slice(0, 6).flatMap((attempt: any) => {
         if (!attempt || typeof attempt !== "object") return [];
         const attemptBackend = cleanSingleLine(attempt.backend, 80);
+        const result = cleanSingleLine(attempt.result, 80);
         const status =
-          attempt.ok === true ? "ok" : attempt.ok === false ? "failed" : "unknown";
-        const code = cleanSingleLine(attempt.code, 80);
+          result === "ok"
+            ? "ok"
+            : result
+              ? "failed"
+              : "unknown";
+        const skipped = attempt.skipped === true ? "skipped" : "";
+        const code = result && result !== "ok" ? result : "";
         return [
-          [attemptBackend, status, code].filter(Boolean).join(" / "),
+          [attemptBackend, status, skipped, code].filter(Boolean).join(" / "),
         ];
       })
     : [];
