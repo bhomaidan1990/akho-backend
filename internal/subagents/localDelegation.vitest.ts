@@ -184,6 +184,7 @@ describe("LocalDelegationAdapter", () => {
     let heartbeats = 0;
     let waits = 0;
     const adapter = new LocalDelegationAdapter(async (tool: string) => {
+      if (tool === "list_backends") return { backends: [{ name: "test" }] };
       if (tool === "spawn_task") return { task_id: "ext-live" };
       if (tool === "task_status") return { state: "running" };
       if (tool === "wait_task") return ++waits === 1 ? { state: "running" } : { state: "completed", result: "done" };
@@ -196,6 +197,7 @@ describe("LocalDelegationAdapter", () => {
 
     let deadHeartbeats = 0;
     const dead = new LocalDelegationAdapter(async (tool: string) => {
+      if (tool === "list_backends") return { backends: [{ name: "test" }] };
       if (tool === "spawn_task") return { task_id: "ext-dead" };
       if (tool === "task_status") throw new Error("connection refused");
       if (tool === "wait_task") return { state: "running" };
