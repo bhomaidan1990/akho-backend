@@ -89,6 +89,7 @@ function referenceCorpusConfig() {
     commit: referenceCommit,
     license: "MIT",
     includePaths: ["src/"],
+    refreshPolicy: "manual" as const,
   };
 }
 
