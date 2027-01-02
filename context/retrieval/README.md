@@ -48,7 +48,7 @@ Keep repository revisions, workspace/index state, model, task prompt, tool avail
 
 The primary comparison for the XERJ adoption programme is:
 
-1. `baselinePaths`: the files delivered by the current Akho context/retrieval path.
+1. `baselinePaths`: the files delivered by the legacy/current Akho context/retrieval path (the same baseline arm used for the legacy-versus-listwise comparison).
 2. `prefetchPaths`: the evidence delivered by the existing Akho retrieval path when prepared from the bounded task packet before the first worker turn.
 
 Capture an optional third arm in `xerjPaths` only when XERJ can be run locally against the same pinned corpus without changing Akho's default architecture. Do not treat listwise selection as a substitute for the prefetch arm: `selectedPaths` continues to represent the separate legacy-versus-listwise experiment.
@@ -91,6 +91,6 @@ Run the evaluator from the repository root:
 node backend/context/retrieval/benchmark/evaluate.mjs /tmp/retrieval-cases.jsonl 15
 ```
 
-It reports the existing legacy-versus-listwise metrics plus separate current-Akho-versus-prefetch and optional current-Akho-versus-XERJ comparisons when `prefetchPaths` or `xerjPaths` are present. Retrieval metrics are shown overall and by taskType; task-success outcomes and operational cost metrics are paired independently. Each arm's baseline and candidate metric objects must both contain a metric for that task before it is included. Missing observations are never treated as zero. Negative operational deltas mean the candidate used fewer tokens/turns or less time/cost. Hit@K is the number of queries with at least one expected path in the first K results; Recall@K is the total number of expected paths found divided by the total number of expected paths; MRR@K averages the reciprocal rank of the first expected path, using zero for misses.
+It reports the existing legacy-versus-listwise metrics plus separate current-Akho-versus-prefetch and optional current-Akho-versus-XERJ comparisons when `prefetchPaths` or `xerjPaths` are present. Retrieval metrics are shown overall and by taskType; task-success outcomes and operational cost metrics are paired independently. Each arm's baseline and candidate metric objects must both contain a metric for that task before it is included. Missing observations are never treated as zero. Negative operational deltas mean the candidate used fewer tokens/turns or less time/cost. Hit@K is the number of queries with at least one expected path in the first K results; Recall@K is the total number of expected paths found divided by the total number of expected paths; MRR@K averages the reciprocal rank of the first expected path, using zero for misses. K applies to the raw ranked list, so duplicate entries consume ranks and are counted once for recall; a leading `./` on a path is ignored. Malformed records, including prefetch or XERJ success/metrics without their paths arm, are rejected instead of scored.
 
 Keep the generated JSONL, pinned base/target SHAs, model identifiers, embedding/index configuration, and benchmark report together. The original 120-query aggregate in the PR description is an initial experiment, not a result independently reproduced by this evaluator; rerun the procedure above before using it as a release-quality claim.

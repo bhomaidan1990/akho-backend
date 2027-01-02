@@ -145,7 +145,7 @@ describe("retrieval benchmark evaluator", () => {
       selectedPaths: [],
     };
     expect(() =>
-      evaluateRetrievalCases([{ ...base, baselineMetrics: { cpuTime: 1 } }]),
+      evaluateRetrievalCases([{ ...base, baselineMetrics: { cpuTime: 1 } } as never]),
     ).toThrow(/invalid baselineMetrics.cpuTime/);
     expect(() =>
       evaluateRetrievalCases([{ ...base, candidateMetrics: { inputTokens: -1 } }]),
@@ -154,7 +154,7 @@ describe("retrieval benchmark evaluator", () => {
       evaluateRetrievalCases([{ ...base, baselineMetrics: { latencyMs: Infinity } }]),
     ).toThrow(/invalid baselineMetrics.latencyMs/);
     expect(() =>
-      evaluateRetrievalCases([{ ...base, candidateMetrics: [] }]),
+      evaluateRetrievalCases([{ ...base, candidateMetrics: [] } as never]),
     ).toThrow(/invalid candidateMetrics/);
   });
 
@@ -208,19 +208,19 @@ describe("retrieval benchmark evaluator", () => {
       },
     ]);
 
-    expect(result.prefetch.queries).toBe(2);
-    expect(result.prefetch.baseline.hits).toBe(2);
-    expect(result.prefetch.candidate.hits).toBe(1);
-    expect(result.prefetch.delta.hitRate).toBe(-0.5);
-    expect(result.prefetch.downstreamTaskSuccess.baseline.rate).toBe(1);
-    expect(result.prefetch.downstreamTaskSuccess.candidate.rate).toBe(0.5);
-    expect(result.prefetch.runMetrics.inputTokens).toMatchObject({
+    expect(result.prefetch!.queries).toBe(2);
+    expect(result.prefetch!.baseline.hits).toBe(2);
+    expect(result.prefetch!.candidate.hits).toBe(1);
+    expect(result.prefetch!.delta.hitRate).toBe(-0.5);
+    expect(result.prefetch!.downstreamTaskSuccess.baseline.rate).toBe(1);
+    expect(result.prefetch!.downstreamTaskSuccess.candidate.rate).toBe(0.5);
+    expect(result.prefetch!.runMetrics.inputTokens).toMatchObject({
       evaluated: 1,
       baselineMean: 100,
       candidateMean: 90,
       deltaMean: -10,
     });
-    expect(result.perTaskType.feature.prefetch.queries).toBe(2);
+    expect(result.perTaskType.feature.prefetch!.queries).toBe(2);
     expect(result.perTaskType.bugfix.prefetch).toBeNull();
     expect(result.xerj).toBeNull();
     expect(result.listwise.hits).toBe(2);
@@ -234,16 +234,59 @@ describe("retrieval benchmark evaluator", () => {
       selectedPaths: [],
     };
     expect(() =>
-      evaluateRetrievalCases([{ ...base, prefetchPaths: "src/a.ts" }]),
+      evaluateRetrievalCases([{ ...base, prefetchPaths: "src/a.ts" } as never]),
     ).toThrow(/invalid prefetchPaths/);
     expect(() =>
       evaluateRetrievalCases([
-        { ...base, xerjMetrics: { cpuTime: 1 }, xerjPaths: [] },
+        { ...base, xerjMetrics: { cpuTime: 1 }, xerjPaths: [] } as never,
       ]),
     ).toThrow(/invalid xerjMetrics.cpuTime/);
     expect(() =>
-      evaluateRetrievalCases([{ ...base, prefetchTaskSuccess: "yes" }]),
+      evaluateRetrievalCases([{ ...base, prefetchTaskSuccess: "yes" } as never]),
     ).toThrow(/invalid prefetchTaskSuccess/);
   });
 
+
+  it("counts duplicates and ranks within the raw top K", () => {
+    const result = evaluateRetrievalCases(
+      [
+        {
+          expectedPaths: ["src/a.ts", "src/a.ts"],
+          baselinePaths: ["src/x.ts", "src/x.ts", "src/a.ts"],
+          selectedPaths: ["./src/a.ts", "src/a.ts"],
+        },
+      ],
+      2,
+    );
+    expect(result.baseline).toMatchObject({ hits: 0, recall: 0, mrr: 0 });
+    expect(result.listwise).toMatchObject({ hits: 1, recall: 1, mrr: 1 });
+  });
+
+  it("rejects malformed records instead of scoring them", () => {
+    const base = {
+      expectedPaths: ["src/a.ts"],
+      baselinePaths: ["src/a.ts"],
+      selectedPaths: ["src/a.ts"],
+    };
+    expect(() => evaluateRetrievalCases([null as never])).toThrow(
+      /must be an object/,
+    );
+    expect(() =>
+      evaluateRetrievalCases([{ ...base, expectedPaths: [""] }]),
+    ).toThrow(/expectedPaths/);
+    expect(() =>
+      evaluateRetrievalCases([
+        { ...base, baselineMetrics: { inputTokens: 1.5 } },
+      ]),
+    ).toThrow(/invalid baselineMetrics.inputTokens/);
+    expect(() =>
+      evaluateRetrievalCases([{ ...base, xerjTaskSuccess: true }]),
+    ).toThrow(/without xerjPaths/);
+    expect(() =>
+      evaluateRetrievalCases([{ ...base, prefetchMetrics: { latencyMs: 1 } }]),
+    ).toThrow(/without prefetchPaths/);
+    expect(() => evaluateRetrievalCases([{ ...base, taskType: " " }])).toThrow(
+      /invalid taskType/,
+    );
+  });
 });

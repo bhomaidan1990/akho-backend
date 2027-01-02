@@ -16,10 +16,23 @@ function validateCases(cases) {
   }
 
   cases.forEach((item, index) => {
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      throw new Error("Case " + (index + 1) + " must be an object.");
+    }
+    for (const field of ["query", "commit", "taskType"]) {
+      if (
+        item[field] !== undefined &&
+        (typeof item[field] !== "string" || item[field].trim().length === 0)
+      ) {
+        throw new Error("Case " + (index + 1) + " has an invalid " + field + ".");
+      }
+    }
     for (const field of ["expectedPaths", "baselinePaths", "selectedPaths"]) {
       if (
         !Array.isArray(item[field]) ||
-        item[field].some((value) => typeof value !== "string")
+        item[field].some(
+          (value) => typeof value !== "string" || value.trim().length === 0,
+        )
       ) {
         throw new Error(
           "Case " +
@@ -34,7 +47,9 @@ function validateCases(cases) {
       if (
         item[field] !== undefined &&
         (!Array.isArray(item[field]) ||
-          item[field].some((value) => typeof value !== "string"))
+          item[field].some(
+            (value) => typeof value !== "string" || value.trim().length === 0,
+          ))
       ) {
         throw new Error(
           "Case " + (index + 1) + " has an invalid " + field + ".",
@@ -43,9 +58,6 @@ function validateCases(cases) {
     }
     if (item.expectedPaths.length === 0) {
       throw new Error("Case " + (index + 1) + " has no expectedPaths.");
-    }
-    if (item.taskType !== undefined && typeof item.taskType !== "string") {
-      throw new Error("Case " + (index + 1) + " has an invalid taskType.");
     }
     for (const field of [
       "baselineTaskSuccess",
@@ -75,7 +87,9 @@ function validateCases(cases) {
           !RUN_METRIC_FIELDS.includes(name) ||
           typeof value !== "number" ||
           !Number.isFinite(value) ||
-          value < 0
+          value < 0 ||
+          (["inputTokens", "outputTokens", "toolTurns"].includes(name) &&
+            !Number.isInteger(value))
         ) {
           throw new Error(
             "Case " + (index + 1) + " has an invalid " + field + "." + name + ".",
@@ -83,7 +97,26 @@ function validateCases(cases) {
         }
       }
     }
+    for (const [pathsField, successField, metricsField] of [
+      ["prefetchPaths", "prefetchTaskSuccess", "prefetchMetrics"],
+      ["xerjPaths", "xerjTaskSuccess", "xerjMetrics"],
+    ]) {
+      if (
+        item[pathsField] === undefined &&
+        (item[successField] !== undefined || item[metricsField] !== undefined)
+      ) {
+        throw new Error(
+          "Case " + (index + 1) + " has " + successField + " or " + metricsField + " without " + pathsField + ".",
+        );
+      }
+    }
   });
+}
+
+function normalizePath(path) {
+  let normalized = path.trim();
+  while (normalized.startsWith("./")) normalized = normalized.slice(2);
+  return normalized;
 }
 
 function summarize(cases, field, k) {
@@ -93,9 +126,9 @@ function summarize(cases, field, k) {
   let reciprocalRankTotal = 0;
 
   for (const item of cases) {
-    const expected = new Set(item.expectedPaths);
-    const topK = [...new Set(item[field])].slice(0, k);
-    const found = topK.filter((path) => expected.has(path));
+    const expected = new Set(item.expectedPaths.map(normalizePath));
+    const topK = item[field].slice(0, k).map(normalizePath);
+    const found = [...new Set(topK)].filter((path) => expected.has(path));
     expectedTotal += expected.size;
     relevantFound += found.length;
 
