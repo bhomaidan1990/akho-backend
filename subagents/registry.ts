@@ -624,7 +624,7 @@ export class AsyncRunRegistry {
             ? before
             : worker;
         });
-        existing.snapshot = structuredClone({ ...input.snapshot, workers: workers.map((w) => stampWorkerAttempt(structuredClone(w), input.runId, input.attempt, w.attemptId)) });
+        existing.snapshot = structuredClone({ ...input.snapshot, workers: workers.map((w) => stampWorkerAttempt(structuredClone(w), input.runId ?? input.snapshot.runId, input.attempt, w.attemptId)) });
         existing.ref.workerIds = workers.map((worker) => worker.workerId);
         existing.ref.attemptIds = Object.fromEntries(workers.map((w) => [w.workerId, w.attemptId ?? deriveAttemptId(input.runId ?? input.snapshot.runId, w.workerId, input.attempt)]));
         existing.settled = true;
@@ -643,11 +643,11 @@ export class AsyncRunRegistry {
     };
     const entry: RegistryEntry = {
       ref,
-      snapshot: structuredClone({ ...input.snapshot, workers: input.snapshot.workers.map((w) => stampWorkerAttempt(structuredClone(w), input.runId, input.attempt, w.attemptId)) }),
+      snapshot: structuredClone({ ...input.snapshot, workers: input.snapshot.workers.map((w) => stampWorkerAttempt(structuredClone(w), input.runId ?? input.snapshot.runId, input.attempt, w.attemptId)) }),
       settled: true,
       settledAt: Date.now(),
       cancelWorker: () => false,
-      promise: Promise.resolve(structuredClone({ ...input.snapshot, workers: input.snapshot.workers.map((w) => stampWorkerAttempt(structuredClone(w), input.runId, input.attempt, w.attemptId)) })),
+      promise: Promise.resolve(structuredClone({ ...input.snapshot, workers: input.snapshot.workers.map((w) => stampWorkerAttempt(structuredClone(w), input.runId ?? input.snapshot.runId, input.attempt, w.attemptId)) })),
     };
     this.byRef.set(ref.runRef, entry);
     if (input.runId) {
