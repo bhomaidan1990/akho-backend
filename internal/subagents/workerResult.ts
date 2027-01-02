@@ -116,18 +116,44 @@ const LEGAL_TRANSITIONS: Record<WorkerStatus, readonly WorkerStatus[]> = {
   interrupted: [],
 };
 
+export interface WorkerTransitionVerification {
+  expectedAttemptId: string;
+  expectedExternalTaskId: string;
+  evidence: {
+    taskId: string;
+    attemptId: string;
+    externalTaskId: string;
+    result: {
+      status: string;
+      taskId?: string;
+      attemptId?: string;
+      provenance?: { source?: string; attemptId?: string; externalTaskId?: string };
+    };
+  };
+}
+
 export function canTransitionWorker(
   from: WorkerStatus,
   to: WorkerStatus,
+  verification?: WorkerTransitionVerification,
 ): boolean {
+  if (from === "unknown" && to === "completed") {
+    const e = verification?.evidence;
+    return !!e && !!verification.expectedAttemptId && !!verification.expectedExternalTaskId &&
+      e.attemptId === verification.expectedAttemptId && e.externalTaskId === verification.expectedExternalTaskId &&
+      e.result.status === "completed" && e.result.taskId === e.taskId && e.result.attemptId === e.attemptId &&
+      e.result.provenance?.source === "local-swarm-mcp" && e.result.provenance.attemptId === e.attemptId &&
+      e.result.provenance.externalTaskId === e.externalTaskId;
+  }
   return LEGAL_TRANSITIONS[from].includes(to);
 }
 
 export function transitionWorker(
   from: WorkerStatus,
   to: WorkerStatus,
+  verification?: WorkerTransitionVerification,
 ): WorkerStatus {
-  if (!canTransitionWorker(from, to)) {
+  if (!canTransitionWorker(from, to, verification)) {
     throw new Error(`Illegal worker transition: ${from} -> ${to}`);
   }
   return to;
