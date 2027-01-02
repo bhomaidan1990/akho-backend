@@ -795,6 +795,72 @@ function assertJournalReady(journal: WorkerJournal | undefined, input: PlanActCa
   throw new Error(`Plan execution journal unavailable before dispatch: ${journalError}`);
 }
 
+function resolvePreDispatch(
+  input: PlanActCallerInput,
+  validation: ReturnType<typeof validateDecompositionPlan>,
+  existing:
+    | {
+        runId: string;
+        promise: Promise<SequentialExecutionResult>;
+        planHash?: string;
+      }
+    | undefined,
+): ValidatedPlan | PlanActCallerSubmission {
+  if (existing) {
+    if (
+      validation.ok &&
+      existing.planHash &&
+      existing.planHash !== validation.planHash
+    )
+      throw new Error(
+        "Idempotency key already bound to a different plan; refusing silent duplicate.",
+      );
+    return {
+      runId: existing.runId,
+      duplicate: true,
+      promise: existing.promise,
+    };
+  }
+  if (!validation.ok) {
+    if (input.plannerExecutor || input.isolation) {
+      const promise = Promise.resolve<SequentialExecutionResult>({
+        mode: "single-agent",
+        notice: `Plan invalid (${validation.errors.join("; ")}); intended isolated dispatch fails closed, no workers started.`,
+        workersStarted: 0,
+        records: [],
+        repairHistory: [],
+      });
+      return { runId: input.runId, duplicate: false, promise };
+    }
+    const promise = executeSequentialPlan({
+      enabled: true,
+      planInput: input.planInput,
+      runSubtask: input.runSubtask,
+      limits: input.limits,
+      parentSignal: input.parentSignal,
+      onRepairHistory: input.onRepairHistory,
+      onState: input.onState,
+    });
+    return { runId: input.runId, duplicate: false, promise };
+  }
+  if (
+    validation.plan.subtasks.some((task) => task.kind === "write") &&
+    !(input.plannerExecutor && input.isolation)
+  ) {
+    const promise = Promise.resolve<SequentialExecutionResult>({
+      mode: "single-agent",
+      notice:
+        "Write subtasks require plannerExecutor routing and mandatory isolation with a registry-issued grant, workspace policy, and non-empty packet scope. No workers started.",
+      workersStarted: 0,
+      records: [],
+      repairHistory: [],
+      planHash: validation.planHash,
+    });
+    return { runId: input.runId, duplicate: false, promise };
+  }
+  return validation;
+}
+
 export class PlanExecutionService implements PlanActCaller {
   private readonly runs = new Map<
     string,
@@ -815,64 +881,15 @@ export class PlanExecutionService implements PlanActCaller {
       );
     }
     const planVersion = input.planVersion ?? 1;
-    const validation = validateDecompositionPlan(
+    const initialValidation = validateDecompositionPlan(
       input.planInput,
       input.limits,
       input.validationOptions,
     );
     const existing = this.runs.get(input.idempotencyKey);
-    if (existing) {
-      if (
-        validation.ok &&
-        existing.planHash &&
-        existing.planHash !== validation.planHash
-      )
-        throw new Error(
-          "Idempotency key already bound to a different plan; refusing silent duplicate.",
-        );
-      return {
-        runId: existing.runId,
-        duplicate: true,
-        promise: existing.promise,
-      };
-    }
-    if (!validation.ok) {
-      if (input.plannerExecutor || input.isolation) {
-        const promise = Promise.resolve<SequentialExecutionResult>({
-          mode: "single-agent",
-          notice: `Plan invalid (${validation.errors.join("; ")}); intended isolated dispatch fails closed, no workers started.`,
-          workersStarted: 0,
-          records: [],
-          repairHistory: [],
-        });
-        return { runId: input.runId, duplicate: false, promise };
-      }
-      const promise = executeSequentialPlan({
-        enabled: true,
-        planInput: input.planInput,
-        runSubtask: input.runSubtask,
-        limits: input.limits,
-        parentSignal: input.parentSignal,
-        onRepairHistory: input.onRepairHistory,
-        onState: input.onState,
-      });
-      return { runId: input.runId, duplicate: false, promise };
-    }
-    if (
-      validation.plan.subtasks.some((task) => task.kind === "write") &&
-      !(input.plannerExecutor && input.isolation)
-    ) {
-      const promise = Promise.resolve<SequentialExecutionResult>({
-        mode: "single-agent",
-        notice:
-          "Write subtasks require plannerExecutor routing and mandatory isolation with a registry-issued grant, workspace policy, and non-empty packet scope. No workers started.",
-        workersStarted: 0,
-        records: [],
-        repairHistory: [],
-        planHash: validation.planHash,
-      });
-      return { runId: input.runId, duplicate: false, promise };
-    }
+    const preDispatch = resolvePreDispatch(input, initialValidation, existing);
+    if ("promise" in preDispatch) return preDispatch;
+    const validation = preDispatch;
     const ledger = createTaskLedger({
       runId: input.runId,
       planId: validation.planHash,
