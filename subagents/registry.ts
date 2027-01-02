@@ -408,9 +408,14 @@ export class AsyncRunRegistry {
       .filter((worker) => known.size === 0 || known.has(worker.workerId))
       .map((worker) => {
         const before = previous.get(worker.workerId);
-        return before && TERMINAL_WORKER_STATUSES.has(before.status)
-          ? before
-          : { ...worker, attempt: entry.ref.attempt, attemptId: worker.attemptId ?? deriveAttemptId(snapshot.runId, worker.workerId, entry.ref.attempt) };
+        if (before && TERMINAL_WORKER_STATUSES.has(before.status)) return before;
+        const attemptId = deriveAttemptId(snapshot.runId, worker.workerId, entry.ref.attempt);
+        const verified = worker.result?.provenance?.externalTaskId &&
+          worker.result.taskId === worker.workerId &&
+          worker.result.attemptId === attemptId &&
+          worker.result.provenance.attemptId === attemptId;
+        if (before?.status === "unknown" && worker.status === "completed" && !verified) return before;
+        return { ...worker, attempt: entry.ref.attempt, attemptId };
       });
     for (const workerId of entry.ref.workerIds) {
       const before = previous.get(workerId);

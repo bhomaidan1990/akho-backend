@@ -1669,6 +1669,13 @@ export function reconcileJournal(journal: WorkerJournal): ReconciledRun[] {
           }
         }
       }
+    } else if (event.type === "worker_result") {
+      const existing = event.workerId ? run.workers.find((w) => w.workerId === event.workerId) : undefined;
+      if (existing && event.payload.accepted === true && event.payload.externalTaskId &&
+          event.attemptId === deriveAttemptId(event.runId, event.workerId!, event.attempt)) {
+        existing.status = "completed";
+        existing.attemptId = event.attemptId;
+      }
     } else if (event.type === "checkpoint") {
       run.checkpoint = event.payload.checkpoint;
       run.checkpointEventSeq = event.seq;

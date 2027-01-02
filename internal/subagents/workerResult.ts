@@ -77,18 +77,29 @@ const LEGAL_TRANSITIONS: Record<WorkerStatus, readonly WorkerStatus[]> = {
   interrupted: [],
 };
 
+export interface WorkerTransitionVerification {
+  attemptId: string;
+  externalTaskId: string;
+  accepted: true;
+}
+
 export function canTransitionWorker(
   from: WorkerStatus,
   to: WorkerStatus,
+  verification?: WorkerTransitionVerification,
 ): boolean {
+  if (from === "unknown" && to === "completed") {
+    return !!verification?.accepted && !!verification.attemptId && !!verification.externalTaskId;
+  }
   return LEGAL_TRANSITIONS[from].includes(to);
 }
 
 export function transitionWorker(
   from: WorkerStatus,
   to: WorkerStatus,
+  verification?: WorkerTransitionVerification,
 ): WorkerStatus {
-  if (!canTransitionWorker(from, to)) {
+  if (!canTransitionWorker(from, to, verification)) {
     throw new Error(`Illegal worker transition: ${from} -> ${to}`);
   }
   return to;
