@@ -280,7 +280,7 @@ export function createHttpHandler(ctx: HttpContext) {
       }
       if (url.pathname === "/api/ollama/health" && req.method === "GET") {
         if (!options.ollamaUrl) {
-          return sendJson(res, 200, {
+          return sendJson(res, 404, {
             ok: false,
             configured: false,
             legacy: true,
@@ -336,6 +336,7 @@ export function createHttpHandler(ctx: HttpContext) {
         }
       }
       if (url.pathname === "/api/ollama/parallel" && req.method === "GET") {
+        if (!options.ollamaUrl) return sendJson(res, 404, { ok: false, configured: false, legacy: true, models: [], error: "Ollama legacy disabled: set AKHO_LEGACY_OLLAMA=1 explicitly." });
         try {
           const settings = ollamaParallelFor(
             url.searchParams.get("scope") ?? "local",
@@ -353,6 +354,7 @@ export function createHttpHandler(ctx: HttpContext) {
         }
       }
       if (url.pathname === "/api/ollama/parallel" && req.method === "POST") {
+        if (!options.ollamaUrl) return sendJson(res, 404, { ok: false, configured: false, legacy: true, models: [], error: "Ollama legacy disabled: set AKHO_LEGACY_OLLAMA=1 explicitly." });
         try {
           const body = JSON.parse(await readBody(req));
           const settings = validateOllamaParallel(body);
