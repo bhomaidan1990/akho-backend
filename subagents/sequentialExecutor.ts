@@ -4,6 +4,7 @@ import {
   DecompositionPlan,
   DecompositionSubtask,
   DEFAULT_DECOMPOSITION_LIMITS,
+  DecompositionValidationOptions,
   validateDecompositionPlan,
 } from "../internal/subagents/decompositionPlan";
 import {
@@ -1078,6 +1079,7 @@ export async function executeSequentialPlan(args: {
   planInput: unknown;
   runSubtask: SubtaskRunner;
   limits?: DecompositionBudgetLimits;
+  validationOptions?: DecompositionValidationOptions;
   onState?: (records: SubtaskExecutionRecord[]) => void;
   parentSignal?: AbortSignal;
   onExecutor?: (executor: SequentialPlanExecutor) => void;
@@ -1098,7 +1100,11 @@ export async function executeSequentialPlan(args: {
       repairHistory: [],
     };
   }
-  const validation = validateDecompositionPlan(args.planInput, args.limits);
+  const validation = validateDecompositionPlan(
+    args.planInput,
+    args.limits,
+    args.validationOptions,
+  );
   if (!validation.ok) {
     return {
       mode: "single-agent",

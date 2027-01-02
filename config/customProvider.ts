@@ -67,7 +67,7 @@ export function normalizeApiBase(apiBase: string): string {
 function invalidUrlError(apiBase: string): CustomProviderError {
   return {
     kind: "invalid_url",
-    message: `Invalid API base URL: "${apiBase}". Expected an http(s) URL such as http://localhost:11434/v1`,
+    message: `Invalid API base URL: "${apiBase}". Expected an http(s) URL such as http://localhost:8888/v1`,
   };
 }
 

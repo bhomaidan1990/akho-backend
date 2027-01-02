@@ -15,10 +15,12 @@ import {
   appendFileSync,
   chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   readdirSync,
   readFileSync,
   realpathSync,
+  rmdirSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -54,7 +56,11 @@ import {
   recordTailscaleApprovalBlocker,
 } from "../subagents/fleetBlockers";
 import { validateTailscaleApprovalUrl } from "../internal/subagents/workerResult";
-import { createWorkspaceFsPolicy } from "../host/security/workspaceFsPolicy";
+import {
+  createWorkspaceFsPolicy,
+  isManagedPlanFileRelativePath,
+  isManagedPlanRelativePath,
+} from "../host/security/workspaceFsPolicy";
 import { mergeLogLines } from "../util/sessionLog";
 import {
   deleteAuthorized,
@@ -1251,7 +1257,14 @@ export function createBackendServer(options: ServerOptions) {
           };
     }
     if (/^https?:\/\//i.test(scope)) {
-      return { endpoint: scope.replace(/\/+$/, ""), configured: true };
+      const endpoint = scope.replace(/\/+$/, "");
+      return options.ollamaUrl && endpoint === options.ollamaUrl
+        ? { endpoint, configured: true }
+        : {
+            configured: false,
+            error:
+              "Ollama is legacy explicit only: a URL scope must match the explicitly configured OLLAMA_URL. No other endpoint is probed.",
+          };
     }
     const machine = knownSshMachines().find((entry) => entry.host === scope);
     if (!machine) {
@@ -1637,6 +1650,15 @@ export function createBackendServer(options: ServerOptions) {
         try {
           const body = JSON.parse(await readBody(req));
           const settings = validateOllamaParallel(body);
+          if (
+            /^https?:\/\//i.test(settings.scope) &&
+            settings.scope.replace(/\/+$/, "") !== options.ollamaUrl
+          ) {
+            return sendJson(res, 400, {
+              error:
+                "Ollama is legacy explicit only: a URL scope must match the explicitly configured OLLAMA_URL.",
+            });
+          }
           const all = ollamaParallelSettings();
           all[settings.scope] = settings;
           writeFileSync(ollamaParallelFile, JSON.stringify(all, null, 2) + "\n", { mode: 0o600 });
@@ -2365,13 +2387,123 @@ export function createBackendServer(options: ServerOptions) {
         }
         return sendJson(res, 405, { error: "method not allowed" });
       }
+
+      const plansMatch = url.pathname.match(
+        /^\/api\/workspaces\/([^/]+)\/plans(?:\/([^/]+))?$/,
+      );
+      if (plansMatch) {
+        const entry = registry.get(decodeURIComponent(plansMatch[1]));
+        if (!entry) return sendJson(res, 404, { error: "unknown workspace" });
+        const policy = createWorkspaceFsPolicy({
+          actor: "human",
+          workspaceRoot: entry.path,
+        });
+        const plansDir = join(entry.path, ".continue", "plans");
+        const planInfo = async (id: string) => {
+          const dir = join(plansDir, id);
+          const file = join(dir, "PLAN.md");
+          const dirStat = lstatSync(dir);
+          const fileStat = lstatSync(file);
+          if (
+            dirStat.isSymbolicLink() ||
+            !dirStat.isDirectory() ||
+            fileStat.isSymbolicLink() ||
+            !fileStat.isFile()
+          ) {
+            throw new Error("managed plan path is not a regular plan file");
+          }
+          const content = (
+            await readAuthorizedText(policy, `.continue/plans/${id}/PLAN.md`)
+          ).slice(0, 65536);
+          let status = "unknown";
+          const meta = content.match(/<!--\s*continue-plan:\s*(\{[^}]*\})\s*-->/);
+          if (meta) {
+            try {
+              const parsed = JSON.parse(meta[1]) as { status?: unknown };
+              if (typeof parsed.status === "string") status = parsed.status;
+            } catch {}
+          }
+          return {
+            id,
+            path: `.continue/plans/${id}/PLAN.md`,
+            title: content.match(/^#\s+(.+)$/m)?.[1]?.slice(0, 200) ?? id,
+            status,
+            terminal: status === "completed",
+            updatedAt: fileStat.mtimeMs,
+            size: fileStat.size,
+          };
+        };
+        if (!plansMatch[2] && req.method === "GET") {
+          let ids: string[] = [];
+          try {
+            const dirStat = lstatSync(plansDir);
+            if (!dirStat.isSymbolicLink() && dirStat.isDirectory()) {
+              ids = readdirSync(plansDir)
+                .filter((id) =>
+                  /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(id),
+                )
+                .slice(0, 200);
+            }
+          } catch {}
+          const plans = [];
+          for (const id of ids) {
+            try {
+              plans.push(await planInfo(id));
+            } catch {}
+          }
+          plans.sort(
+            (a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id),
+          );
+          return sendJson(res, 200, { plans });
+        }
+        if (plansMatch[2] && req.method === "DELETE") {
+          const id = decodeURIComponent(plansMatch[2]);
+          if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(id) || id === "..") {
+            return sendJson(res, 400, { error: "invalid managed plan id" });
+          }
+          let info;
+          try {
+            info = await planInfo(id);
+          } catch (error) {
+            const code = (error as NodeJS.ErrnoException)?.code;
+            return sendJson(res, code === "ENOENT" ? 404 : 400, {
+              error: String((error as Error)?.message ?? error),
+            });
+          }
+          if (
+            (info.status === "in_progress" || info.status === "unknown") &&
+            url.searchParams.get("confirm") !== "1"
+          ) {
+            return sendJson(res, 409, {
+              error: `managed plan is ${info.status}; confirm deletion explicitly`,
+              plan: info,
+            });
+          }
+          await deleteAuthorized(policy, info.path);
+          let dirRemoved = false;
+          try {
+            rmdirSync(join(plansDir, id));
+            dirRemoved = true;
+          } catch {}
+          return sendJson(res, 200, {
+            id,
+            path: info.path,
+            deleted: true,
+            dirRemoved,
+          });
+        }
+        return sendJson(res, 405, { error: "method not allowed" });
+      }
       const fileMatch = url.pathname.match(
         /^\/api\/workspaces\/([^/]+)\/(file|files|binary)$/,
       );
       if (fileMatch) {
         const entry = registry.get(decodeURIComponent(fileMatch[1]));
         if (!entry) return sendJson(res, 404, { error: "unknown workspace" });
-        const policy = createWorkspaceFsPolicy({ workspaceRoot: entry.path });
+        const policy = createWorkspaceFsPolicy({
+          actor: "human",
+          workspaceRoot: entry.path,
+        });
         const relPath = url.searchParams.get("path") ?? ".";
         if (fileMatch[2] === "files" && req.method === "GET") {
           const entries = await listAuthorized(policy, relPath);
@@ -2425,6 +2557,43 @@ export function createBackendServer(options: ServerOptions) {
           return sendJson(res, 405, { error: "method not allowed" });
         }
         if (fileMatch[2] === "file" && req.method === "DELETE") {
+          if (isManagedPlanRelativePath(relPath)) {
+            if (!isManagedPlanFileRelativePath(relPath)) {
+              return sendJson(res, 400, {
+                error:
+                  "managed plan deletion is limited to .continue/plans/<id>/PLAN.md",
+              });
+            }
+            const planDir = join(
+              entry.path,
+              ".continue",
+              "plans",
+              relPath.split("/")[2],
+            );
+            const dirStat = lstatSync(planDir);
+            const fileStat = lstatSync(join(planDir, "PLAN.md"));
+            if (
+              dirStat.isSymbolicLink() ||
+              !dirStat.isDirectory() ||
+              fileStat.isSymbolicLink() ||
+              !fileStat.isFile()
+            ) {
+              return sendJson(res, 400, {
+                error: "managed plan path is not a regular plan file",
+              });
+            }
+            await deleteAuthorized(policy, relPath);
+            let dirRemoved = false;
+            try {
+              rmdirSync(planDir);
+              dirRemoved = true;
+            } catch {}
+            return sendJson(res, 200, {
+              path: relPath,
+              deleted: true,
+              dirRemoved,
+            });
+          }
           await deleteAuthorized(policy, relPath);
           return sendJson(res, 200, { path: relPath, deleted: true });
         }
@@ -2435,6 +2604,17 @@ export function createBackendServer(options: ServerOptions) {
             relPath,
             String(body.content ?? ""),
           );
+          if (isManagedPlanFileRelativePath(relPath)) {
+            try {
+              lstatSync(join(entry.path, ".continue", "plans", ".gitignore"));
+            } catch {
+              await writeAuthorizedText(
+                policy,
+                ".continue/plans/.gitignore",
+                "*\n",
+              ).catch(() => undefined);
+            }
+          }
           return sendJson(res, 200, { path: relPath, written: true });
         }
       }

@@ -41,7 +41,6 @@ import { Logger } from "../util/Logger.js";
 import mergeJson from "../util/merge.js";
 import { renderChatMessage } from "../internal/util/messageContent";
 import { buildResponseMetrics } from "../internal/contracts/activityMetrics";
-import { isOllamaInstalled } from "../util/ollamaHelper.js";
 import {
   type APIError,
   withExponentialBackoff,
@@ -500,10 +499,10 @@ export abstract class BaseLLM implements ILLM {
           ? errorMessageRaw.replace(/"/g, "'")
           : undefined;
       let model = error?.match(/model '(.*)' not found/)?.[1];
-      if (model && resp.url.match("127.0.0.1:11434")) {
+      if (model && this.providerName === "ollama") {
         text = `The model "${model}" was not found. To download it, run \`ollama run ${model}\`.`;
         return new LLMError(text, this); // No need to add HTTP status details
-      } else if (text.includes("/api/chat")) {
+      } else if (this.providerName === "ollama" && text.includes("/api/chat")) {
         text =
           "The /api/chat endpoint was not found. This may mean that you are using an older version of Ollama that does not support /api/chat. Upgrading to the latest version will solve the issue.";
       } else {
@@ -615,14 +614,10 @@ export abstract class BaseLLM implements ILLM {
         if (e.message.includes("/api/tags")) {
           throw new Error(`Error fetching tags: ${e.message}`);
         } else {
-          if (
-            e.code === "ECONNREFUSED" &&
-            e.message.includes("http://127.0.0.1:11434")
-          ) {
-            const message = (await isOllamaInstalled())
-              ? "Unable to connect to local Ollama instance. Ollama may not be running."
-              : "Unable to connect to local Ollama instance. Ollama may not be installed or may not running.";
-            throw new Error(message);
+          if (e.code === "ECONNREFUSED" && this.providerName === "ollama") {
+            throw new Error(
+              "Unable to connect to the explicitly configured Ollama instance. Ollama may not be running.",
+            );
           }
           if (
             e.code === "ECONNREFUSED" &&

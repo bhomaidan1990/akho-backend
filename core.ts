@@ -2412,9 +2412,6 @@ export class Core {
         if (msg.data.title === "LlamaRack") {
           const models = await new LlamaRack({ model: "" }).listModels();
           return models;
-        } else if (msg.data.title === "Ollama") {
-          const models = await new Ollama({ model: "" }).listModels();
-          return models;
         } else if (msg.data.title === "Lemonade") {
           const models = await new Lemonade({ model: "" }).listModels();
           return models;
