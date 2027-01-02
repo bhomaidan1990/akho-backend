@@ -554,18 +554,6 @@ function validateCapabilityParameters(
   }
 }
 
-function browserBackedAction(request: AgentReachResearchRequest): boolean {
-  if (request.channel === "bilibili") return request.action === "subtitle";
-  if (request.channel === "reddit") {
-    return (
-      request.action === "subreddit" ||
-      (request.allowBrowserSessionReuse === true &&
-        (request.action === "search" || request.action === "read"))
-    );
-  }
-  return false;
-}
-
 function actionArguments(
   request: AgentReachResearchRequest,
   browserBacked: boolean,
