@@ -82,7 +82,13 @@ describe("MemoryStore", () => {
     expect((await open(dir)).list().map(({ text }) => text)).toEqual([
       "We use npm",
     ]);
-    expect(a.list(undefined, "legacy")).toEqual([old]);
+    expect(a.list(undefined, "legacy")).toEqual([
+      expect.objectContaining({
+        ...old,
+        evidenceStatus: "legacy_unverified",
+        provenance: expect.objectContaining({ kind: "legacy_record" }),
+      }),
+    ]);
     expect(a.delete(old.id, "legacy")).toBe(true);
     expect(a.delete(preference.id, "personal")).toBe(true);
     expect(b.recall()).toHaveLength(1);
@@ -254,9 +260,17 @@ describe("MemoryStore", () => {
     const id = store.list()[0].id;
     await send("We use npm");
     await send("Actually, we use pnpm.");
-    expect(store.list()).toEqual([
-      expect.objectContaining({ id, text: "we use pnpm" }),
-    ]);
+    const corrected = store.list()[0];
+    expect(corrected).toEqual(
+      expect.objectContaining({
+        text: "we use pnpm",
+        replacesId: id,
+        evidenceStatus: "user_confirmed",
+        provenance: expect.objectContaining({ kind: "direct_user_input" }),
+      }),
+    );
+    expect(corrected.id).not.toBe(id);
+    expect(store.recall("npm", { asOf: store.list(undefined, "workspace", corrected.validFrom!)[0]?.validFrom ?? 0 })).toHaveLength(0);
     expect(recalledMemory(await send("How is the weather?"))).toEqual([]);
     const question = "Which package manager?";
     const { userMessage } = convertToolCallStatesToSystemCallsAndOutput(
