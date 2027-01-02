@@ -309,6 +309,117 @@ it("isolates reference FTS tags and same-relative-path repositories, including m
   ).toEqual([]);
 });
 
+it("returns indexed pinned evidence when the active workspace has no hits", async () => {
+  const localPath = "/references/approved-library";
+  const indexDirectory = "file:///references/approved-library";
+  const repositoryUrl = "https://github.com/example/approved-library.git";
+  const commit = "e".repeat(40);
+  const referenceTag = {
+    directory: indexDirectory,
+    branch: "main@" + commit,
+  };
+  const filepath = indexDirectory + "/docs/architecture.ts";
+  contents.set(filepath, "zirconium pinned cross repository architecture evidence");
+
+  await updateForTag(chunks, referenceTag, {
+    compute: [{ path: filepath, cacheKey: "approved-library-architecture" }],
+  });
+  await updateForTag(fts, referenceTag, {
+    compute: [{ path: filepath, cacheKey: "approved-library-architecture" }],
+  });
+
+  const options = extras(null);
+  options.config = {
+    ...options.config,
+    experimental: {
+      referenceCorpora: [
+        {
+          name: "Approved library",
+          repositoryUrl,
+          localPath,
+          commit,
+          license: "Apache-2.0",
+          refreshPolicy: "manual",
+        },
+      ],
+    },
+  };
+  vi.spyOn(options.ide, "subprocess").mockImplementation(async (command) => {
+    if (command.includes("--show-toplevel")) return [localPath, ""];
+    if (command.endsWith("rev-parse HEAD")) return [commit, ""];
+    if (command.includes("remote get-url")) return [repositoryUrl, ""];
+    if (command.includes("status --porcelain")) return ["", ""];
+    if (command.includes("branch --show-current")) return ["main", ""];
+    return ["", "unexpected command"];
+  });
+  const liveSearch = vi
+    .spyOn(options.ide, "getSearchResults")
+    .mockResolvedValue("");
+
+  const result = await retrieveContextItemsFromEmbeddings(
+    options,
+    { useReranking: false, nFinal: 8 },
+    undefined,
+  );
+  const external = result.find((item) =>
+    item.name.includes("(reference: Approved library)"),
+  );
+  expect(result.some((item) => item.name === "Live code search")).toBe(false);
+  expect(external?.content).toContain(repositoryUrl + "@" + commit);
+  expect(external?.content).toContain("docs/architecture.ts");
+  expect(external?.content).toContain("License: Apache-2.0");
+  expect(external?.content).toContain("advisory only");
+  expect(external?.content).toContain("zirconium pinned cross repository");
+  expect(liveSearch).toHaveBeenCalledWith(
+    expect.any(String),
+    expect.any(Number),
+    undefined,
+  );
+  expect(liveSearch.mock.calls.every(([, , directory]) => directory !== indexDirectory)).toBe(true);
+});
+
+it("abstains from stale pinned references rather than serving an old commit index", async () => {
+  const localPath = "/references/stale-library";
+  const repositoryUrl = "https://github.com/example/stale-library.git";
+  const expectedCommit = "f".repeat(40);
+  const options = extras(null);
+  options.config = {
+    ...options.config,
+    experimental: {
+      referenceCorpora: [
+        {
+          name: "Stale library",
+          repositoryUrl,
+          localPath,
+          commit: expectedCommit,
+          license: "MIT",
+        },
+      ],
+    },
+  };
+  const subprocess = vi.spyOn(options.ide, "subprocess").mockImplementation(
+    async (command) => {
+      if (command.includes("--show-toplevel")) return [localPath, ""];
+      if (command.endsWith("rev-parse HEAD")) return ["1".repeat(40), ""];
+      if (command.includes("remote get-url")) return [repositoryUrl, ""];
+      if (command.includes("status --porcelain")) return ["", ""];
+      if (command.includes("branch --show-current")) return ["main", ""];
+      return ["", "unexpected command"];
+    },
+  );
+  const result = await retrieveContextItemsFromEmbeddings(
+    options,
+    { useReranking: false, nFinal: 8 },
+    undefined,
+  );
+  const abstention = result.find((item) =>
+    item.name.includes("Pinned repositories not searched"),
+  );
+  expect(abstention?.content).toContain("Stale library: wrong_commit");
+  expect(subprocess).toHaveBeenCalledTimes(5);
+  expect(result.some((item) => item.content.includes("reference: Stale library"))).toBe(false);
+});
+
 it("selects the reranked file through codebase retrieval", async () => {
   const reranker = new LLMReranker({ model: "local" });
   const complete = vi
