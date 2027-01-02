@@ -721,7 +721,7 @@ export class LocalDelegationAdapter {
       if (state === "running" || state === "pending") this.options.onHeartbeat?.();
       if (state === "cancelled") this.cancelledSet().add(key);
       this.safeState(workerId, state, "External task status read.");
-      return state;
+      return state === "completed" && this.options.fence && !this.options.fence() ? "interrupted" : state;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       const state = /not found|unknown task|missing/i.test(message)
@@ -877,6 +877,10 @@ export class LocalDelegationAdapter {
       fieldFromToolResult(result, "result") || textFromToolResult(result),
       request,
     );
+    if (validated.ok && this.options.fence && !this.options.fence()) {
+      this.safeState(workerId, "interrupted", "Worker lease expired during verification; outcome unknown, never completed.");
+      return { ok: false, text: "", reason: "Worker lease expired during verification; outcome unknown, never completed.", provenance: "local-swarm-mcp", externalTaskId, state: "interrupted" };
+    }
     const acceptedState = validated.ok ? "completed" : "failed";
     const persisted = this.safeState(workerId, acceptedState, validated.reason);
     if (!persisted || this.persistenceMap().has(key)) {
