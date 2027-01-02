@@ -53,7 +53,7 @@ describe("pinned reference corpora", () => {
           commit,
           license: "Apache-2.0",
           branch: "devel",
-          indexTag: `devel@${commit}`,
+          indexTag: expect.stringMatching(new RegExp("^ref-[a-f0-9]{12}-" + commit + "-[a-f0-9]{12}$")),
         },
       ],
       skipped: [],
@@ -79,6 +79,44 @@ describe("pinned reference corpora", () => {
     expect(result.skipped).toEqual([
       { name: corpus.name, reason },
     ]);
+  });
+
+  it("normalizes directory allowlists and binds them to a distinct index identity", async () => {
+    const result = await resolvePinnedReferenceCorpora(
+      createIde(),
+      [
+        {
+          ...corpus,
+          includePaths: ["src/vision/", "docs", "src/vision"],
+        },
+      ],
+    );
+    expect(result.ready[0].includePaths).toEqual(["docs", "src/vision"]);
+    expect(result.ready[0].indexTag).toMatch(
+      new RegExp("^ref-[a-f0-9]{12}-" + commit + "-[a-f0-9]{12}$"),
+    );
+
+    const unrestricted = await resolvePinnedReferenceCorpora(
+      createIde(),
+      [corpus],
+    );
+    expect(unrestricted.ready[0].indexTag).not.toBe(result.ready[0].indexTag);
+  });
+
+  it.each([
+    ["../secrets"],
+    ["/etc"],
+    ["src//private"],
+    ["src/./private"],
+    ["src/../private"],
+    ["C:/Users"],
+  ])("rejects unsafe include path %s", async (includePath) => {
+    const result = await resolvePinnedReferenceCorpora(
+      createIde(),
+      [{ ...corpus, includePaths: [includePath] }],
+    );
+    expect(result.ready).toEqual([]);
+    expect(result.skipped[0].reason).toBe("invalid_config");
   });
 
   it("treats repository URL path casing as significant", async () => {
