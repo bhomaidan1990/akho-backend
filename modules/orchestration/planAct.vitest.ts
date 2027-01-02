@@ -118,8 +118,20 @@ describe("plan act critical correctness", () => {
       getStatus: vi.fn(async () => "completed" as const),
     };
     const [first, second] = await Promise.all([
-      executePlanAct({ markdown, runId: "run-concurrent", planVersion: 1, stateDir: dir, executor: slow }),
-      executePlanAct({ markdown, runId: "run-concurrent", planVersion: 1, stateDir: dir, executor: slow }),
+      executePlanAct({
+        markdown,
+        runId: "run-concurrent",
+        planVersion: 1,
+        stateDir: dir,
+        executor: slow,
+      }),
+      executePlanAct({
+        markdown,
+        runId: "run-concurrent",
+        planVersion: 1,
+        stateDir: dir,
+        executor: slow,
+      }),
     ]);
     expect(calls).toBe(2);
     expect(first.status).toBe("completed");
@@ -130,9 +142,21 @@ describe("plan act critical correctness", () => {
   it("rejects runId path traversal and plan hash mismatch", async () => {
     const dir = mkdtempSync(join(tmpdir(), "plan-act-"));
     await expect(
-      executePlanAct({ markdown, runId: "../escape", planVersion: 1, stateDir: dir, executor: executor() }),
+      executePlanAct({
+        markdown,
+        runId: "../escape",
+        planVersion: 1,
+        stateDir: dir,
+        executor: executor(),
+      }),
     ).rejects.toThrow("Invalid runId");
-    await executePlanAct({ markdown, runId: "run-hash", planVersion: 1, stateDir: dir, executor: executor() });
+    await executePlanAct({
+      markdown,
+      runId: "run-hash",
+      planVersion: 1,
+      stateDir: dir,
+      executor: executor(),
+    });
     await expect(
       executePlanAct({
         markdown: "# Other\n\n- [ ] a: Changed\n",
@@ -180,8 +204,16 @@ describe("plan act critical correctness", () => {
         planVersion: 1,
         planHash,
         tasks: {
-          a: { status: "running", attemptId: "run-crash:a:1", updatedAt: new Date().toISOString() },
-          b: { status: "pending", attemptId: "run-crash:b:1", updatedAt: new Date().toISOString() },
+          a: {
+            status: "running",
+            attemptId: "run-crash:a:1",
+            updatedAt: new Date().toISOString(),
+          },
+          b: {
+            status: "pending",
+            attemptId: "run-crash:b:1",
+            updatedAt: new Date().toISOString(),
+          },
         },
         results: {},
       }),
@@ -206,7 +238,9 @@ describe("plan act critical correctness", () => {
     let observed = "";
     const exec: AgentExecutor = {
       execute: vi.fn(async (task, context) => {
-        const state = JSON.parse(readFileSync(join(dir, "run-durable.json"), "utf8"));
+        const state = JSON.parse(
+          readFileSync(join(dir, "run-durable.json"), "utf8"),
+        );
         observed = state.tasks[task.id].status;
         return {
           taskId: task.id,
@@ -227,5 +261,98 @@ describe("plan act critical correctness", () => {
       executor: exec,
     });
     expect(observed).toBe("running");
+  });
+
+  it("rejected plan hash leaves canonical PLAN.md untouched", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "plan-act-"));
+    const { readFileSync } = await import("node:fs");
+    await executePlanAct({
+      markdown,
+      runId: "run-plan-file",
+      planVersion: 1,
+      stateDir: dir,
+      executor: executor(),
+    });
+    const before = readFileSync(join(dir, "PLAN.md"), "utf8");
+    await expect(
+      executePlanAct({
+        markdown: "# Other\n\n- [ ] a: Changed\n",
+        runId: "run-plan-file",
+        planVersion: 1,
+        stateDir: dir,
+        executor: executor(),
+      }),
+    ).rejects.toThrow("Plan hash mismatch");
+    expect(readFileSync(join(dir, "PLAN.md"), "utf8")).toBe(before);
+    expect(before).toBe(markdown);
+  });
+
+  it("stale lock takeover is fenced: concurrent recoverers execute once", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "plan-act-"));
+    const { utimesSync, writeFileSync } = await import("node:fs");
+    const lockPath = join(dir, "run-stale.lock");
+    writeFileSync(lockPath, "999999:dead-owner\n");
+    const old = new Date(Date.now() - 60_000);
+    utimesSync(lockPath, old, old);
+    let calls = 0;
+    const slow: AgentExecutor = {
+      execute: vi.fn(async (task, context) => {
+        calls += 1;
+        await new Promise((resolve) => setTimeout(resolve, 60));
+        return {
+          taskId: task.id,
+          attemptId: context.attemptId,
+          status: "completed" as const,
+          evidence: [`${task.id}.ts:1`],
+          blockers: [],
+        };
+      }),
+      cancel: vi.fn(async () => undefined),
+      getStatus: vi.fn(async () => "completed" as const),
+    };
+    const input = {
+      markdown,
+      runId: "run-stale",
+      planVersion: 1,
+      stateDir: dir,
+      executor: slow,
+      staleLockMs: 1_000,
+    };
+    const [first, second] = await Promise.all([
+      executePlanAct(input),
+      executePlanAct(input),
+    ]);
+    expect(calls).toBe(2);
+    expect([first.duplicate, second.duplicate].sort()).toEqual([false, true]);
+  });
+
+  it("lock heartbeat prevents stale takeover during long execution", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "plan-act-"));
+    let calls = 0;
+    const slow: AgentExecutor = {
+      execute: vi.fn(async (task, context) => {
+        calls += 1;
+        await new Promise((resolve) => setTimeout(resolve, 120));
+        return {
+          taskId: task.id,
+          attemptId: context.attemptId,
+          status: "completed" as const,
+          evidence: [`${task.id}.ts:1`],
+          blockers: [],
+        };
+      }),
+      cancel: vi.fn(async () => undefined),
+      getStatus: vi.fn(async () => "completed" as const),
+    };
+    const input = {
+      markdown,
+      runId: "run-heartbeat",
+      planVersion: 1,
+      stateDir: dir,
+      executor: slow,
+      staleLockMs: 90,
+    };
+    await Promise.all([executePlanAct(input), executePlanAct(input)]);
+    expect(calls).toBe(2);
   });
 });

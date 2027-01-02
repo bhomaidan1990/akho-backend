@@ -9,6 +9,7 @@ import {
   renameSync,
   rmSync,
   statSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { join, resolve, sep } from "node:path";
@@ -159,27 +160,65 @@ function saveState(stateDir: string, state: PlanRunState): void {
 
 async function acquireRunLock(
   input: PlanActInput,
-): Promise<{ release: () => void; waited: boolean }> {
+): Promise<{ release: () => void; assertOwned: () => void; waited: boolean }> {
   const lockPath = containedPath(input.stateDir, `${input.runId}.lock`);
   const deadline = Date.now() + (input.lockTimeoutMs ?? 30_000);
   const staleMs = input.staleLockMs ?? 120_000;
+  const token = `${process.pid}:${randomUUID()}`;
   let waited = false;
   for (;;) {
     try {
       const fd = openSync(lockPath, "wx", 0o600);
-      writeFileSync(fd, `${process.pid}:${Date.now()}\n`);
+      writeFileSync(fd, token + "\n");
       fsyncSync(fd);
       closeSync(fd);
+      const heartbeat = setInterval(
+        () => {
+          try {
+            if (readFileSync(lockPath, "utf8").trim() === token) {
+              const now = new Date();
+              utimesSync(lockPath, now, now);
+            }
+          } catch {}
+        },
+        Math.max(10, Math.floor(staleMs / 3)),
+      );
+      heartbeat.unref?.();
       return {
         waited,
-        release: () => rmSync(lockPath, { force: true }),
+        assertOwned: () => {
+          let owner = "";
+          try {
+            owner = readFileSync(lockPath, "utf8").trim();
+          } catch {}
+          if (owner !== token)
+            throw new Error(
+              `Plan run ${input.runId} lock ownership lost; refusing to persist`,
+            );
+        },
+        release: () => {
+          clearInterval(heartbeat);
+          try {
+            if (readFileSync(lockPath, "utf8").trim() === token)
+              rmSync(lockPath, { force: true });
+          } catch {}
+        },
       };
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
       waited = true;
       try {
+        const observed = readFileSync(lockPath, "utf8");
         if (Date.now() - statSync(lockPath).mtimeMs > staleMs) {
-          rmSync(lockPath, { force: true });
+          const stalePath = `${lockPath}.stale-${randomUUID()}`;
+          renameSync(lockPath, stalePath);
+          if (readFileSync(stalePath, "utf8") !== observed) {
+            try {
+              renameSync(stalePath, lockPath);
+            } catch {}
+            continue;
+          }
+          rmSync(stalePath, { force: true });
           continue;
         }
       } catch {
@@ -206,9 +245,7 @@ function setTaskStatus(
     status,
     attemptId: current?.attemptId ?? `${state.runId}:${taskId}:1`,
     startedAt:
-      status === "running"
-        ? new Date().toISOString()
-        : current?.startedAt,
+      status === "running" ? new Date().toISOString() : current?.startedAt,
     updatedAt: new Date().toISOString(),
     result: result ?? current?.result,
   };
@@ -225,7 +262,6 @@ export async function executePlanAct(
   mkdirSync(input.stateDir, { recursive: true });
   const lock = await acquireRunLock(input);
   try {
-    atomicWrite(containedPath(input.stateDir, "PLAN.md"), input.markdown);
     const existing = loadState(input.stateDir, input.runId);
     if (existing) {
       if (existing.planVersion !== input.planVersion)
@@ -235,6 +271,8 @@ export async function executePlanAct(
       if (existing.planHash !== planHash)
         throw new Error(`Plan hash mismatch for run ${input.runId}`);
     }
+    lock.assertOwned();
+    atomicWrite(containedPath(input.stateDir, "PLAN.md"), input.markdown);
     const state: PlanRunState = existing ?? {
       runId: input.runId,
       planVersion: input.planVersion,
@@ -276,6 +314,7 @@ export async function executePlanAct(
         recovered = true;
       }
     }
+    lock.assertOwned();
     saveState(input.stateDir, state);
     const duplicate =
       Boolean(existing) &&
@@ -329,6 +368,7 @@ export async function executePlanAct(
           failed.add(id);
           started.add(id);
         }
+        lock.assertOwned();
         saveState(input.stateDir, state);
         break;
       }
@@ -336,6 +376,7 @@ export async function executePlanAct(
         setTaskStatus(state, id, "running");
         started.add(id);
       }
+      lock.assertOwned();
       saveState(input.stateDir, state);
       await Promise.all(
         ready.map(async (id) => {
@@ -357,6 +398,7 @@ export async function executePlanAct(
               runId: input.runId,
               planVersion: input.planVersion,
               attemptId,
+              attempt: 1,
             });
           } catch (error) {
             result = {
@@ -370,6 +412,7 @@ export async function executePlanAct(
             };
           }
           setTaskStatus(state, id, "verifying");
+          lock.assertOwned();
           saveState(input.stateDir, state);
           const verification = verifyAgentResult(result, {
             taskId: id,
@@ -396,6 +439,7 @@ export async function executePlanAct(
           });
           if (terminal === "completed") completed.add(id);
           else failed.add(id);
+          lock.assertOwned();
           saveState(input.stateDir, state);
         }),
       );
