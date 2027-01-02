@@ -40,6 +40,13 @@ describe("generated matrix", () => {
 });
 
 describe("defaults and overrides", () => {
+  it("classifies Agent-Reach as read-only network research", () => {
+    expect(toolAccess(tool("agent_reach_research", true))).toBe("read");
+    expect(toolRisk("agent_reach_research")).toBe("network");
+    expect(
+      TOOL_SETTINGS.agent_reach_research.explicitApprovalWhenArgs,
+    ).toEqual(["allowBrowserSessionReuse", "allowQuotaUse"]);
+  });
   it("chat is read only, plan is non-mutating, agent background include write", () => {
     expect(isToolAvailableInMode(tool("delegate_research", true), "chat")).toBe(
       true,
