@@ -9,6 +9,7 @@ import type {
   FileType,
   IDE,
   IdeInfo,
+  PinnedReferenceRepositoryMetadata,
   Range,
   SkillFs,
 } from "../../internal/index.ts";
@@ -61,6 +62,51 @@ const NO_MATCHES =
  * CWD confinement for the git helpers is PR-1.1's fs policy; the
  * model-reachable `subprocess` below confines cwd itself.
  */
+async function runBounded(
+  command: string,
+  args: string[],
+  cwd: string,
+  options: { timeoutMs?: number; maxOutputBytesPerStream?: number } = {},
+): Promise<{ code: number | null; stdout: string; stderr: string }> {
+  const result = await executeArgv({
+    executable: command,
+    args,
+    cwd,
+    allowWorkspaceExecutable: true,
+    timeoutMs: options.timeoutMs ?? 5_000,
+    maxOutputBytesPerStream: options.maxOutputBytesPerStream ?? 256 * 1024,
+    context: { permissionMode: "argv", approver: "internal" },
+  });
+  return {
+    code: result.exitCode,
+    stdout: result.stdout,
+    stderr: result.stderr,
+  };
+}
+
+function validateReferenceSearchPaths(paths: string[] | undefined): string[] {
+  if (paths === undefined) return [];
+  if (!Array.isArray(paths) || paths.length === 0 || paths.length > 100) {
+    throw new Error("Pinned reference includePaths must contain between 1 and 100 entries");
+  }
+  const normalized = paths.map((value) => {
+    const candidate = value.trim().replace(/\\/g, "/").replace(/\/+$/, "");
+    if (
+      !candidate ||
+      candidate.startsWith("/") ||
+      /^[A-Za-z]:/.test(candidate) ||
+      /[\u0000-\u001f\u007f]/.test(candidate) ||
+      candidate.split("/").some(
+        (part) => !part || part === "." || part === "..",
+      )
+    ) {
+      throw new Error("Pinned reference includePaths must be safe root-relative paths");
+    }
+    return candidate;
+  });
+  return [...new Set(normalized)];
+}
+
 async function run(
   command: string,
   args: string[],
@@ -414,17 +460,16 @@ export class NodeIde extends FileSystemIde {
   }
 
   private async ripgrep(args: string[]): Promise<string> {
-    const { code, stdout, stderr } = await run(
-      rgPath,
-      args,
-      fileURLToPath(this.workspaceUri),
-    );
-    if (code === 0) {
-      return stdout;
-    }
-    if (code === 1) {
-      return NO_MATCHES;
-    }
+    return this.ripgrepAt(args, fileURLToPath(this.workspaceUri));
+  }
+
+  private async ripgrepAt(args: string[], cwd: string): Promise<string> {
+    const { code, stdout, stderr } = await runBounded(rgPath, args, cwd, {
+      timeoutMs: 15_000,
+      maxOutputBytesPerStream: 2 * 1024 * 1024,
+    });
+    if (code === 0) return stdout;
+    if (code === 1) return NO_MATCHES;
     throw new Error(`ripgrep exited with code ${code}: ${stderr}`);
   }
 
@@ -466,6 +511,113 @@ export class NodeIde extends FileSystemIde {
       query,
       target,
     ]);
+  }
+
+  async inspectPinnedReferenceRepository(
+    directoryUri: string,
+  ): Promise<PinnedReferenceRepositoryMetadata> {
+    return this.withReadApproval(directoryUri, async () => {
+      const cwd = this.fsPolicy.authorize(directoryUri, "list");
+      const git = async (...args: string[]) =>
+        runBounded(
+          "git",
+          [
+            "--no-optional-locks",
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.pager=cat",
+            ...args,
+          ],
+          cwd,
+          { timeoutMs: 3_000, maxOutputBytesPerStream: 32 * 1024 },
+        );
+      const [root, head, origin, status, branch] = await Promise.all([
+        git("rev-parse", "--show-toplevel"),
+        git("rev-parse", "HEAD"),
+        git("remote", "get-url", "origin"),
+        git("status", "--porcelain", "--untracked-files=all"),
+        git("branch", "--show-current"),
+      ]);
+      for (const [label, result] of [
+        ["repository root", root],
+        ["HEAD commit", head],
+        ["origin", origin],
+        ["working-tree status", status],
+      ] as const) {
+        if (result.code !== 0 || result.killReason || result.truncated) {
+          throw new Error(
+            `Could not safely inspect the pinned reference ${label}: ${result.stderr || "Git command failed or exceeded its limit"}`,
+          );
+        }
+      }
+      const commit = head.stdout.trim();
+      const remote = origin.stdout.trim();
+      if (!/^[a-f0-9]{40}$/i.test(commit) || !remote) {
+        throw new Error("Pinned reference Git metadata was incomplete or invalid.");
+      }
+      return {
+        rootPath: root.stdout.trim(),
+        commit: commit.toLowerCase(),
+        origin: remote,
+        status: status.stdout.trim(),
+        branch:
+          branch.code === 0 && !branch.killReason
+            ? branch.stdout.trim()
+            : "",
+      };
+    });
+  }
+
+  async searchPinnedReferenceRepository(
+    query: string,
+    maxResults: number,
+    directoryUri: string,
+    includePaths?: string[],
+  ): Promise<string> {
+    const normalizedQuery = query.trim();
+    if (!normalizedQuery || normalizedQuery.length > 500) {
+      throw new Error("Pinned reference search query must contain 1-500 characters.");
+    }
+    if (!Number.isSafeInteger(maxResults) || maxResults < 1 || maxResults > 100) {
+      throw new Error("Pinned reference search result limit must be from 1 to 100.");
+    }
+    const allowedPaths = validateReferenceSearchPaths(includePaths);
+    return this.withReadApproval(directoryUri, async () => {
+      const cwd = this.fsPolicy.authorize(directoryUri, "list");
+      const scopedGlobs = allowedPaths.flatMap((relativePath) => [
+        "--glob",
+        relativePath,
+        "--glob",
+        relativePath + "/**",
+      ]);
+      return this.ripgrepAt(
+        [
+          "-i",
+          "--path-separator",
+          "/",
+          "--ignore-file",
+          ".continueignore",
+          "--ignore-file",
+          ".gitignore",
+          "-C",
+          "2",
+          "--heading",
+          ...scopedGlobs,
+          // Apply the security/default exclusions last so a requested
+          // include path cannot re-enable .git, credentials, build output,
+          // dependency trees or other globally ignored content.
+          "--glob",
+          defaultIgnoresGlob,
+          "-m",
+          String(maxResults),
+          "-e",
+          normalizedQuery,
+          ".",
+        ],
+        cwd,
+      );
+    });
   }
 
   async getFileResults(
