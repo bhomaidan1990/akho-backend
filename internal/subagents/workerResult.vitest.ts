@@ -17,6 +17,7 @@ import {
   deriveAttemptId,
   deriveRepairAttemptId,
   stampWorkerAttempt,
+  parseAttemptId,
   WorkerResult,
 } from "./workerResult";
 
@@ -65,6 +66,25 @@ describe("attempt identity stamping gap-A", () => {
     stampWorkerAttempt(worker, "run-1", 1);
     expect(worker.attemptId).toBe(id);
     expect(deriveAttemptId("run-1", "w1", 1)).not.toBe(id);
+  });
+});
+
+describe("attempt identity strict parsing", () => {
+  it("rejects malformed, unescaped colon, zero and non-canonical ids", () => {
+    for (const bad of ["attempt:run:extra:w1:1", "attempt:run:w1:0", "attempt:run:w1:01", "attempt:run:w1:1:repair:0", "attempt::w1:1", "bogus"]) {
+      expect(parseAttemptId(bad)).toBeUndefined();
+      const worker: any = { workerId: "w1", attemptId: bad, result: { taskId: "w1" } };
+      stampWorkerAttempt(worker, "run", 1);
+      expect(worker.runId).toBeUndefined();
+      expect(worker.result.attemptId).toBeUndefined();
+    }
+    expect(parseAttemptId(deriveRepairAttemptId("run:1", "w:1", 2, 3))).toEqual({ runId: "run:1", workerId: "w:1", attempt: 2, repairTurn: 3 });
+  });
+  it("never stamps over mismatched result identity", () => {
+    const worker: any = { workerId: "w1", result: { taskId: "other", attemptId: deriveAttemptId("run", "other", 1) } };
+    stampWorkerAttempt(worker, "run", 1);
+    expect(worker.attemptId).toBeUndefined();
+    expect(worker.result.taskId).toBe("other");
   });
 });
 
