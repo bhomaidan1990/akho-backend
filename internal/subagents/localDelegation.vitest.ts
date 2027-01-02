@@ -24,6 +24,13 @@ describe("list_backends contract gap-F", () => {
     expect(backendNamesFromToolResult({ backends: [{ name: "display", backend: "real", id: "uuid-1" }] })).toEqual([]);
     expect(backendNamesFromToolResult({ backends: [{ name: "same", backend: "same", id: "uuid-1" }] })).toEqual(["same"]);
     expect(backendNamesFromToolResult({ backends: [{ id: "uuid-1", backend: 123 }] })).toEqual([]);
+    expect(backendNamesFromToolResult({ healthy: false, backends: [{ name: "alpha" }] })).toEqual([]);
+    expect(backendNamesFromToolResult({ backends: [{ name: "alpha", healthy: true }, { name: "alpha", healthy: false }] })).toEqual([]);
+    expect(backendNamesFromToolResult({ backends: [{ name: "alpha", healthy: "false" }] })).toEqual([]);
+    expect(backendNamesFromToolResult({ isError: true, content: [{ type: "text", text: "alpha" }] })).toEqual([]);
+    expect(backendNamesFromToolResult("alpha: down")).toEqual([]);
+    expect(backendNamesFromToolResult({ backends: [{ id: "uuid-1", name: "display" }] })).toEqual([]);
+    expect(backendNamesFromToolResult({ data: { backends: [{ name: "alpha" }] } })).toEqual(["alpha"]);
   });
 });
 
