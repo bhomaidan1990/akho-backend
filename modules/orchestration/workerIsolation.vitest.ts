@@ -578,6 +578,7 @@ describe("review fixes stage6 fail-closed", () => {
     expect(() => isolateWorkerResponse({ ...base, attemptId: "att-1" }, { taskId: "a", attemptId: "att-1" })).toThrow(/identity/);
     expect(() => isolateWorkerResponse({ ...base, taskId: "a" }, { taskId: "a", attemptId: "att-1" })).toThrow(/identity/);
     expect(isolateWorkerResponse({ ...base, taskId: "a", attemptId: "att-1" }, { taskId: "a", attemptId: "att-1" }).result.taskId).toBe("a");
+    expect(() => isolateWorkerResponse({ ...base, taskId: "a", attemptId: "att-1" }, { taskId: "a" } as never)).toThrow(/identity/);
   });
 
   it("no synthetic delegation grant and workspace policy is mandatory at dispatch", async () => {
@@ -603,6 +604,11 @@ describe("review fixes stage6 fail-closed", () => {
     expect(noGrant.records[0].status).not.toBe("completed");
     const noPolicy = await submit("run-no-policy", { delegation: { depth: 0, maxDepth: 1, capabilities: ["delegate"], viaRegistry: true } });
     expect(noPolicy.records[0].status).not.toBe("completed");
+    const isolationOnly = await createPlanActCaller(new PlanExecutionService({ journal: new WorkerJournal(path.join(dir, "run-isolation-only")) })).submit({
+      planInput, runSubtask: runner, idempotencyKey: "run-isolation-only", runId: "run-isolation-only",
+      isolation: { delegation: { depth: 0, maxDepth: 1, capabilities: ["delegate"], viaRegistry: true }, workspacePolicy: { authorize: (target: string) => target } },
+    }).promise;
+    expect(isolationOnly.records[0].status).not.toBe("completed");
     expect(calls).toBe(0);
   });
 });

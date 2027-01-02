@@ -232,6 +232,12 @@ function createIsolatedDispatch(deps: {
   runSubtask: SubtaskRunner;
 }): SubtaskRunner {
   const { roleRouting, packetFor, dispatchedPackets, packets, isolation, runSubtask } = deps;
+  if (isolation && !roleRouting)
+    return async () => {
+      throw new Error(
+        "Worker dispatch denied: isolation requires plannerExecutor routing and packet scope, dispatch fails closed",
+      );
+    };
   return roleRouting
     ? async (args) => {
           const packet = packetFor(
@@ -286,7 +292,7 @@ function createIsolatedDispatch(deps: {
           });
           const isolated = isolateWorkerResponse(outcome.result, {
             taskId: args.subtask.id,
-            attemptId: args.attemptId,
+            attemptId: args.attemptId ?? "",
           });
           let result = isolated.result;
           if (

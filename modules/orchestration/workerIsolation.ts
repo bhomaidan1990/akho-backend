@@ -167,7 +167,7 @@ export interface IsolatedWorkerResponse {
 
 export function isolateWorkerResponse(
   raw: unknown,
-  identity: { taskId: string; attemptId?: string },
+  identity: { taskId: string; attemptId: string },
 ): IsolatedWorkerResponse {
   if (!raw || typeof raw !== "object" || Array.isArray(raw))
     throw new Error("Worker response isolation requires a typed result object");
@@ -176,7 +176,11 @@ export function isolateWorkerResponse(
     throw new Error(
       `Worker response identity mismatch: expected task ${identity.taskId}, got ${String(input.taskId)}`,
     );
-  if (identity.attemptId && input.attemptId !== identity.attemptId)
+  if (
+    typeof identity.attemptId !== "string" ||
+    !identity.attemptId.trim() ||
+    input.attemptId !== identity.attemptId
+  )
     throw new Error(
       `Worker response identity mismatch: expected attempt ${identity.attemptId}, got ${String(input.attemptId)}`,
     );
@@ -257,11 +261,7 @@ export function isolateWorkerResponse(
     ),
     ...(input.truncated === true ? { truncated: true } : {}),
     taskId: identity.taskId,
-    ...(identity.attemptId
-      ? { attemptId: identity.attemptId }
-      : typeof input.attemptId === "string"
-        ? { attemptId: input.attemptId.slice(0, 512) }
-        : {}),
+    attemptId: identity.attemptId,
     ...(Array.isArray(input.artifacts)
       ? { artifacts: textList(input.artifacts, 40, RESULT_CAPS.pathChars) }
       : {}),
