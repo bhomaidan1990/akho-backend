@@ -995,6 +995,19 @@ export class CodebaseIndexer {
     return promise;
   }
 
+  /**
+   * Cancel the active indexing run and discard any queued full refresh.
+   * Used by the explicit reference-corpus cancellation tool.
+   */
+  public cancelCodebaseIndexRefresh(): boolean {
+    const active = this.activeRun;
+    if (!active) return false;
+    this.queuedRefresh?.resolve();
+    this.queuedRefresh = null;
+    active.controller.abort();
+    return true;
+  }
+
   public refreshCodebaseIndex(paths: string[]): Promise<void> {
     if (!this.activeRun) {
       return this.startRun((signal) =>
