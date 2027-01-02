@@ -631,4 +631,24 @@ describe("#133 continuation batch dependency order", () => {
     expect(ids.indexOf("foundation")).toBeLessThan(ids.indexOf("dependent"));
     expect(all.find((t: any) => t.id === "dependent")).toBeDefined();
   });
+
+  it("rejects a cycle spanning continuation batches instead of dropping its edges", () => {
+    const subtasks = [
+      task("cycle-a", ["cycle-b"]),
+      ...Array.from({ length: 24 }, (_, i) => task("filler-" + i)),
+      task("cycle-b", ["cycle-a"]),
+      task("after-cycle", ["cycle-a"]),
+    ];
+    const prepared = prepareDecompositionPlan(plan(subtasks));
+    expect(prepared.rejectedSubtasks.map((t) => t.id)).toEqual(
+      expect.arrayContaining(["cycle-a", "cycle-b", "after-cycle"]),
+    );
+    const all = prepared.plans.flatMap((p: any) => p.subtasks);
+    expect(all.map((t: any) => t.id)).not.toEqual(
+      expect.arrayContaining(["cycle-a", "cycle-b", "after-cycle"]),
+    );
+    for (const batch of prepared.plans) {
+      expect(validateDecompositionPlan(batch, { maxContextTokens: 1000000, maxToolCalls: 500, maxTimeSeconds: 10000 }).ok).toBe(true);
+    }
+  });
 });

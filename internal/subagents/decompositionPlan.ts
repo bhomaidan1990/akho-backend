@@ -470,9 +470,10 @@ export function prepareDecompositionPlan(
   }
   const keptUnordered = normalized.filter((task) => !rejected.has(String(task.id)));
   // Dependencies first, so a dependent never lands in an earlier
-  // continuation batch than the subtask it depends on. Cycles keep
-  // planner order for the remainder and validation still rejects them
-  // within a batch.
+  // continuation batch than the subtask it depends on. Unplaced tasks
+  // are in or downstream of a cycle: reject them here, because batch
+  // slicing would otherwise drop cross-batch cycle edges and let
+  // validation pass on the remainder.
   const kept: Record<string, unknown>[] = [];
   const keptById = new Map(keptUnordered.map((t) => [String(t.id), t]));
   const placed = new Set<string>();
@@ -492,7 +493,10 @@ export function prepareDecompositionPlan(
     }
   }
   for (const task of keptUnordered) {
-    if (!placed.has(String(task.id))) kept.push(task);
+    const id = String(task.id);
+    if (!placed.has(id)) {
+      rejected.set(id, "dependency cycle: subtask rejected, acyclic plan continues");
+    }
   }
   if (kept.length === 0) {
     return {
