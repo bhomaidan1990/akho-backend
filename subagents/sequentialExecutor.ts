@@ -208,7 +208,6 @@ export class SequentialPlanExecutor {
     runId?: string;
     planVersion?: number;
   }) {
-    this.runId = args.runId ?? "plan-run";
     this.plan = args.plan;
     this.order = args.order;
     this.runSubtask = args.runSubtask;
