@@ -2179,6 +2179,15 @@ describe("evidence validation", () => {
     expect(result?.filesRead).toEqual(["backend/tools/index.ts"]);
   });
 
+  it("marks suffix-only evidence path unverified", async () => {
+    const o = evidenceOrch(async () => 900, {
+      tool: "read_file",
+      args: { filepath: "other/backend/tools/callTool.ts" },
+    });
+    const snapshot = await o.startRun([{ title: "A", prompt: "a" }]);
+    expect(snapshot.workers[0].result?.findings[0].evidence[0].verified).toBe(false);
+  });
+
   it("marks invalid line numbers unverified", async () => {
     const o = evidenceOrch(async () => 100, {
       tool: "read_file",
