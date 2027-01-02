@@ -243,7 +243,7 @@ export const NEXT_AI_DRAWIO_TOOL_MODALITIES: Record<string, McpToolModalities> =
  * so resolution falls through to schema inference and the default.
  */
 export function mcpPresetToolModalities(
-  server: { command?: string; args?: readonly string[]; url?: string },
+  server: { command?: string; args?: readonly string[]; url?: string; inference?: { kind?: string } },
   toolName: string,
 ): McpToolModalities | undefined {
   if (isChromeDevToolsServer(server)) {

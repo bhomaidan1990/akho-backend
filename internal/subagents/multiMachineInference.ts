@@ -1150,6 +1150,7 @@ export class MultiMachineInferenceRegistry {
               ? latency / 100
               : latency / 1000) +
             load * 100 +
+            (instanceCapacity ? 0 : (model.active ?? 0) * 25) +
             queue * 10 +
             fairness -
             contextBonus -
@@ -1959,7 +1960,7 @@ export const globalFleetScheduler = new FleetScheduler();
 export interface ProviderModelSnapshotInput {
   model: string;
   title?: string;
-  modelIdentity?: { id: string; displayName?: string };
+  modelIdentity?: { id: string; displayName?: string; metadata?: { instanceId?: string } };
   providerName: string;
   apiBase?: string;
   origin?: string;
@@ -2183,7 +2184,7 @@ export function snapshotProviderModels(
         identityId: model.modelIdentity?.id,
         displayName: model.modelIdentity?.displayName ?? model.title,
         selectionId: selectionIdFor(model),
-        instanceId: model.instanceId ?? model.routing?.instanceId,
+        instanceId: model.instanceId ?? model.routing?.instanceId ?? model.modelIdentity?.metadata?.instanceId,
         contextTokens: model.knownContextLength,
         trainedContextTokens: model.trainedContextLength,
         loadedContextTokens: model.loadedContextLength,

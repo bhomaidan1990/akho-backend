@@ -540,13 +540,30 @@ describe("MCPConnection", () => {
       type: "streamable-http" as const,
       url: "http://local-swarm-mcp:8090/mcp",
     };
-    it("model-shaped internal flag cannot invoke spawn_task, trusted token can", async () => {
+    it("model-shaped internal flag cannot invoke withheld spawn_agent_task, trusted token can", async () => {
       const conn = new MCPConnection(options);
       const callTool = vi.fn().mockResolvedValue({ content: [{ type: "text", text: "ok" }] });
       (conn as any).client.callTool = callTool;
-      await expect(conn.callTool("spawn_task", { internal: true } as never, { internal: true } as never)).rejects.toThrow(/not allowed/);
+      await expect(conn.callTool("spawn_agent_task", { internal: true } as never, { internal: true } as never)).rejects.toThrow(/native built-in spawn_agent_task/);
       expect(callTool).not.toHaveBeenCalled();
       await conn.callTool("spawn_task", {}, { internal: MCP_INTERNAL_CALL });
+      expect(callTool).toHaveBeenCalledTimes(1);
+    });
+    it("generic local-swarm endpoint by inference kind filters withheld tools, keeps allowed", async () => {
+      const conn = new MCPConnection({
+        name: "swarm-b", id: "swarm-b", type: "streamable-http" as const,
+        url: "http://machine-b:18091/mcp",
+        inference: { kind: "local-swarm", endpointId: "machine-b:swarm", instanceId: "uuid-b", modelId: "m-b" },
+      } as never);
+      (conn as any).client.request = vi.fn().mockResolvedValue({
+        tools: ["spawn_task", "delegate_task", "spawn_agent_task", "list_available_agent_tools"].map((name) => ({ name, inputSchema: { type: "object" } })),
+      });
+      await (conn as any).loadTools(new AbortController().signal);
+      expect(conn.tools.map((tool) => tool.name)).toEqual(["spawn_task", "delegate_task"]);
+      const callTool = vi.fn().mockResolvedValue({ content: [{ type: "text", text: "ok" }] });
+      (conn as any).client.callTool = callTool;
+      await expect(conn.callTool("spawn_agent_task", {})).rejects.toThrow(/native built-in spawn_agent_task/);
+      await conn.callTool("spawn_task", {});
       expect(callTool).toHaveBeenCalledTimes(1);
     });
   });

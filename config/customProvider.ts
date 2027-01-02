@@ -269,6 +269,7 @@ export async function testCustomProviderConnection(
     const modelIdentities = parseModelIdentities(payload, {
       provider: route.provider,
       origin: input.origin,
+      originName: input.originName,
     });
     return {
       ok: true,
@@ -414,12 +415,17 @@ export function addCustomProviderModel(
           capabilities: ["tool_use"],
           routing: {
             parallelSlots: 1,
+            ...(input.modelIdentity?.metadata.instanceId
+              ? { instanceId: input.modelIdentity.metadata.instanceId }
+              : {}),
             ...(input.contextLength && input.contextLength > 0
               ? { contextPerSlot: Math.floor(input.contextLength) }
               : {}),
           },
         }
-      : {}),
+      : input.modelIdentity?.metadata.instanceId
+        ? { routing: { instanceId: input.modelIdentity.metadata.instanceId } }
+        : {}),
     ...(input.modelIdentity?.legacyAliases?.length
       ? {
           legacyModelIds: [
@@ -439,6 +445,26 @@ export function addCustomProviderModel(
   const yamlPath = getAppConfigPath();
   const doc = YAML.parseDocument(fs.readFileSync(yamlPath, "utf8"));
   const existing: any[] = doc.toJSON()?.models ?? [];
+  const instanceId = input.modelIdentity?.metadata.instanceId;
+  const identityAliases = new Set(input.modelIdentity?.legacyAliases ?? []);
+  const sameEndpoint = (m: any) =>
+    String(m?.originName ?? "") === String(modelEntry.originName ?? "") &&
+    (m?.origin ?? modelEntry.origin) === (modelEntry.origin ?? m?.origin);
+  const sameInstance = (m: any) =>
+    Boolean(instanceId) && sameEndpoint(m) && m?.routing?.instanceId === instanceId;
+  const slugOnlyLegacy = (m: any) =>
+    Boolean(instanceId) &&
+    sameEndpoint(m) &&
+    !m?.routing?.instanceId &&
+    m?.model !== model &&
+    identityAliases.has(m?.model);
+  const identityMigration = (m: any) =>
+    sameInstance(m) ||
+    slugOnlyLegacy(m) ||
+    (Boolean(instanceId) &&
+      sameEndpoint(m) &&
+      m?.model === model &&
+      m?.routing?.instanceId !== instanceId);
   const placeholderCandidates = existing
     .filter(
       (m) =>
@@ -459,6 +485,7 @@ export function addCustomProviderModel(
     existing.find(
       (m) =>
         !migratesPlaceholder(m) &&
+        !identityMigration(m) &&
         m?.provider === modelEntry.provider &&
         m?.model === modelEntry.model &&
         m?.apiBase === apiBase,
@@ -494,6 +521,7 @@ export function addCustomProviderModel(
       m?.name === requestedName);
   const isStale = (m: any) =>
     migratesPlaceholder(m) ||
+    identityMigration(m) ||
     isStaleLocal(m) ||
     (input.origin === "ssh" &&
       m?.origin === "ssh" &&
@@ -506,7 +534,9 @@ export function addCustomProviderModel(
       m?.apiBase !== apiBase &&
       (m?.name === requestedName || m?.model === modelEntry.model));
   const kept = existing.filter((m) => !isStale(m));
-  const migrated = existing.find((m) => migratesPlaceholder(m));
+  const migrated =
+    existing.find((m) => migratesPlaceholder(m)) ??
+    existing.find((m) => identityMigration(m));
   if (migrated) {
     if (!modelEntry.contextLength && migrated.contextLength) {
       modelEntry.contextLength = migrated.contextLength;
@@ -517,6 +547,17 @@ export function addCustomProviderModel(
     if (!modelEntry.apiKey && migrated.apiKey) {
       modelEntry.apiKey = migrated.apiKey;
     }
+    const aliases = new Set<string>([
+      ...((modelEntry.legacyModelIds as string[] | undefined) ?? []),
+      String(migrated.model ?? ""),
+      entryName(migrated),
+      ...(Array.isArray(migrated.legacyModelIds) ? migrated.legacyModelIds : []),
+    ]);
+    aliases.delete("");
+    aliases.delete(model);
+    aliases.delete(requestedName);
+    for (const alias of [...aliases]) if (alias.includes(":")) aliases.delete(alias);
+    if (aliases.size) modelEntry.legacyModelIds = [...aliases].slice(0, 16);
   }
   const staleLocal = existing.filter((m) => isStaleLocal(m));
   if (staleLocal.length) {
@@ -655,11 +696,15 @@ function toInfo(entry: any): CustomProviderModelInfo {
   return {
     name: displayName,
     displayName,
-    identityId: stableModelIdentityId(entry.model, {
-      provider: route.provider,
-      origin: origin ?? entry.origin,
-      originName: entry.originName,
-    }),
+    identityId: stableModelIdentityId(
+      entry.model,
+      {
+        provider: route.provider,
+        origin: origin ?? entry.origin,
+        originName: entry.originName,
+      },
+      entry.routing?.instanceId,
+    ),
     legacyAliases: [
       entry.model,
       ...(genericLocal ? [] : [storedName]),

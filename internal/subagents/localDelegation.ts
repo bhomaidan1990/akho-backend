@@ -901,24 +901,33 @@ export class LocalDelegationAdapter {
             ? "interrupted"
             : "failed";
       let cancelNote = "";
+      let cancelConfirmed: boolean | undefined;
+      let effectiveState: AkhoWorkerState = state;
       if (state === "cancelled" || state === "timed-out") {
-        const cancelled = await this.cancelExternal(externalTaskId);
-        if (cancelled && state === "cancelled") this.cancelledSet().add(key);
-        if (!cancelled) cancelNote = " External cancellation failed and can be retried.";
+        cancelConfirmed = await this.cancelExternal(externalTaskId);
+        if (cancelConfirmed && state === "cancelled") this.cancelledSet().add(key);
+        if (!cancelConfirmed) {
+          cancelNote = " External cancellation is unverified, outcome unknown, never completed, and can be retried.";
+          if (state === "cancelled") effectiveState = "interrupted";
+        }
       }
       const reason = aborted
-        ? `Delegated worker was cancelled.${cancelNote}`
+        ? cancelConfirmed
+          ? "Delegated worker was cancelled."
+          : `Delegated worker cancellation failed.${cancelNote}`
         : deadline
           ? `Delegated task exceeded the local deadline.${cancelNote}`
           : `${message}${cancelNote}`;
-      this.safeState(workerId, state, reason);
+      this.safeState(workerId, effectiveState, reason);
       return {
         ok: false,
         text: "",
         reason,
         provenance: "local-swarm-mcp",
         externalTaskId,
-        state,
+        state: effectiveState,
+        submission: "submitted",
+        ...(cancelConfirmed === undefined ? {} : { cancelConfirmed }),
       };
     }
     if (this.cancelledSet().has(key) || signal?.aborted) {
@@ -929,10 +938,12 @@ export class LocalDelegationAdapter {
         text: "",
         reason: cancelled
           ? "Delegated worker was cancelled."
-          : "Delegated worker cancellation failed and can be retried.",
+          : "Delegated worker cancellation is unverified, outcome unknown, never completed, and can be retried.",
         provenance: "local-swarm-mcp",
         externalTaskId,
-        state: "cancelled",
+        state: cancelled ? "cancelled" : "interrupted",
+        submission: "submitted",
+        cancelConfirmed: cancelled,
       };
     }
     const rawState =
@@ -958,8 +969,9 @@ export class LocalDelegationAdapter {
     if (state !== "completed") {
       const effectiveState =
         state === "pending" || state === "running" ? "timed-out" : state;
+      let cancelConfirmed: boolean | undefined;
       if (effectiveState === "timed-out") {
-        await this.cancelExternal(externalTaskId);
+        cancelConfirmed = await this.cancelExternal(externalTaskId);
       }
       if (effectiveState === "cancelled") this.cancelledSet().add(key);
       this.safeState(
@@ -970,10 +982,14 @@ export class LocalDelegationAdapter {
       return {
         ok: false,
         text: "",
-        reason: `Delegated task ended as ${effectiveState}.`,
+        reason: cancelConfirmed === false
+          ? `Delegated task ended as ${effectiveState}. External cancellation is unverified, outcome unknown, never completed.`
+          : `Delegated task ended as ${effectiveState}.`,
         provenance: "local-swarm-mcp",
         externalTaskId,
         state: effectiveState,
+        submission: "submitted",
+        ...(cancelConfirmed === undefined ? {} : { cancelConfirmed }),
       };
     }
     const resultBackend = fieldFromToolResult(result, "backend");
@@ -1055,14 +1071,18 @@ export class LocalDelegationAdapter {
     const key = this.key(workerId);
     if (options.signal?.aborted) {
       this.cancelRequestedSet().add(key);
-      await this.cancel(workerId);
+      const cancelConfirmed = await this.cancel(workerId);
       return {
         ok: false,
         text: "",
-        reason: "Delegated worker was cancelled.",
+        reason: cancelConfirmed
+          ? "Delegated worker was cancelled."
+          : "Delegated worker cancellation is unverified, outcome unknown, never completed, and can be retried.",
         provenance: "local-swarm-mcp",
         externalTaskId: this.externalTaskId(workerId),
-        state: "cancelled",
+        state: cancelConfirmed ? "cancelled" : "interrupted",
+        submission: this.externalTaskId(workerId) ? "submitted" : "not-submitted",
+        cancelConfirmed,
       };
     }
     const onAbort = () => {
@@ -1081,7 +1101,9 @@ export class LocalDelegationAdapter {
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       const cancelled =
-        this.cancelledSet().has(key) || options.signal?.aborted === true;
+        this.cancelledSet().has(key) ||
+        (options.signal?.aborted === true &&
+          this.outcomesMap().get(key)?.cancelConfirmed !== false);
       return {
         ok: false,
         text: "",

@@ -434,6 +434,7 @@ describe("LocalDelegationAdapter", () => {
       if (tool === "list_backends") return { backends: [{ name: "test" }] };
       if (tool === "spawn_task") return { task_id: "ext-abort" };
       if (tool === "wait_task") return new Promise(() => undefined);
+      if (tool === "task_status") return { state: "cancelled" };
       return {};
     });
     const adapter = new LocalDelegationAdapter(callTool);
@@ -808,6 +809,25 @@ describe("external fencing #96", () => {
     }, {}, { fencingToken: { holderId: "h1", generation: 1 }, currentGeneration: () => generation });
     await expect(adapter.submit("w-late-gen", { ...req })).rejects.toThrow(/unknown|Stale/i);
     expect(calls).toContain("cancel_task");
+  });
+  it("unverified cancellation in wait and execute stays unknown, never cancelled", async () => {
+    const adapter = new LocalDelegationAdapter(async (tool) => {
+      if (tool === "list_backends") return { backends: [{ name: "alpha" }] };
+      if (tool === "spawn_task") return { task_id: "ext-unverified-cancel" };
+      if (tool === "task_status") return { state: "running" };
+      return {};
+    }, {}, { fencingToken: { holderId: "h1", generation: 1 }, currentGeneration: () => 1 });
+    await adapter.submit("w-unverified-cancel", { ...req });
+    const controller = new AbortController();
+    controller.abort();
+    const waited = await adapter.wait("w-unverified-cancel", { ...req }, 1000, controller.signal);
+    expect(waited.ok).toBe(false);
+    expect(waited.state).toBe("interrupted");
+    expect(waited.reason).toMatch(/unknown|unverified|cancellation failed/i);
+    const executed = await adapter.execute("w-unverified-cancel", { ...req }, { signal: controller.signal });
+    expect(executed.ok).toBe(false);
+    expect(executed.state).toBe("interrupted");
+    expect(executed.cancelConfirmed).toBe(false);
   });
   it("uncertain durable state refuses duplicate submission", async () => {
     const adapter = new LocalDelegationAdapter(async () => ({}), {}, { durableState: { uncertain: true } });

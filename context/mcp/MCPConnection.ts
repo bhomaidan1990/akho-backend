@@ -1347,9 +1347,9 @@ Alternatively set them in ~/.continue/.env or the process environment.`,
   private toolPolicy(): McpPresetToolPolicy | undefined {
     return mcpPresetToolPolicy(
       "url" in this.options
-        ? { url: this.options.url }
+        ? { url: this.options.url, inference: this.options.inference }
         : "command" in this.options
-          ? { command: this.options.command, args: this.options.args }
+          ? { command: this.options.command, args: this.options.args, inference: this.options.inference }
           : {},
     );
   }

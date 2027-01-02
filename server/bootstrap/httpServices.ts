@@ -501,7 +501,12 @@ export function createHttpHandler(ctx: HttpContext) {
             modelIdentities: [],
           });
         }
-        const existing = sshTunnels.get(key);
+        let existing = sshTunnels.get(key);
+        if (existing && typeof existing.child.exitCode === "number") {
+          sshTunnels.delete(key);
+          try { purgeSshProviderModels(machine.host); } catch {}
+          existing = undefined;
+        }
         if (existing) {
           clearFleetBlocker(machine);
           toolLog(`ssh connect already-connected host=${machine.host}`);
@@ -525,11 +530,26 @@ export function createHttpHandler(ctx: HttpContext) {
         let localPort =
           18100 +
           (createHash("sha256").update(key).digest().readUInt16BE(0) % 500);
-        while (
-          [...sshTunnels.values()].some(
-            (tunnel) => tunnel.localPort === localPort,
-          )
-        ) {
+        for (let tries = 0; tries < 100; tries++) {
+          if (
+            [...sshTunnels.values()].some(
+              (tunnel) => tunnel.localPort === localPort,
+            )
+          ) {
+            localPort += 1;
+            continue;
+          }
+          let occupied = false;
+          try {
+            await fetch(`http://127.0.0.1:${localPort}/`, {
+              signal: AbortSignal.timeout(150),
+            });
+            occupied = true;
+          } catch (error) {
+            const code = (error as { cause?: { code?: string } })?.cause?.code;
+            occupied = code !== "ECONNREFUSED";
+          }
+          if (!occupied) break;
           localPort += 1;
         }
         const destination = machine.user
@@ -575,7 +595,7 @@ export function createHttpHandler(ctx: HttpContext) {
           ? (secrets.env()[secretName] ?? process.env[secretName])
           : undefined;
         for (let attempt = 0; attempt < 40 && !models; attempt++) {
-          if (child.exitCode !== null) break;
+          if (typeof child.exitCode === "number") break;
           approvalUrl = extractTailscaleApprovalUrl(stderr);
           if (approvalUrl) break;
           try {
@@ -596,37 +616,33 @@ export function createHttpHandler(ctx: HttpContext) {
                 models?: { name?: string }[];
                 data?: { id?: string }[];
               };
-              const entries =
+              const rawEntries =
                 machine.provider === "ollama"
-                  ? (payload.models ?? []).map((model: any) => ({
-                      id: model.name,
-                      contextLength:
-                        model.context_length ?? model.contextLength,
-                    }))
-                  : (payload.data ?? []).map((model: any) => ({
-                      id: model.id,
-                      contextLength:
-                        model.context_length ??
-                        model.contextLength ??
-                        model.max_model_len,
-                    }));
-              modelIdentities = deriveModelIdentities(entries.map((e:any)=>({id:e.id, context_length:e.contextLength})), { origin: "ssh", originName: machine.host });
-              models = entries
-                .map((entry) => entry.id)
-                .filter((name): name is string => Boolean(name));
-              for (const entry of entries) {
-                if (
-                  entry.id &&
-                  typeof entry.contextLength === "number" &&
-                  entry.contextLength > 0
-                ) {
-                  modelContextLengths.set(entry.id, entry.contextLength);
+                  ? (payload.models ?? [])
+                  : (payload.data ?? []);
+              const identities = deriveModelIdentities(rawEntries, {
+                provider: machine.provider,
+                origin: "ssh",
+                originName: machine.host,
+              }).filter((identity) => identity.publishable);
+              modelIdentities = identities;
+              models = [...new Set(identities.map((identity) => identity.upstreamId))];
+              for (const identity of identities) {
+                if (identity.metadata.contextLength) {
+                  modelContextLengths.set(
+                    identity.upstreamId,
+                    identity.metadata.contextLength,
+                  );
                 }
               }
             }
           } catch {}
           if (probeStatus === 401 || probeStatus === 403) break;
           if (!models) await new Promise((r) => setTimeout(r, 500));
+        }
+        if (models && typeof child.exitCode === "number") {
+          models = undefined;
+          modelIdentities = [];
         }
         if (!models) {
           child.kill();
@@ -691,14 +707,18 @@ export function createHttpHandler(ctx: HttpContext) {
         toolLog(`ssh connect succeeded host=${machine.host} provider=${machine.provider} models=${models.join(",")}`);
         for (const model of models) {
           try {
+            const modelIdentity = (modelIdentities as any[]).find(
+              (identity) => identity.upstreamId === model,
+            );
             addCustomProviderModel({
-              name: `${model} (${machine.host})`,
+              name: `${modelIdentity?.displayName ?? model} (${machine.host})`,
               apiBase: sshInferenceUrl(machine, localPort),
               model,
               provider: machine.provider as
                 "openai" | "ollama" | "llamarack" | "llama.cpp",
               origin: "ssh",
               originName: machine.host,
+              modelIdentity,
               contextLength: modelContextLengths.get(model),
               ...(secretName && inferenceKey
                 ? {
