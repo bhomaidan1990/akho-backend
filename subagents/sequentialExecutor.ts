@@ -938,8 +938,9 @@ export class SequentialPlanExecutor {
         });
         let outcome: SubtaskRunOutcome;
         const fenceToken = { live: true };
-        const fence = () => fenceToken.live && !controller.signal.aborted && (leaseFence?.() ?? true);
-        this.currentFence = fence;
+        const attemptFence = () =>
+          fenceToken.live && !controller.signal.aborted && (leaseFence?.() ?? true);
+        this.currentFence = attemptFence;
         try {
           outcome = await this.runSubtask({
             envelope,
@@ -949,7 +950,7 @@ export class SequentialPlanExecutor {
               : prompt,
             attempt: record.attempt,
             attemptId: deriveRepairAttemptId(this.runId, id, record.attempt, record.repairTurns),
-            fence,
+            fence: attemptFence,
             repair: repairErrors ? { errors: repairErrors } : undefined,
             signal: controller.signal,
             onHeartbeat: () => this.leaseRenewals.get(id)?.(),
@@ -968,7 +969,6 @@ export class SequentialPlanExecutor {
           outcome = { result: failedResult, usage: { ...ZERO_USAGE } };
         } finally {
           fenceToken.live = false;
-          if (this.currentFence === fence) this.currentFence = undefined;
         }
         const outcomeAttempt = parseAttemptId(outcome.worker?.attemptId ?? (outcome.result as { attemptId?: string }).attemptId);
         if (outcomeAttempt && (outcomeAttempt.runId !== this.runId || outcomeAttempt.workerId !== id || outcomeAttempt.attempt !== record.attempt || outcomeAttempt.repairTurn !== record.repairTurns)) {
