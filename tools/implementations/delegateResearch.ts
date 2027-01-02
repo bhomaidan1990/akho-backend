@@ -2326,6 +2326,7 @@ async function delegatePlanImplInner(
     executeTool: createWorkerToolExecutor(extras),
     sessionId: extras.sessionId,
     runId,
+    journal,
     minContextTokens: workerMinContextTokens(extras.config),
     verifyEvidenceFile: async (relativePath) => {
       try {

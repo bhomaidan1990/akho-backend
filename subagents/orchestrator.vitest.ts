@@ -20,6 +20,7 @@ import {
 } from "./orchestrator";
 import { resolveModelOrigin } from "../internal/llm/modelOrigin";
 import { deriveAttemptId, deriveRepairAttemptId, parseWorkerRunSnapshot } from "../internal/subagents/workerResult";
+import { inferenceRequestContext } from "../internal/llm/localInference";
 
 type Turn =
   | { text: string }
@@ -2712,5 +2713,29 @@ describe("worker context isolation and measured queue", () => {
       .find((worker) => worker.workerId === "b" && worker.waitingReason);
     expect(queued?.waitingReason).toContain("32768 token slot");
     expect(queued?.fleet?.context?.queued).toBe(true);
+  });
+});
+
+describe("inference request correlation gap-I", () => {
+  it("journals request id from inference fetch context with run task attempt", async () => {
+    const dir = recordDir();
+    const journal = new WorkerJournal(dir);
+    const llm = {
+      title: "Fake", model: "fake-local", providerName: "llamarack", apiBase: "http://localhost:8888/v1", contextLength: 32768,
+      countTokens: (text: string) => Math.ceil(text.length / 4),
+      async *streamChat(): AsyncGenerator<unknown, unknown> {
+        inferenceRequestContext.getStore()?.onRequestId("req-gap-i");
+        inferenceRequestContext.getStore()?.onRequestId("req-gap-i");
+        yield { role: "assistant", content: "", toolCalls: [{ id: "c1", type: "function", function: { name: "submit_result", arguments: JSON.stringify(submitTurn.args) } }] };
+        return { role: "assistant", content: "" };
+      },
+    } as never;
+    const orchestrator = new SubagentOrchestrator({ llm, tools: [], executeTool: async () => "evidence", recordDir: dir, journal, runId: "run-gap-i" });
+    const snapshot = await orchestrator.startRun([{ workerId: "a", title: "A", prompt: "trace" }], { sessionId: "s", toolCallId: "t" });
+    const events = new WorkerJournal(dir).readAll().filter((e) => e.type === "inference_request");
+    expect(events).toHaveLength(1);
+    expect(events[0].runId).toBe(snapshot.runId);
+    expect(events[0].payload).toMatchObject({ taskId: "a", requestId: "req-gap-i", modelId: "fake-local", endpointId: "llamarack:http%3A%2F%2Flocalhost%3A8888%2Fv1" });
+    expect(events[0].attemptId).toBeTruthy();
   });
 });

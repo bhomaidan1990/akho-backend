@@ -1034,6 +1034,12 @@ export class SequentialPlanExecutor {
         record.status = "verifying";
         this.emit();
         const check = checkTypedWorkerResult(outcome.result, subtask, envelope);
+        if (check.ok && leaseFence && !leaseFence()) {
+          record.status = "unknown";
+          record.decisionReason = "Worker lease expired without heartbeat; outcome unknown, never completed.";
+          record.result = emptyWorkerResult("blocked", record.decisionReason, [record.decisionReason]);
+          break;
+        }
         if (check.ok) {
           if (outcome.worker) stampWorkerAttempt(outcome.worker, this.runId, record.attempt, envelope.attemptId);
           outcome.result = { ...outcome.result, artifacts: outcome.result.artifacts ?? [], tests: outcome.result.tests ?? [] };
@@ -1182,6 +1188,7 @@ export function createPhaseASubtaskRunner(deps: {
   executeTool: WorkerToolExecutor;
   verifyEvidenceFile?: (path: string) => Promise<number | undefined>;
   recordDir?: string;
+  journal?: WorkerJournal;
   sessionId?: string;
   runId?: string;
   minContextTokens?: number;
@@ -1212,6 +1219,7 @@ export function createPhaseASubtaskRunner(deps: {
       minContextTokens: deps.minContextTokens,
       runTimeoutMs: Math.max(1000, subtask.budget.timeSeconds * 1000),
       recordDir: deps.recordDir,
+      journal: deps.journal,
       attempt,
       attemptId,
       fence,
@@ -1451,16 +1459,33 @@ export class PlanExecutionService implements PlanActCaller {
     const latestWorker = new Map<string, Record<string, unknown>>();
     const latestResult = new Map<string, unknown>();
     const latestAttempt = new Map<string, number>();
+    const expectedExternal = new Map<string, string>();
     for (const event of events) {
-      if (event.type === "worker_state" && event.workerId && typeof event.payload.status === "string" && event.payload.status !== "settled")
-        latestStatus.set(event.workerId, event.payload.status);
+      if (event.type === "worker_state" && event.workerId && typeof event.payload.status === "string" && event.payload.status !== "settled") {
+        if (typeof event.payload.externalTaskId === "string") expectedExternal.set(event.workerId, event.payload.externalTaskId);
+        if (event.payload.status !== "completed" || latestStatus.get(event.workerId) !== "unknown")
+          latestStatus.set(event.workerId, event.payload.status);
+      }
+      if (event.type === "worker_result" && event.workerId) {
+        const result = event.payload.result as { status?: string; taskId?: string; attemptId?: string; provenance?: { source?: string; attemptId?: string; externalTaskId?: string } } | undefined;
+        const external = expectedExternal.get(event.workerId);
+        const base = deriveAttemptId(runId, event.workerId, event.attempt);
+        const attemptOk = !!event.attemptId && (event.attemptId === base || event.attemptId.startsWith(`${base}:repair:`));
+        if (attemptOk && result?.status === "completed" && result.taskId === event.workerId && result.attemptId === event.attemptId &&
+          result.provenance?.source === "local-swarm-mcp" && result.provenance.attemptId === event.attemptId &&
+          !!result.provenance.externalTaskId && event.payload.externalTaskId === result.provenance.externalTaskId &&
+          (!external || result.provenance.externalTaskId === external)) {
+          latestStatus.set(event.workerId, "completed");
+          latestResult.set(event.workerId, result);
+        }
+      }
       const workers = Array.isArray(event.payload.workers) ? event.payload.workers as Array<Record<string, unknown>> : [];
       for (const w of workers) {
         if (typeof w.workerId !== "string" || typeof w.status !== "string") continue;
         const result = w.result as { status?: string; taskId?: string; attemptId?: string; provenance?: { attemptId?: string; externalTaskId?: string } } | undefined;
         const expectedAttemptId = typeof w.attemptId === "string" ? w.attemptId : deriveAttemptId(runId, w.workerId, typeof w.attempt === "number" ? w.attempt : 1);
         const verified = result?.status === "completed" && result.taskId === w.workerId && result.attemptId === expectedAttemptId &&
-          (!result.provenance || (result.provenance.attemptId === expectedAttemptId && !!result.provenance.externalTaskId));
+          (!result.provenance || (result.provenance.attemptId === expectedAttemptId && !!result.provenance.externalTaskId && (!expectedExternal.get(w.workerId) || result.provenance.externalTaskId === expectedExternal.get(w.workerId))));
         latestWorker.set(w.workerId, w);
         latestStatus.set(w.workerId, w.status === "completed" && !verified ? "unknown" : w.status);
         if (w.result) latestResult.set(w.workerId, w.result);

@@ -1204,6 +1204,22 @@ describe("PlanExecutionService gap-H", () => {
     const openSnap = new PlanExecutionService({ journal: openJournal }).snapshot("run-open");
     expect(openSnap?.settled).toBe(false);
     expect(openSnap?.records[0]).toMatchObject({ id: "a", objective: "Trace routing", status: "unknown" });
+    const dir3 = fs.mkdtempSync(path.join(os.tmpdir(), "plan-exec-recovery-"));
+    dirs.push(dir3);
+    const recovery = new WorkerJournal(dir3);
+    recovery.recordPlanVersion({ runId: "run-recovery", attempt: 1, planVersion: 1, planHash: "h", subtaskIds: ["a", "b", "c"], plan: planInput() as never });
+    const repairAttemptId = "attempt:run-recovery:a:1:repair:1";
+    const workerEvent = (status: string, attemptId: string, result?: unknown) => recovery.append({
+      runId: "run-recovery", workerId: "a", attemptId, attempt: 1, type: "worker_state",
+      payload: { workers: [{ workerId: "a", attemptId, attempt: 1, status, result }] },
+    });
+    workerEvent("unknown", repairAttemptId);
+    workerEvent("completed", repairAttemptId, { ...goodResult(), taskId: "a", attemptId: "attempt:run-recovery:a:1", provenance: { source: "local-swarm-mcp", kind: "summarization", attemptId: "attempt:run-recovery:a:1", externalTaskId: "ext-stale" } });
+    expect(new PlanExecutionService({ journal: recovery }).snapshot("run-recovery")?.records[0].status).toBe("unknown");
+    workerEvent("completed", repairAttemptId, { ...goodResult(), taskId: "a", attemptId: repairAttemptId, provenance: { source: "local-swarm-mcp", kind: "summarization", attemptId: repairAttemptId, externalTaskId: "ext-1" } });
+    const recovered = new PlanExecutionService({ journal: recovery }).snapshot("run-recovery");
+    expect(recovered?.records[0].status).toBe("completed");
+    expect(recovered?.records[0].result?.attemptId).toBe(repairAttemptId);
   });
 
   it("plan version change under same idempotency key conflicts, disconnect snapshot authoritative", async () => {

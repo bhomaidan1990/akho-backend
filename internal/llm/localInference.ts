@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 export const LLAMARACK_SECRET_NAME = "LLAMARACK_INFERENCE_API_KEY";
 export const LLAMARACK_SECRET_REF = `\${{ secrets.${LLAMARACK_SECRET_NAME} }}`;
 export const DEFAULT_LLAMARACK_API_BASE = "http://llamarack:8000/v1";
@@ -139,4 +140,58 @@ export function normalizeEndpointApiBase(value: string): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+export function extractInferenceRequestId(input: {
+  headers?: Record<string, string | string[] | undefined> | { get(name: string): string | null };
+  body?: unknown;
+}): string | undefined {
+  const clean = (value: unknown): string | undefined => {
+    const text = Array.isArray(value) ? value[0] : value;
+    return typeof text === "string" && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/.test(text.trim())
+      ? text.trim()
+      : undefined;
+  };
+  const headers = input.headers;
+  if (headers && typeof (headers as { get?: unknown }).get === "function") {
+    const get = (headers as { get(name: string): string | null }).get.bind(headers);
+    const found = clean(get("x-request-id") ?? get("x-llamarack-request-id") ?? get("request-id"));
+    if (found) return found;
+  } else if (headers) {
+    const record = headers as Record<string, string | string[] | undefined>;
+    for (const [name, value] of Object.entries(record)) {
+      if (["x-request-id", "x-llamarack-request-id", "request-id"].includes(name.toLowerCase())) {
+        const found = clean(value);
+        if (found) return found;
+      }
+    }
+  }
+  if (input.body && typeof input.body === "object") {
+    const body = input.body as Record<string, unknown>;
+    return clean(body.requestId) ?? clean(body.request_id);
+  }
+  return undefined;
+}
+
+export interface InferenceRequestStore {
+  onRequestId: (requestId: string) => void;
+  seen?: Set<string>;
+  headerSeen?: boolean;
+}
+export const inferenceRequestContext = new AsyncLocalStorage<InferenceRequestStore>();
+export function noteInferenceRequestId(requestId: string | undefined, source: "header" | "body" = "body"): void {
+  const id = requestId?.trim();
+  if (!id || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/.test(id)) return;
+  const store = inferenceRequestContext.getStore();
+  if (!store) return;
+  store.seen ??= new Set();
+  if (source === "body" && store.headerSeen) return;
+  if (store.seen.has(id)) return;
+  store.seen.add(id);
+  if (source === "header") store.headerSeen = true;
+  store.onRequestId(id);
+}
+export function resetInferenceRequestTurn(): void {
+  const store = inferenceRequestContext.getStore();
+  if (store) { store.seen = new Set(); store.headerSeen = false; }
 }

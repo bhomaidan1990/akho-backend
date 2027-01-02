@@ -419,11 +419,11 @@ export class AsyncRunRegistry {
       .map((worker) => {
         const before = previous.get(worker.workerId);
         if (before && TERMINAL_WORKER_STATUSES.has(before.status)) return before;
+        const attemptId = worker.attemptId ?? deriveAttemptId(snapshot.runId, worker.workerId, entry.ref.attempt);
         const parsed = parseAttemptId(worker.attemptId);
         if ((worker.attemptId && !parsed) || (parsed && (parsed.runId !== snapshot.runId || parsed.workerId !== worker.workerId || parsed.attempt !== entry.ref.attempt))) {
           return before ?? stampWorkerAttempt({ ...structuredClone(worker), status: "unknown" as never, result: emptyWorkerResult("blocked", "Stale worker result rejected; outcome unknown, never completed.", ["Stale worker result rejected; outcome unknown."]) }, snapshot.runId, entry.ref.attempt);
         }
-        const attemptId = worker.attemptId ?? deriveAttemptId(snapshot.runId, worker.workerId, entry.ref.attempt);
         const verified = worker.result?.status === "completed" && worker.result.taskId === worker.workerId &&
           worker.result.attemptId === attemptId && worker.result.provenance?.source === "local-swarm-mcp" &&
           worker.result.provenance.attemptId === attemptId && !!worker.result.provenance.externalTaskId;

@@ -79,7 +79,8 @@ export type WorkerEventType =
   | "workspace_state"
   | "checkpoint"
   | "dispatch_claim"
-  | "dispatch_claim_resolved";
+  | "dispatch_claim_resolved"
+  | "inference_request";
 
 export interface WorkerEvent {
   v: typeof WORKER_JOURNAL_SCHEMA_VERSION;
@@ -768,6 +769,36 @@ export class WorkerJournal {
    * version, originating check ids, decision reason, and approval
    * reasons, so the replan is replayable after restart.
    */
+  recordInferenceRequest(input: {
+    runId: string;
+    taskId: string;
+    attemptId: string;
+    attempt: number;
+    requestId?: string;
+    endpointId?: string;
+    modelId?: string;
+  }): WorkerEvent | undefined {
+    const requestId = input.requestId?.trim();
+    if (!requestId || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/.test(requestId)) return undefined;
+    const result = this.appendIfAbsent({
+      runId: input.runId,
+      workerId: input.taskId,
+      attemptId: input.attemptId,
+      attempt: input.attempt,
+      type: "inference_request",
+      payload: {
+        taskId: input.taskId,
+        requestId,
+        ...(input.endpointId ? { endpointId: input.endpointId } : {}),
+        ...(input.modelId ? { modelId: input.modelId } : {}),
+      },
+    }, (events) => events.some((event) =>
+      event.type === "inference_request" && event.runId === input.runId &&
+      event.workerId === input.taskId && event.attemptId === input.attemptId &&
+      event.payload.requestId === requestId));
+    return result.appended ? result.event : undefined;
+  }
+
   recordPlanVersion(input: {
     runId: string;
     attempt?: number;
@@ -1466,7 +1497,7 @@ export function reconcileJournal(journal: WorkerJournal): ReconciledRun[] {
     ReconciledRun & { checkpoint?: unknown; checkpointEventSeq?: number }
   >();
   for (const event of events) {
-    if (event.type === "dispatch_claim" || event.type === "dispatch_claim_resolved") continue;
+    if (event.type === "dispatch_claim" || event.type === "dispatch_claim_resolved" || event.type === "inference_request") continue;
     const key = `${event.runId}:${event.attempt}`;
     let run = runs.get(key);
     if (!run) {
@@ -1644,6 +1675,18 @@ export function reconcileJournal(journal: WorkerJournal): ReconciledRun[] {
             });
           }
         }
+      }
+    } else if (event.type === "worker_result") {
+      const existing = event.workerId ? run.workers.find((w) => w.workerId === event.workerId) : undefined;
+      const baseAttemptId = deriveAttemptId(event.runId, event.workerId!, event.attempt);
+      if (existing && event.payload.accepted === true && event.payload.status === "completed" &&
+          event.payload.provenance === "local-swarm-mcp" &&
+          typeof event.payload.externalTaskId === "string" && event.payload.externalTaskId &&
+          typeof event.payload.resultText === "string" && event.payload.resultText.trim() &&
+          event.payload.attemptId === event.attemptId &&
+          (event.attemptId === baseAttemptId || event.attemptId?.startsWith(`${baseAttemptId}:repair:`))) {
+        existing.status = "completed";
+        existing.attemptId = event.attemptId;
       }
     } else if (event.type === "checkpoint") {
       run.checkpoint = event.payload.checkpoint;

@@ -913,6 +913,7 @@ async function delegateWritePlanImpl(
     executeTool: createWorkerToolExecutor(extras),
     sessionId: extras.sessionId,
     runId,
+    journal,
   });
   const result = await executeWritePlanSequentially({
     plan: validation.plan,
