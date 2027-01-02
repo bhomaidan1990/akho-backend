@@ -704,7 +704,7 @@ describe("MemoryStore", () => {
       },
       { ide } as ToolExtras,
     );
-    const output = result.map(({ content }) => content).join("\\n");
+    const output = result.map(({ content }) => content).join("\n");
     expect(embed).toHaveBeenCalledWith([
       query,
       "The legacy authentication adapter remains for account migration audits",
