@@ -42,24 +42,44 @@ The generator uses non-merge commit subjects as query proxies and the files chan
 
 Commit subjects are only a reproducible proxy for developer requests. For a stronger benchmark, add anonymized real developer prompts and manually reviewed expectedPaths; keep both query sources in the same JSONL format.
 
-### 2. Capture both retrieval outcomes
+### 2. Capture the retrieval arms
 
-For every query, run the same repository revision, FTS index, embedding index/model, candidate pool settings, and final K twice: once with the legacy FTS/embedding ordering and once with listwise selection enabled. Fill baselinePaths and selectedPaths with the ordered file paths in each final context. Do not mix model versions, repository revisions, or indexing configurations within one comparison.
+Keep repository revisions, workspace/index state, model, task prompt, tool availability, decoding settings, worker context budget and acceptance tests identical across arms.
 
-For downstream coding quality, run the same coding model and task instructions against each context variant under the same decoding settings. Record whether the task's acceptance tests pass in baselineTaskSuccess and listwiseTaskSuccess. The evaluator compares downstream success only for tasks with both outcomes recorded; unpaired results are excluded from both rates. Omit these fields when the task was not executed.
+The primary comparison for the XERJ adoption programme is:
 
-A complete record looks like this:
+1. `baselinePaths`: the files delivered by the legacy/current Akho context/retrieval path (the same baseline arm used for the legacy-versus-listwise comparison).
+2. `prefetchPaths`: the evidence delivered by the existing Akho retrieval path when prepared from the bounded task packet before the first worker turn.
+
+Capture an optional third arm in `xerjPaths` only when XERJ can be run locally against the same pinned corpus without changing Akho's default architecture. Do not treat listwise selection as a substitute for the prefetch arm: `selectedPaths` continues to represent the separate legacy-versus-listwise experiment.
+
+For every arm, record ordered paths from the actual context seen by the worker, not merely raw search candidates. Record `baselineTaskSuccess` and `prefetchTaskSuccess` (and `xerjTaskSuccess` when applicable) only after running the same coding model and acceptance tests. Optional paired cost objects are `baselineMetrics`, `prefetchMetrics` and `xerjMetrics`; each accepts `inputTokens`, `outputTokens`, `toolTurns`, `latencyMs` and `billedUsd`. Missing outcomes remain missing and are excluded from paired calculations, never treated as zero.
+
+A complete primary-arm record looks like this:
 
 ```json
 {
-  "commit": "abc123",
-  "query": "where is the parser?",
+  "commit": "<40-character-repository-commit>",
+  "query": "where is worker lease recovery implemented?",
   "taskType": "bugfix",
-  "expectedPaths": ["src/parser.ts"],
-  "baselinePaths": ["src/index.ts", "src/parser.ts"],
-  "selectedPaths": ["src/parser.ts", "src/index.ts"],
+  "expectedPaths": ["subagents/lease.ts"],
+  "baselinePaths": ["subagents/registry.ts", "subagents/lease.ts"],
+  "selectedPaths": ["subagents/lease.ts", "subagents/registry.ts"],
+  "prefetchPaths": ["subagents/lease.ts", "subagents/lease.vitest.ts"],
   "baselineTaskSuccess": true,
-  "listwiseTaskSuccess": true
+  "prefetchTaskSuccess": true,
+  "baselineMetrics": {
+    "inputTokens": 4200,
+    "outputTokens": 650,
+    "toolTurns": 8,
+    "latencyMs": 14200
+  },
+  "prefetchMetrics": {
+    "inputTokens": 3700,
+    "outputTokens": 640,
+    "toolTurns": 5,
+    "latencyMs": 12800
+  }
 }
 ```
 
@@ -71,6 +91,6 @@ Run the evaluator from the repository root:
 node backend/context/retrieval/benchmark/evaluate.mjs /tmp/retrieval-cases.jsonl 15
 ```
 
-It reports Hit@K, micro Recall@K, and MRR@K overall and by taskType. If paired downstream outcomes are present, it also reports task-success rates for legacy and listwise context. Hit@K is the number of queries with at least one expected path in the first K results; Recall@K is the total number of expected paths found divided by the total number of expected paths; MRR@K averages the reciprocal rank of the first expected path, using zero for misses.
+It reports the existing legacy-versus-listwise metrics plus separate current-Akho-versus-prefetch and optional current-Akho-versus-XERJ comparisons when `prefetchPaths` or `xerjPaths` are present. Retrieval metrics are shown overall and by taskType; task-success outcomes and operational cost metrics are paired independently. Each arm's baseline and candidate metric objects must both contain a metric for that task before it is included. Missing observations are never treated as zero. Negative operational deltas mean the candidate used fewer tokens/turns or less time/cost. Hit@K is the number of queries with at least one expected path in the first K results; Recall@K is the total number of expected paths found divided by the total number of expected paths; MRR@K averages the reciprocal rank of the first expected path, using zero for misses. K applies to the raw ranked list, so duplicate entries consume ranks and are counted once for recall; a leading `./` on a path is ignored. Malformed records, including prefetch or XERJ success/metrics without their paths arm, are rejected instead of scored.
 
 Keep the generated JSONL, pinned base/target SHAs, model identifiers, embedding/index configuration, and benchmark report together. The original 120-query aggregate in the PR description is an initial experiment, not a result independently reproduced by this evaluator; rerun the procedure above before using it as a release-quality claim.
