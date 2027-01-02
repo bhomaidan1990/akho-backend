@@ -25,7 +25,7 @@ export function sshInferenceProvider(
     .trim()
     .toLowerCase();
   if (!raw) return "llamarack";
-  if (legacySaved && (raw === "openai" || raw === "openai-compatible")) return "llamarack";
+  if (raw === "openai" || raw === "openai-compatible") return "llamarack";
   if (raw === "llamacpp") return "llama.cpp";
   if (raw === "llamarack" || raw === "llama.cpp" || raw === "ollama") {
     return raw;
