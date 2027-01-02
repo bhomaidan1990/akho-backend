@@ -113,6 +113,20 @@ export class ReverseMessageIde {
       return this.ide.writeFile(data.path, data.contents);
     });
 
+    this.on("writeManagedPlanFile", (data) => {
+      if (!this.ide.writeManagedPlanFile) {
+        throw new Error("writeManagedPlanFile is not available on this IDE");
+      }
+      return this.ide.writeManagedPlanFile(data.path, data.contents);
+    });
+
+    this.on("deleteManagedPlanFile", (data) => {
+      if (!this.ide.deleteManagedPlanFile) {
+        throw new Error("deleteManagedPlanFile is not available on this IDE");
+      }
+      return this.ide.deleteManagedPlanFile(data.path);
+    });
+
     this.on("fileExists", (data) => {
       return this.ide.fileExists(data.filepath);
     });

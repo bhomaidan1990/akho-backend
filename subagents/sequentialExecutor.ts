@@ -4,6 +4,7 @@ import {
   DecompositionPlan,
   DecompositionSubtask,
   DEFAULT_DECOMPOSITION_LIMITS,
+  DecompositionValidationOptions,
   validateDecompositionPlan,
 } from "../internal/subagents/decompositionPlan";
 import {
@@ -24,6 +25,7 @@ import {
 } from "../internal/subagents/repairReplan";
 import {
   deriveRepairAttemptId,
+  parseAttemptId,
   emptyWorkerResult,
   stampWorkerAttempt,
   WorkerResult,
@@ -918,6 +920,9 @@ export class SequentialPlanExecutor {
           ? this.repairSubtask(effective)
           : effective;
         let outcome: SubtaskRunOutcome;
+        const fenceToken = { live: true };
+        const fence = () => fenceToken.live && !controller.signal.aborted;
+        this.currentFence = fence;
         try {
           outcome = await this.runSubtask({
             subtask: attemptSubtask,
@@ -943,6 +948,13 @@ export class SequentialPlanExecutor {
             ),
             usage: { ...ZERO_USAGE },
           };
+        } finally {
+          fenceToken.live = false;
+          if (this.currentFence === fence) this.currentFence = undefined;
+        }
+        const outcomeAttempt = parseAttemptId(outcome.worker?.attemptId ?? (outcome.result as { attemptId?: string }).attemptId);
+        if (outcomeAttempt && (outcomeAttempt.runId !== this.runId || outcomeAttempt.workerId !== id || outcomeAttempt.attempt !== record.attempt || outcomeAttempt.repairTurn !== record.repairTurns)) {
+          outcome = { ...outcome, worker: undefined, result: emptyWorkerResult("blocked", "Stale worker result rejected: attempt identity does not match the current fenced attempt; outcome unknown, never completed.", ["Stale worker result rejected; outcome unknown."]) };
         }
         record.usage = {
           contextTokens:
@@ -1059,6 +1071,7 @@ export async function executeSequentialPlan(args: {
   planInput: unknown;
   runSubtask: SubtaskRunner;
   limits?: DecompositionBudgetLimits;
+  validationOptions?: DecompositionValidationOptions;
   onState?: (records: SubtaskExecutionRecord[]) => void;
   parentSignal?: AbortSignal;
   onExecutor?: (executor: SequentialPlanExecutor) => void;
@@ -1066,6 +1079,7 @@ export async function executeSequentialPlan(args: {
   initialRepairHistory?: RepairHistoryEntry[];
   onRepairHistory?: (entry: RepairHistoryEntry) => void;
   admission?: AdmissionOptions;
+  runId?: string;
 }): Promise<SequentialExecutionResult> {
   if (!args.enabled) {
     return {
@@ -1077,7 +1091,11 @@ export async function executeSequentialPlan(args: {
       repairHistory: [],
     };
   }
-  const validation = validateDecompositionPlan(args.planInput, args.limits);
+  const validation = validateDecompositionPlan(
+    args.planInput,
+    args.limits,
+    args.validationOptions,
+  );
   if (!validation.ok) {
     return {
       mode: "single-agent",
@@ -1097,6 +1115,7 @@ export async function executeSequentialPlan(args: {
     initialRepairHistory: args.initialRepairHistory,
     onRepairHistory: args.onRepairHistory,
     admission: args.admission,
+    runId: args.runId,
   });
   args.onExecutor?.(executor);
   const synthesis = await executor.run(args.parentSignal);

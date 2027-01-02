@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 
 import { isContextGrowthSource } from "../engine/IpcMessenger.ts";
 import { DEFAULT_REQUEST_TIMEOUT_MS } from "../ipc/envelope.ts";
-import { sshEndpoint, validateSsh } from "./ollamaSsh.ts";
+import { sshEndpoint, validateSsh } from "./inferenceSsh.ts";
 import type { ProviderSettingsEntry } from "./providerSettings.ts";
 
 type Growth = Parameters<NonNullable<IDE["requestContextGrowth"]>>[0];

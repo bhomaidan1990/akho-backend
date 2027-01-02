@@ -24,6 +24,15 @@ describe("sessionLog", () => {
     spy.mockRestore();
   });
 
+  it("dedupes JSON log lines regardless of key order", () => {
+    const merged = mergeLogLines([[
+      JSON.stringify({ ts: "2027-01-01T10:00:00.000Z", event: "fleet.probe", detail: { machine: "Local", models: 2 } }),
+      JSON.stringify({ detail: { models: 2, machine: "Local" }, event: "fleet.probe", ts: "2027-01-01T10:00:05.000Z" }),
+    ]]);
+    expect(merged.split(String.fromCharCode(10))).toHaveLength(1);
+    expect(merged).toContain("repeatCount");
+  });
+
   it("summarizes tool lists and budgets instead of logging them in full", () => {
     const tools = Array.from({ length: 32 }, (_, i) => `tool_${i}`);
     const line = appendSessionLog(
@@ -101,9 +110,42 @@ describe("sessionLog", () => {
     expect(lines[1]).toContain("first 2027-01-01T10:00:01.000Z");
     expect(lines[1]).toContain("last 2027-01-01T10:00:02.000Z");
     expect(lines[2]).toContain("third");
-    const gate = JSON.parse(lines[3]);
-    expect(gate.repeatCount).toBeUndefined();
+    const gate = JSON.parse(lines[0]);
+    expect(gate.repeatCount).toBe(2);
+    expect(gate.firstTs).toBe("2027-01-01T10:00:00.000Z");
+    expect(gate.lastTs).toBe("2027-01-01T10:00:04.000Z");
     expect(merged.match(/ssh status served/g)).toHaveLength(1);
+    expect(merged.match(/decomposition\.auto\.gate/g)).toHaveLength(1);
+  });
+
+  it("collapses identical errors across sessions with count and session count", () => {
+    const record = (ts: string, sessionId: string) =>
+      JSON.stringify({
+        ts,
+        event: "decomposition.plan.invalid",
+        sessionId,
+        detail: {
+          subtasks: 1,
+          errors: ["plan needs at least 2 subtasks"],
+        },
+      });
+    const merged = mergeLogLines([
+      [
+        record("2027-01-01T19:49:00.000Z", "s1"),
+        "2027-01-01T19:50:00.000Z INFO [Backend] other",
+        record("2027-01-01T19:51:49.000Z", "s2"),
+        record("2027-01-01T19:51:53.000Z", "s3"),
+      ],
+    ]);
+    const lines = merged.split("\n");
+    expect(lines).toHaveLength(2);
+    const parsed = JSON.parse(lines[0]);
+    expect(parsed.event).toBe("decomposition.plan.invalid");
+    expect(parsed.repeatCount).toBe(3);
+    expect(parsed.sessionCount).toBe(3);
+    expect(parsed.firstTs).toBe("2027-01-01T19:49:00.000Z");
+    expect(parsed.lastTs).toBe("2027-01-01T19:51:53.000Z");
+    expect(lines[1]).toContain("other");
   });
 
   it("collapses adjacent identical JSON records with count and bounds", () => {

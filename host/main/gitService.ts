@@ -4,6 +4,7 @@ import { isAbsolute, join, normalize, sep } from "node:path";
 import { readAuthorizedBytes } from "../security/safeFs.ts";
 import {
   createWorkspaceFsPolicy,
+  isManagedPlanRelativePath,
   type WorkspaceFsPolicy,
 } from "../security/workspaceFsPolicy.ts";
 
@@ -398,9 +399,17 @@ async function gitState(cwd: string): Promise<GitState> {
   const parsed = parsePorcelain(status.stdout);
   const staged = parseNumstat(stagedStats.stdout);
   const work = parseNumstat(workStats.stdout);
-  const truncated = parsed.files.length > MAX_FILES;
+  const visibleFiles = parsed.files.filter(
+    (file) =>
+      !(
+        file.index === "?" &&
+        file.worktree === "?" &&
+        isManagedPlanRelativePath(file.path)
+      ),
+  );
+  const truncated = visibleFiles.length > MAX_FILES;
   const protectedBranch = await isProtectedBranch(cwd, parsed.branch);
-  const files = parsed.files.slice(0, MAX_FILES).map((file) => {
+  const files = visibleFiles.slice(0, MAX_FILES).map((file) => {
     const counts = staged.get(file.path) ?? work.get(file.path);
     return counts
       ? { ...file, additions: counts[0], deletions: counts[1] }
@@ -510,6 +519,7 @@ export async function handleGitRequest(
       return fail("Invalid git request");
     }
     const fsPolicy = createWorkspaceFsPolicy({
+      actor: "human",
       workspaceRoot: cwd,
       denySegments: ["node_modules"],
     });
