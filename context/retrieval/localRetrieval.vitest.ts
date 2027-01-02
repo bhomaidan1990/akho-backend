@@ -206,13 +206,14 @@ it("does not search pinned repositories through an explicit directory filter", a
       ],
     },
   };
-  const subprocess = vi.spyOn(options.ide, "subprocess");
+  const inspectPinnedReferenceRepository = vi.fn();
+  Object.assign(options.ide, { inspectPinnedReferenceRepository });
   await retrieveContextItemsFromEmbeddings(
     options,
     { useReranking: false, nFinal: 4 },
     folder,
   );
-  expect(subprocess).not.toHaveBeenCalled();
+  expect(inspectPinnedReferenceRepository).not.toHaveBeenCalled();
 });
 
 it("isolates reference FTS tags and same-relative-path repositories, including moved files", async () => {
@@ -340,13 +341,17 @@ it("returns indexed pinned evidence when the active workspace has no hits", asyn
       ],
     },
   };
-  vi.spyOn(options.ide, "subprocess").mockImplementation(async (command) => {
-    if (command.includes("--show-toplevel")) return [localPath, ""];
-    if (command.endsWith("rev-parse HEAD")) return [commit, ""];
-    if (command.includes("remote get-url")) return [repositoryUrl, ""];
-    if (command.includes("status --porcelain")) return ["", ""];
-    if (command.includes("branch --show-current")) return ["main", ""];
-    return ["", "unexpected command"];
+  const inspectPinnedReferenceRepository = vi.fn(async () => ({
+    rootPath: localPath,
+    commit,
+    origin: repositoryUrl,
+    status: "",
+    branch: "main",
+  }));
+  const searchPinnedReferenceRepository = vi.fn(async () => "");
+  Object.assign(options.ide, {
+    inspectPinnedReferenceRepository,
+    searchPinnedReferenceRepository,
   });
   const liveSearch = vi
     .spyOn(options.ide, "getSearchResults")
@@ -372,6 +377,8 @@ it("returns indexed pinned evidence when the active workspace has no hits", asyn
     undefined,
   );
   expect(liveSearch.mock.calls.every(([, , directory]) => directory !== indexDirectory)).toBe(true);
+  expect(searchPinnedReferenceRepository).not.toHaveBeenCalled();
+  expect(inspectPinnedReferenceRepository).toHaveBeenCalledTimes(1);
 });
 
 it("abstains from stale pinned references rather than serving an old commit index", async () => {
@@ -393,16 +400,14 @@ it("abstains from stale pinned references rather than serving an old commit inde
       ],
     },
   };
-  const subprocess = vi.spyOn(options.ide, "subprocess").mockImplementation(
-    async (command) => {
-      if (command.includes("--show-toplevel")) return [localPath, ""];
-      if (command.endsWith("rev-parse HEAD")) return ["1".repeat(40), ""];
-      if (command.includes("remote get-url")) return [repositoryUrl, ""];
-      if (command.includes("status --porcelain")) return ["", ""];
-      if (command.includes("branch --show-current")) return ["main", ""];
-      return ["", "unexpected command"];
-    },
-  );
+  const inspectPinnedReferenceRepository = vi.fn(async () => ({
+    rootPath: localPath,
+    commit: "1".repeat(40),
+    origin: repositoryUrl,
+    status: "",
+    branch: "main",
+  }));
+  Object.assign(options.ide, { inspectPinnedReferenceRepository });
   const result = await retrieveContextItemsFromEmbeddings(
     options,
     { useReranking: false, nFinal: 8 },
@@ -412,7 +417,7 @@ it("abstains from stale pinned references rather than serving an old commit inde
     item.name.includes("Pinned repositories not searched"),
   );
   expect(abstention?.content).toContain("Stale library: wrong_commit");
-  expect(subprocess).toHaveBeenCalledTimes(5);
+  expect(inspectPinnedReferenceRepository).toHaveBeenCalledTimes(1);
   expect(result.some((item) => item.content.includes("reference: Stale library"))).toBe(false);
 });
 
