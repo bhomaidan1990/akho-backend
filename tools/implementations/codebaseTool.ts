@@ -1,5 +1,8 @@
 import { ToolImpl } from ".";
 import { retrieveContextItemsFromEmbeddings } from "../../context/retrieval/retrieval";
+import { registerTaskEvidenceRetriever } from "../../context/retrieval/taskEvidence.js";
+
+registerTaskEvidenceRetriever(retrieveContextItemsFromEmbeddings);
 import { getOptionalStringArg, getStringArg } from "../parseArgs";
 import { resolveInputPath } from "../../util/pathResolver";
 

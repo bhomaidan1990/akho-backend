@@ -468,6 +468,7 @@ export class NodeIde extends FileSystemIde {
     }
     return this.ripgrep([
       "-i",
+      "-n",
       "--path-separator",
       "/",
       "--ignore-file",

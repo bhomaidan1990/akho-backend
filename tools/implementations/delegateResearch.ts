@@ -65,6 +65,7 @@ import {
   planActCaller,
   PhaseASubtaskModelAssignment,
 } from "../../subagents/sequentialExecutor";
+import { prefetchTaskEvidence } from "../../context/retrieval/taskEvidence.js";
 import { reconcileJournal, WorkerJournal } from "../../subagents/journal";
 import {
   createLocalDelegationSubtaskRunner,
@@ -2357,7 +2358,7 @@ async function delegatePlanImplInner(
     },
   });
 
-  const runner = createLocalDelegationSubtaskRunner({
+  const delegatedRunner = createLocalDelegationSubtaskRunner({
     nativeRunner,
     resolveCallTool: resolveLocalSwarmCallTool,
     resolveEndpoint: (kind, endpointId) =>
@@ -2367,6 +2368,28 @@ async function delegatePlanImplInner(
     sessionId: extras.sessionId,
     minContextTokens: workerMinContextTokens(extras.config),
   });
+  const runner = async (args: Parameters<typeof delegatedRunner>[0]) => {
+    const prompt = await prefetchTaskEvidence(
+      {
+        config: extras.config,
+        embeddingsProvider: extras.config.selectedModelByRole.embed,
+        reranker: extras.config.selectedModelByRole.rerank,
+        llm: extras.llm,
+        ide: extras.ide,
+        fetch: extras.fetch,
+      },
+      args.prompt,
+      args.subtask.budget.contextTokens,
+      undefined,
+      [
+        args.subtask.objective,
+        args.subtask.context ?? "",
+        ...(args.subtask.files ?? []),
+        ...args.subtask.acceptanceCriteria,
+      ].join("\n"),
+    );
+    return delegatedRunner({ ...args, prompt });
+  };
   appendSessionLog(
     "decomposition.plan.dispatch",
     {
