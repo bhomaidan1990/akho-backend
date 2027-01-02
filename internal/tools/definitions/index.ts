@@ -57,3 +57,5 @@ export {
   browserRunJavaScriptTool,
   browserWaitTool,
 } from "./browser";
+
+export { agentReachResearchTool } from "./agentReach";
