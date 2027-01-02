@@ -1318,16 +1318,23 @@ export class PlanExecutionService implements PlanActCaller {
     if (existingRunId && this.runs.has(existingRunId)) {
       return { runId: existingRunId, duplicate: true, promise: this.runs.get(existingRunId)!.promise };
     }
-    const claimEvent = {
-      runId: args.runId,
-      attempt: 1,
-      type: "dispatch_claim" as const,
-      payload: { idempotencyKey: args.idempotencyKey, planExecution: true, planVersion, runRef: args.runId },
-    };
-    const isClaim = (event: { type: string; payload: Record<string, unknown> }) =>
-      event.type === "dispatch_claim" && event.payload.idempotencyKey === args.idempotencyKey && event.payload.planExecution === true;
-    const claimResult = this.deps.journal?.appendIfAbsent(claimEvent, (events) => events.some(isClaim));
-    const claim = claimResult && !claimResult.appended ? claimResult.events.find(isClaim) : undefined;
+    const validation = validateDecompositionPlan(args.planInput, args.limits, args.validationOptions);
+    if (!validation.ok) {
+      const promise = executeSequentialPlan({ enabled: true, planInput: args.planInput, runSubtask: args.runSubtask, admission: args.admission, limits: args.limits, validationOptions: args.validationOptions, parentSignal: args.parentSignal, runId: args.runId, planVersion, onRepairHistory: args.onRepairHistory, onState: args.onState });
+      return { runId: args.runId, duplicate: false, promise };
+    }
+    const blockingClaim = (events: ReturnType<WorkerJournal["readAll"]>) => events.find((event) => {
+      if (event.type !== "dispatch_claim" || event.payload.idempotencyKey !== args.idempotencyKey || event.payload.planExecution !== true) return false;
+      const runEvents = events.filter((e) => e.runId === event.runId);
+      if (runEvents.some((e) => e.type === "dispatch_claim_resolved" && e.payload.idempotencyKey === args.idempotencyKey && e.payload.resolution === "journal-failed-before-dispatch")) return false;
+      const claimedAt = typeof event.payload.claimedAt === "number" ? event.payload.claimedAt : event.ts;
+      const dispatched = runEvents.some((e) => e.type === "plan_version" || e.type === "worker_state" || e.type === "worker_result");
+      return dispatched || Date.now() - claimedAt < 60_000;
+    });
+    const claimResult = this.deps.journal?.appendIfAbsent(
+      { runId: args.runId, attempt: 1, type: "dispatch_claim", payload: { idempotencyKey: args.idempotencyKey, planExecution: true, planVersion, runRef: args.runId, claimedAt: Date.now() } },
+      (events) => !!blockingClaim(events));
+    const claim = claimResult && !claimResult.appended ? blockingClaim(claimResult.events) : undefined;
     if (claim) {
       const snapshot = this.restoredSnapshot(claim.runId, planVersion);
       const promise = Promise.resolve<SequentialExecutionResult>({
@@ -1341,56 +1348,65 @@ export class PlanExecutionService implements PlanActCaller {
       this.byKey.set(args.idempotencyKey, claim.runId);
       return { runId: claim.runId, duplicate: true, promise };
     }
-    const validation = validateDecompositionPlan(args.planInput, args.limits, args.validationOptions);
-    if (validation.ok) {
+    const resolveClaim = (resolution: string) => {
+      try { this.deps.journal?.append({ runId: args.runId, attempt: 1, type: "dispatch_claim_resolved", payload: { idempotencyKey: args.idempotencyKey, planExecution: true, resolution } }); } catch { /* stale claim-only recovery covers journal outage */ }
+    };
+    try {
       this.deps.journal?.recordPlanVersion({
-        runId: args.runId,
-        attempt: 1,
-        planVersion,
-        planHash: validation.planHash,
-        subtaskIds: validation.plan.subtasks.map((t) => t.id),
-        plan: validation.plan,
+        runId: args.runId, attempt: 1, planVersion, planHash: validation.planHash,
+        subtaskIds: validation.plan.subtasks.map((t) => t.id), plan: validation.plan,
       });
+    } catch (error) {
+      resolveClaim("journal-failed-before-dispatch");
+      throw error;
     }
     const initialRepairHistory = (this.deps.journal?.readAll() ?? [])
       .filter((event) => event.runId === args.runId && event.type === "repair_history")
       .map((event) => event.payload.entry)
       .filter((entry): entry is RepairHistoryEntry => !!entry && typeof entry === "object");
     const snapshot: PlanExecutionSnapshot = {
-      runId: args.runId,
-      planVersion,
-      duplicate: false,
-      settled: false,
-      records: [],
-      repairTurns: initialRepairHistory.length,
-      timeline: [],
+      runId: args.runId, planVersion, duplicate: false, settled: false,
+      records: [], repairTurns: initialRepairHistory.length, timeline: [],
     };
+    const workerPayload = (records: SubtaskExecutionRecord[]) => records.map((r) => ({
+      workerId: r.id, attemptId: r.attemptId ?? deriveRepairAttemptId(args.runId, r.id, r.attempt, r.repairTurns),
+      attempt: r.attempt, title: r.objective, objective: r.objective, status: r.status, result: r.result,
+      usage: r.usage, repairTurns: r.repairTurns, waitingReason: r.waitingReason, decisionReason: r.decisionReason,
+    }));
+    let journalError: string | undefined;
     const promise = executeSequentialPlan({
-      enabled: true,
-      planInput: args.planInput,
-      runSubtask: args.runSubtask,
-      admission: args.admission,
-      limits: args.limits,
-      validationOptions: args.validationOptions,
-      parentSignal: args.parentSignal,
-      runId: args.runId,
-      planVersion,
-      initialRepairHistory,
+      enabled: true, planInput: validation.plan, runSubtask: args.runSubtask,
+      admission: args.admission, limits: args.limits, validationOptions: args.validationOptions,
+      parentSignal: args.parentSignal, runId: args.runId, planVersion, initialRepairHistory,
       onRepairHistory: (entry) => {
-        try { this.deps.journal?.recordRepairHistory({ runId: args.runId, entry }); } catch { /* journal health surfaces elsewhere */ }
+        try { this.deps.journal?.recordRepairHistory({ runId: args.runId, entry }); } catch (error) { journalError = error instanceof Error ? error.message : String(error); }
         args.onRepairHistory?.(entry);
       },
       onState: (records) => {
         snapshot.records = structuredClone(records);
+        try { this.deps.journal?.append({ runId: args.runId, attempt: 1, type: "worker_state", payload: { planExecutionRecords: true, workers: workerPayload(records) } }); } catch (error) { journalError = error instanceof Error ? error.message : String(error); }
         snapshot.repairTurns = records.reduce((sum, r) => sum + r.repairTurns, 0);
         args.onState?.(records);
       },
     }).then((result) => {
       snapshot.records = structuredClone(result.records);
       snapshot.settled = true;
-      try { this.deps.journal?.append({ runId: args.runId, attempt: 1, type: "worker_state", payload: { planExecutionSettled: true, status: "settled", attemptIds: Object.fromEntries(result.records.map((r) => [r.id, r.attemptId ?? deriveRepairAttemptId(args.runId, r.id, r.attempt, r.repairTurns)])), workers: result.records.map((r) => ({ workerId: r.id, attemptId: r.attemptId ?? deriveRepairAttemptId(args.runId, r.id, r.attempt, r.repairTurns), attempt: r.attempt, status: r.status, result: r.result })) } }); } catch { /* journal health surfaces elsewhere */ }
+      try { this.deps.journal?.append({ runId: args.runId, attempt: 1, type: "worker_state", payload: { planExecutionSettled: true, status: "settled", attemptIds: Object.fromEntries(result.records.map((r) => [r.id, r.attemptId ?? deriveRepairAttemptId(args.runId, r.id, r.attempt, r.repairTurns)])), workers: workerPayload(result.records) } }); } catch (error) { journalError = error instanceof Error ? error.message : String(error); }
+      if (!journalError) resolveClaim("settled");
       snapshot.repairTurns = result.records.reduce((sum, r) => sum + r.repairTurns, 0);
-      return result;
+      return journalError ? { ...result, notice: `${result.notice} Plan execution journal degraded: ${journalError}` } : result;
+    }).catch((error) => {
+      const message = error instanceof Error ? error.message : String(error);
+      const records = snapshot.records.length ? snapshot.records : validation.plan.subtasks.map((t) => ({
+        id: t.id, objective: t.objective, status: "blocked" as const, attempt: 0,
+        waitingReason: `Plan execution failed before worker completion: ${message}`,
+        usage: { ...ZERO_USAGE }, repairTurns: 0,
+      }));
+      snapshot.records = structuredClone(records);
+      snapshot.settled = true;
+      try { this.deps.journal?.append({ runId: args.runId, attempt: 1, type: "worker_state", payload: { planExecutionSettled: true, status: "settled", executionError: message, workers: workerPayload(records) } }); } catch { /* resolved below best effort */ }
+      resolveClaim("execution-failed");
+      return { mode: "decomposed" as const, notice: `Plan execution failed, claim resolved without redispatch: ${message}`, workersStarted: 0, records, repairHistory: initialRepairHistory, planHash: validation.planHash };
     });
     this.runs.set(args.runId, { snapshot, promise });
     this.byKey.set(args.idempotencyKey, args.runId);
@@ -1424,9 +1440,24 @@ export class PlanExecutionService implements PlanActCaller {
       : [];
     const objectiveById = new Map(planSubtasks.filter((t) => typeof t.id === "string").map((t) => [t.id as string, typeof t.objective === "string" ? t.objective : t.id as string]));
     const latestStatus = new Map<string, string>();
+    const latestWorker = new Map<string, Record<string, unknown>>();
+    const latestResult = new Map<string, unknown>();
+    const latestAttempt = new Map<string, number>();
     for (const event of events) {
-      if (event.type === "worker_state" && event.workerId && typeof event.payload.status === "string")
+      if (event.type === "worker_state" && event.workerId && typeof event.payload.status === "string" && event.payload.status !== "settled")
         latestStatus.set(event.workerId, event.payload.status);
+      const workers = Array.isArray(event.payload.workers) ? event.payload.workers as Array<Record<string, unknown>> : [];
+      for (const w of workers) {
+        if (typeof w.workerId !== "string" || typeof w.status !== "string") continue;
+        const result = w.result as { status?: string; taskId?: string; attemptId?: string; provenance?: { attemptId?: string; externalTaskId?: string } } | undefined;
+        const expectedAttemptId = typeof w.attemptId === "string" ? w.attemptId : deriveAttemptId(runId, w.workerId, typeof w.attempt === "number" ? w.attempt : 1);
+        const verified = result?.status === "completed" && result.taskId === w.workerId && result.attemptId === expectedAttemptId &&
+          (!result.provenance || (result.provenance.attemptId === expectedAttemptId && !!result.provenance.externalTaskId));
+        latestWorker.set(w.workerId, w);
+        latestStatus.set(w.workerId, w.status === "completed" && !verified ? "unknown" : w.status);
+        if (w.result) latestResult.set(w.workerId, w.result);
+        if (typeof w.attempt === "number") latestAttempt.set(w.workerId, w.attempt);
+      }
     }
     const terminal = new Set(["completed", "blocked", "failed", "cancelled", "interrupted", "unknown"]);
     const settled = events.some((e) => e.payload.planExecutionSettled === true) ||
@@ -1438,12 +1469,15 @@ export class PlanExecutionService implements PlanActCaller {
       settled,
       records: subtaskIds.map((id) => ({
         id,
-        objective: objectiveById.get(id) ?? id,
+        objective: (typeof latestWorker.get(id)?.objective === "string" ? latestWorker.get(id)!.objective as string : typeof latestWorker.get(id)?.title === "string" ? latestWorker.get(id)!.title as string : objectiveById.get(id) ?? id),
         status: (latestStatus.get(id) ?? "unknown") as never,
-        attempt: 1,
-        attemptId: deriveRepairAttemptId(runId, id, 1, repairHistory.filter((e) => e.subtaskId === id).length),
-        usage: { ...ZERO_USAGE },
-        repairTurns: repairHistory.filter((e) => e.subtaskId === id).length,
+        attempt: latestAttempt.get(id) ?? 1,
+        attemptId: (latestResult.get(id) as { attemptId?: string } | undefined)?.attemptId ?? (typeof latestWorker.get(id)?.attemptId === "string" ? latestWorker.get(id)!.attemptId as string : deriveRepairAttemptId(runId, id, latestAttempt.get(id) ?? 1, repairHistory.filter((e) => e.subtaskId === id).length)),
+        result: latestResult.get(id) as never,
+        usage: (latestWorker.get(id)?.usage as SubtaskExecutionRecord["usage"] | undefined) ?? { ...ZERO_USAGE },
+        waitingReason: typeof latestWorker.get(id)?.waitingReason === "string" ? latestWorker.get(id)!.waitingReason as string : undefined,
+        decisionReason: typeof latestWorker.get(id)?.decisionReason === "string" ? latestWorker.get(id)!.decisionReason as string : undefined,
+        repairTurns: typeof latestWorker.get(id)?.repairTurns === "number" ? latestWorker.get(id)!.repairTurns as number : repairHistory.filter((e) => e.subtaskId === id).length,
         repairHistory: repairHistory.filter((e) => e.subtaskId === id),
       })),
       repairTurns: repairHistory.length,
