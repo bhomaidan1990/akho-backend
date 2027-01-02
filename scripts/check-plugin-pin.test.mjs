@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { validatePluginPins } from "./check-plugin-pin.mjs";
 
 const pin = "455e63da2443849fd49534bededbeaf64a18641a";
-const docker = `ARG AKHO_PLUGINS_SHA=${pin}\nARG AKHO_PLUGINS_SHA=${pin}\n`;
+const docker = `ARG AKHO_PLUGINS_VERSION=0.1.1\nARG AKHO_PLUGINS_SHA=${pin}\nARG AKHO_PLUGINS_VERSION=0.1.1\nARG AKHO_PLUGINS_SHA=${pin}\n`;
 const ci = `ref: ${pin}\n`;
 
 test("current Dockerfile and CI plugin pins agree", () => {
@@ -36,5 +36,42 @@ test("incompatible plugin revisions fail", () => {
   assert.match(
     validatePluginPins(docker, `ref: ${other}\n`).join(),
     /incompatible/,
+  );
+});
+
+test("plugin version compatibility is validated", () => {
+  assert.deepEqual(
+    validatePluginPins(docker, ci, { version: "0.1.1" }, { version: "0.1.1" }),
+    [],
+  );
+  assert.match(
+    validatePluginPins(docker, ci, { version: "0.2.0" }).join(),
+    /incompatible plugin version in plugin\.json/,
+  );
+  assert.match(
+    validatePluginPins(docker, ci, { version: "0.1.1" }, {}).join(),
+    /missing plugin version in registry\.json/,
+  );
+  assert.match(
+    validatePluginPins(docker, ci, "not json").join(),
+    /not valid JSON/,
+  );
+});
+
+test("missing, invalid, and incompatible plugin version pins fail", () => {
+  assert.match(
+    validatePluginPins(`ARG AKHO_PLUGINS_SHA=${pin}\n`, ci).join(),
+    /missing AKHO_PLUGINS_VERSION/,
+  );
+  assert.match(
+    validatePluginPins(
+      `ARG AKHO_PLUGINS_VERSION=latest\nARG AKHO_PLUGINS_SHA=${pin}\n`,
+      ci,
+    ).join(),
+    /invalid plugin version/,
+  );
+  assert.match(
+    validatePluginPins(docker + "ARG AKHO_PLUGINS_VERSION=0.2.0\n", ci).join(),
+    /incompatible plugin version pins/,
   );
 });
