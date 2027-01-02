@@ -11,6 +11,8 @@ import {
   PHASE_WORKFLOW_ENGINE,
   MemoryPhaseClaimStore,
   SqlitePhaseClaimStore,
+  claimKey,
+  phaseContext,
   type PhaseName,
   type PhaseWorkflowDeps,
   type PhaseWorkflowInput,
@@ -55,6 +57,7 @@ interface Harness {
   phaseEntries: PhaseName[];
   checkpointPath: string;
   claimsPath: string;
+  dir: string;
 }
 
 function harness(
@@ -63,9 +66,10 @@ function harness(
     invalidFirst?: boolean;
     failReviewOnce?: boolean;
     persistentClaims?: boolean;
+    dir?: string;
   } = {},
 ): Harness {
-  const dir = tempDir();
+  const dir = options.dir ?? tempDir();
   const counts: Record<string, number> = {
     inventory: 0,
     synthesizePlan: 0,
@@ -154,6 +158,7 @@ function harness(
     phaseEntries,
     checkpointPath: path.join(dir, "checkpoint.sqlite"),
     claimsPath,
+    dir,
   };
 }
 
@@ -255,6 +260,61 @@ describe("phase workflow transitions (native)", () => {
       expect(recovered.status).toBe("passed");
       expect(h.counts.executeRunner).toBe(2);
       expect(h.counts.synthesizePlan).toBe(1);
+    });
+
+    it("restart after verification returns the existing execution with no repeated side effects", async () => {
+      const first = harness({ persistentClaims: true });
+      const input = { runId: "restart-verified" };
+      const passed = await run(first, input);
+      expect(passed.status).toBe("passed");
+      expect(first.counts.executeRunner).toBe(2);
+      const restarted = harness({ persistentClaims: true, dir: first.dir });
+      const again = await run(restarted, input);
+      expect(again.status).toBe("passed");
+      expect(again.reviewRef).toBe(passed.reviewRef);
+      expect(restarted.counts).toEqual({
+        inventory: 0,
+        synthesizePlan: 0,
+        validateGraph: 1,
+        executeRunner: 0,
+        finalReview: 0,
+      });
+    });
+
+    it("restart after dispatch before verification does not redispatch workers", async () => {
+      const first = harness({ persistentClaims: true, failReviewOnce: true });
+      const input = { runId: "restart-before-verification" };
+      await expect(run(first, input)).rejects.toThrow(/simulated crash/);
+      expect(first.counts.executeRunner).toBe(2);
+      expect(first.counts.finalReview).toBe(1);
+      const restarted = harness({ persistentClaims: true, dir: first.dir });
+      const recovered = await run(restarted, input);
+      expect(recovered.status).toBe("passed");
+      expect(restarted.counts.inventory).toBe(0);
+      expect(restarted.counts.synthesizePlan).toBe(0);
+      expect(restarted.counts.executeRunner).toBe(0);
+      expect(restarted.counts.finalReview).toBe(1);
+      expect(restarted.executions[0].records.map((record) => record.status)).toEqual([
+        "completed",
+        "completed",
+      ]);
+    });
+
+    it("crash after a phase claim refuses to repeat its side effect on restart", async () => {
+      const first = harness({ persistentClaims: true });
+      const store = new SqlitePhaseClaimStore(first.claimsPath);
+      const claimed = store.claim(
+        claimKey(phaseContext("restart-claimed", 1, 1), "inventory"),
+      );
+      expect(claimed.claimed).toBe(true);
+      store.close();
+      const restarted = harness({ persistentClaims: true, dir: first.dir });
+      await expect(run(restarted, { runId: "restart-claimed" })).rejects.toThrow(
+        /claimed but never completed/,
+      );
+      expect(restarted.counts.inventory).toBe(0);
+      expect(restarted.counts.executeRunner).toBe(0);
+      expect(restarted.counts.finalReview).toBe(0);
     });
 
     it("deduplicates concurrent duplicate submissions", async () => {

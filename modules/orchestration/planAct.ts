@@ -215,6 +215,36 @@ function isClaimFor(event: WorkerEvent, idempotencyKey: string): boolean {
   );
 }
 
+function blockingClaim(
+  events: WorkerEvent[],
+  idempotencyKey: string,
+): WorkerEvent | undefined {
+  return events.find((event) => {
+    if (!isClaimFor(event, idempotencyKey)) return false;
+    const runEvents = events.filter((entry) => entry.runId === event.runId);
+    if (
+      runEvents.some(
+        (entry) =>
+          entry.type === "dispatch_claim_resolved" &&
+          entry.payload.idempotencyKey === idempotencyKey &&
+          entry.payload.resolution === "journal-failed-before-dispatch",
+      )
+    )
+      return false;
+    const claimedAt =
+      typeof event.payload.claimedAt === "number"
+        ? event.payload.claimedAt
+        : event.ts;
+    const dispatched = runEvents.some(
+      (entry) =>
+        entry.type === "plan_version" ||
+        entry.type === "worker_state" ||
+        entry.type === "worker_result",
+    );
+    return dispatched || Date.now() - claimedAt < 60_000;
+  });
+}
+
 function restoredRecord(
   event: WorkerEvent,
 ): SubtaskExecutionRecord | undefined {
@@ -768,7 +798,11 @@ function assertJournalReady(journal: WorkerJournal | undefined, input: PlanActCa
 export class PlanExecutionService implements PlanActCaller {
   private readonly runs = new Map<
     string,
-    { runId: string; promise: Promise<SequentialExecutionResult> }
+    {
+      runId: string;
+      promise: Promise<SequentialExecutionResult>;
+      planHash?: string;
+    }
   >();
   private readonly replanClaims = new Set<string>();
 
@@ -781,19 +815,27 @@ export class PlanExecutionService implements PlanActCaller {
       );
     }
     const planVersion = input.planVersion ?? 1;
+    const validation = validateDecompositionPlan(
+      input.planInput,
+      input.limits,
+      input.validationOptions,
+    );
     const existing = this.runs.get(input.idempotencyKey);
     if (existing) {
+      if (
+        validation.ok &&
+        existing.planHash &&
+        existing.planHash !== validation.planHash
+      )
+        throw new Error(
+          "Idempotency key already bound to a different plan; refusing silent duplicate.",
+        );
       return {
         runId: existing.runId,
         duplicate: true,
         promise: existing.promise,
       };
     }
-    const validation = validateDecompositionPlan(
-      input.planInput,
-      input.limits,
-      input.validationOptions,
-    );
     if (!validation.ok) {
       if (input.plannerExecutor || input.isolation) {
         const promise = Promise.resolve<SequentialExecutionResult>({
@@ -876,16 +918,24 @@ export class PlanExecutionService implements PlanActCaller {
               planVersion,
               planHash: validation.planHash,
               runRef: input.runId,
+              claimedAt: Date.now(),
             },
           },
-          (events) =>
-            events.some((event) => isClaimFor(event, input.idempotencyKey)),
+          (events) => blockingClaim(events, input.idempotencyKey) !== undefined,
         );
         journalEvents = claim.events;
         if (!claim.appended) {
-          const existing = journalEvents.find((event) =>
-            isClaimFor(event, input.idempotencyKey),
-          );
+          const existing = blockingClaim(journalEvents, input.idempotencyKey);
+          if (
+            existing &&
+            ((typeof existing.payload.planHash === "string" &&
+              existing.payload.planHash !== validation.planHash) ||
+              (typeof existing.payload.planVersion === "number" &&
+                existing.payload.planVersion !== planVersion))
+          )
+            throw new Error(
+              "Idempotency key already bound to a different plan; refusing silent duplicate.",
+            );
           const runId = existing?.runId ?? input.runId;
           const records = this.restoredRecords(
             runId,
@@ -904,7 +954,11 @@ export class PlanExecutionService implements PlanActCaller {
             synthesis: synthesizeSequentialEvidence(validation.plan, records),
             planHash: validation.planHash,
           });
-          this.runs.set(input.idempotencyKey, { runId, promise });
+          this.runs.set(input.idempotencyKey, {
+            runId,
+            promise,
+            planHash: validation.planHash,
+          });
           return {
             runId,
             duplicate: true,
@@ -915,6 +969,11 @@ export class PlanExecutionService implements PlanActCaller {
           };
         }
       } catch (error) {
+        if (
+          error instanceof Error &&
+          error.message.includes("different plan")
+        )
+          throw error;
         journalError = error instanceof Error ? error.message : String(error);
       }
     }
@@ -1248,7 +1307,11 @@ export class PlanExecutionService implements PlanActCaller {
     })().catch((error) =>
       settlePlanExecutionError(this.deps.journal, input, validation, error),
     );
-    this.runs.set(input.idempotencyKey, { runId: input.runId, promise });
+    this.runs.set(input.idempotencyKey, {
+      runId: input.runId,
+      promise,
+      planHash: validation.planHash,
+    });
     submissionRef = {
       runId: input.runId,
       duplicate: false,
@@ -1290,10 +1353,60 @@ export class PlanExecutionService implements PlanActCaller {
     );
     const latest = new Map<string, SubtaskExecutionRecord>();
     for (const event of events) {
-      if (event.type !== "worker_state" || event.payload.planExecution !== true)
+      if (
+        event.type !== "worker_state" ||
+        (event.payload.planExecution !== true &&
+          event.payload.planExecutionSettled !== true &&
+          event.payload.planExecutionRecords !== true)
+      )
         continue;
-      const record = restoredRecord(event);
+      const record =
+        event.payload.planExecution === true
+          ? restoredRecord(event)
+          : undefined;
       if (record) latest.set(record.id, record);
+      const workers = Array.isArray(event.payload.workers)
+        ? event.payload.workers
+        : [];
+      for (const worker of workers) {
+        if (!worker || typeof worker !== "object") continue;
+        const entry = worker as Record<string, unknown>;
+        const id =
+          typeof entry.workerId === "string"
+            ? entry.workerId
+            : typeof entry.id === "string"
+              ? entry.id
+              : undefined;
+        if (!id || typeof entry.status !== "string") continue;
+        latest.set(id, {
+          id,
+          objective:
+            typeof entry.objective === "string"
+              ? entry.objective
+              : typeof entry.title === "string"
+                ? entry.title
+                : id,
+          status: entry.status as SubtaskExecutionRecord["status"],
+          attempt: typeof entry.attempt === "number" ? entry.attempt : 1,
+          attemptId:
+            typeof entry.attemptId === "string" ? entry.attemptId : undefined,
+          waitingReason:
+            typeof entry.waitingReason === "string"
+              ? entry.waitingReason
+              : undefined,
+          result: entry.result as SubtaskExecutionRecord["result"],
+          usage:
+            (entry.usage as SubtaskExecutionRecord["usage"]) ?? {
+              ...ZERO_USAGE,
+            },
+          repairTurns:
+            typeof entry.repairTurns === "number" ? entry.repairTurns : 0,
+          decisionReason:
+            typeof entry.decisionReason === "string"
+              ? entry.decisionReason
+              : undefined,
+        });
+      }
     }
     const repairHistory = this.journalRepairHistory(runId);
     return subtasks.map((task) => {
