@@ -4,7 +4,6 @@ import * as path from "path";
 import type { IDE, PinnedReferenceCorpusConfig } from "../../";
 import { localPathToUri } from "../../util/pathToUri";
 
-const COMMAND_TIMEOUT_MS = 1_500;
 const MAX_PINNED_CORPORA = 16;
 
 export interface ResolvedPinnedReferenceCorpus {
@@ -27,28 +26,13 @@ export type PinnedReferenceCorpusSkipReason =
   | "wrong_repository_origin"
   | "wrong_commit"
   | "dirty_working_tree"
-  | "verification_timeout";
+  | "verification_timeout"
+  | "inspection_unavailable"
+  | "inspection_failed";
 
 export interface PinnedReferenceCorpusResolution {
   ready: ResolvedPinnedReferenceCorpus[];
   skipped: Array<{ name: string; reason: PinnedReferenceCorpusSkipReason }>;
-}
-
-async function withTimeout<T>(
-  operation: Promise<T>,
-  timeoutMs: number,
-  fallback: T,
-): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  return Promise.race([
-    operation,
-    new Promise<T>((resolve) => {
-      timer = setTimeout(() => resolve(fallback), timeoutMs);
-      timer.unref?.();
-    }),
-  ]).finally(() => {
-    if (timer) clearTimeout(timer);
-  });
 }
 
 function normalizedRepositoryUrl(value: string): string | undefined {
@@ -133,21 +117,6 @@ function cleanLabel(value: unknown, maxLength: number): string | undefined {
   return normalized ? normalized.slice(0, maxLength) : undefined;
 }
 
-async function runGit(
-  ide: IDE,
-  command: string,
-  cwd: string,
-): Promise<{ stdout: string; stderr: string } | undefined> {
-  const result = await withTimeout(
-    ide.subprocess(command, cwd),
-    COMMAND_TIMEOUT_MS,
-    undefined,
-  ).catch(() => undefined);
-  if (!result) return undefined;
-  const [stdout, stderr] = result;
-  return { stdout: stdout.trim(), stderr: stderr.trim() };
-}
-
 async function resolveOne(
   ide: IDE,
   configured: PinnedReferenceCorpusConfig,
@@ -182,39 +151,29 @@ async function resolveOne(
     return skip("local_path_not_absolute");
   }
   const localPath = path.resolve(configured.localPath);
-  const [rootResult, headResult, remoteResult, statusResult, branchResult] =
-    await Promise.all([
-      runGit(ide, "git rev-parse --show-toplevel", localPath),
-      runGit(ide, "git rev-parse HEAD", localPath),
-      runGit(ide, "git remote get-url origin", localPath),
-      runGit(ide, "git status --porcelain --untracked-files=all", localPath),
-      runGit(ide, "git branch --show-current", localPath),
-    ]);
-  if (!rootResult || !headResult || !remoteResult || !statusResult) {
-    return skip("verification_timeout");
+  if (!ide.inspectPinnedReferenceRepository) {
+    return skip("inspection_unavailable");
   }
-  if (
-    rootResult.stderr ||
-    headResult.stderr ||
-    remoteResult.stderr ||
-    statusResult.stderr ||
-    !rootResult.stdout ||
-    !headResult.stdout ||
-    !remoteResult.stdout
-  ) {
+  let metadata;
+  try {
+    metadata = await ide.inspectPinnedReferenceRepository(
+      localPathToUri(localPath),
+    );
+  } catch {
+    // Includes an explicit user denial of the external read-only root.
+    return skip("inspection_failed");
+  }
+  if (path.resolve(metadata.rootPath) !== localPath) {
     return skip("not_a_repository");
   }
-  if (path.resolve(rootResult.stdout) !== localPath) {
-    return skip("not_a_repository");
-  }
-  const actualRemote = normalizedRepositoryUrl(remoteResult.stdout);
+  const actualRemote = normalizedRepositoryUrl(metadata.origin);
   if (!actualRemote || actualRemote !== expectedRemote) {
     return skip("wrong_repository_origin");
   }
-  if (headResult.stdout.toLowerCase() !== configured.commit.toLowerCase()) {
+  if (metadata.commit.toLowerCase() !== configured.commit.toLowerCase()) {
     return skip("wrong_commit");
   }
-  if (statusResult.stdout) return skip("dirty_working_tree");
+  if (metadata.status) return skip("dirty_working_tree");
 
   return {
     ready: {
@@ -223,11 +182,11 @@ async function resolveOne(
       localPath,
       indexDirectory: localPathToUri(localPath),
       ...(includePaths ? { includePaths } : {}),
-      commit: headResult.stdout.toLowerCase(),
+      commit: metadata.commit.toLowerCase(),
       license: cleanLabel(configured.license, 80)!,
-      branch: branchResult?.stdout || "DETACHED",
+      branch: metadata.branch || "DETACHED",
       indexTag: pinnedCorpusIndexTag(
-        headResult.stdout,
+        metadata.commit,
         includePaths,
       )!,
     },
