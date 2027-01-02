@@ -1051,7 +1051,11 @@ export class CodebaseIndexer {
   public refreshCodebaseIndex(
     paths: string[],
     branchOverrides?: Record<string, string>,
-    options?: { localOnly?: boolean; requireIdle?: boolean },
+    options?: {
+      localOnly?: boolean;
+      requireIdle?: boolean;
+      includePaths?: string[];
+    },
   ): Promise<void> {
     if (!this.activeRun) {
       return this.startRun(
