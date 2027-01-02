@@ -150,7 +150,7 @@ it("retrieves only explicitly pinned clean local reference repositories", async 
   const searches = vi
     .spyOn(options.ide, "getSearchResults")
     .mockImplementation(async (_query, _max, directory) =>
-      directory === localPath
+      directory === `file://${localPath}`
         ? "./src/reference.ts\n  42: export const pinned = true;"
         : "",
     );
@@ -168,7 +168,7 @@ it("retrieves only explicitly pinned clean local reference repositories", async 
   expect(searches).toHaveBeenCalledWith(
     expect.any(String),
     expect.any(Number),
-    localPath,
+    `file://${localPath}`,
   );
   expect(options.ide.subprocess).toHaveBeenCalledTimes(5);
   expect(options.ide.subprocess).not.toHaveBeenCalledWith(
