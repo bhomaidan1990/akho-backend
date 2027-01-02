@@ -82,6 +82,17 @@ describe("DurableAuditLog", () => {
     ).rejects.toThrow();
   });
 
+  it("binds durable ack to execution identity", async () => {
+    const log = new DurableAuditLog(file);
+    const appended = await log.append(entry({ executionId: "call-1" }));
+    expect(appended.executionId).toBe("call-1");
+    expect(appended.hash).toMatch(/^[a-f0-9]{64}$/);
+    expect((await log.verify()).ok).toBe(true);
+    await expect(
+      log.append(entry({ executionId: "bad id" })),
+    ).rejects.toThrow(/executionId/);
+  });
+
   it("accepts tool-mode-deny audit entries", async () => {
     const log = new DurableAuditLog(file);
     const appended = await log.append(
