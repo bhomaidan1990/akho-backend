@@ -120,6 +120,8 @@ export const experimentalConfigYamlSchema = z.object({
   /** Auto-compaction threshold percent of usable context, 50-95 (default 80). */
   autoCompactThresholdPercent: z.number().min(50).max(95).optional(),
   directMcpToolsMaxTokens: z.number().int().min(0).optional(),
+  /** Optional, pinned local Agent-Reach research CLI adapter; opt in per workspace. */
+  enableAgentReachResearch: z.boolean().optional(),
   /** Capability-based model routing for chat selection, off by default. */
   enableModelRouting: z.boolean().optional(),
   /** Routing trace and explanation, independent of routing. False suppresses both. */
