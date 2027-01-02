@@ -108,11 +108,6 @@ function parseSearchGroups(raw: string): SearchGroup[] {
   }).slice(0, MAX_RESULTS_PER_REPOSITORY);
 }
 
-function repositoryLabel(directory: string, name?: string): string {
-  if (name?.trim()) return name.trim();
-  const normalized = directory.replace(/[\\/]+$/, "");
-  return normalized.split(/[\\/]/).filter(Boolean).at(-1) ?? "workspace";
-}
 
 async function repositoryEvidence(
   ide: IDE,
