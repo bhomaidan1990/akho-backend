@@ -138,7 +138,7 @@ describe("capability lifecycle", () => {
     }
   });
 
-  it("discovery, activation, and execution failures emit observable events and rethrow", async () => {
+  it("discovery, activation, and execution failures return structured results", async () => {
     const cases = [
       {
         stage: "discover",
@@ -171,19 +171,23 @@ describe("capability lifecycle", () => {
     ];
     for (const { stage, input } of cases) {
       const observed: string[] = [];
-      await expect(
-        runCapabilityLifecycle({
-          registry: new CapabilityRegistry(),
-          kind: "tool",
-          name: "read_file",
-          authorization,
-          observe: (event) => {
-            observed.push(`${event.stage}:${event.detail ?? ""}`);
-            throw new Error("observer boom");
-          },
-          ...input,
-        }),
-      ).rejects.toThrow(`${stage} boom`);
+      const result = await runCapabilityLifecycle({
+        registry: new CapabilityRegistry(),
+        kind: "tool",
+        name: "read_file",
+        authorization,
+        observe: (event) => {
+          observed.push(`${event.stage}:${event.detail ?? ""}`);
+          throw new Error("observer boom");
+        },
+        ...input,
+      });
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.stage).toBe(stage);
+        expect(result.reason).toBe(`${stage} boom`);
+        expect(result.error).toBeInstanceOf(Error);
+      }
       expect(observed).toContain(`${stage}:failed: ${stage} boom`);
       expect(observed).toContain(`observability:failed: ${stage} boom`);
     }
