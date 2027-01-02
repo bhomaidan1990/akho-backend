@@ -851,6 +851,15 @@ export type FileStatsMap = {
 
 export type SkillFs = Pick<IDE, "listDir" | "readFile" | "fileExists">;
 
+export interface PinnedReferenceRepositoryMetadata {
+  /** Canonical, policy-authorized local Git root path. */
+  rootPath: string;
+  commit: string;
+  origin: string;
+  status: string;
+  branch: string;
+}
+
 export interface IDE {
   /** Optional browser bridge; only provided by Continue Desktop. */
   browserRequest?(request: BrowserRequest): Promise<BrowserResult>;
@@ -937,6 +946,19 @@ export interface IDE {
     query: string,
     maxResults?: number,
     directoryUri?: string,
+  ): Promise<string>;
+
+  /** Inspects an existing local Git checkout after read-only root approval. */
+  inspectPinnedReferenceRepository?(
+    directoryUri: string,
+  ): Promise<PinnedReferenceRepositoryMetadata>;
+
+  /** Searches only an already-approved external Git root and optional relative allowlist. */
+  searchPinnedReferenceRepository?(
+    query: string,
+    maxResults: number,
+    directoryUri: string,
+    includePaths?: string[],
   ): Promise<string>;
 
   getFileResults(pattern: string, maxResults?: number): Promise<string[]>;
