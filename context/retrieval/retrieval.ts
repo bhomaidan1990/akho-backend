@@ -5,7 +5,6 @@ import {
   FetchFunction,
   IDE,
   ILLM,
-  PinnedReferenceCorpusConfig,
 } from "../../";
 import {
   findUriInDirs,
@@ -46,7 +45,10 @@ function corpusPathAllowed(
   corpus: ResolvedPinnedReferenceCorpus,
 ): boolean {
   if (!corpus.includePaths?.length) return true;
-  const normalized = relativePath.replace(/\\/g, "/").replace(/^\\.\\//, "");
+  const slashNormalized = relativePath.split("\\").join("/");
+  const normalized = slashNormalized.startsWith("./")
+    ? slashNormalized.slice(2)
+    : slashNormalized;
   return corpus.includePaths.some(
     (allowed) =>
       normalized === allowed || normalized.startsWith(allowed + "/"),
@@ -62,7 +64,10 @@ function filterGrepResultsToAllowedPaths(
   let current: string[] = [];
   const flush = () => {
     if (!current.length) return;
-    const heading = current[0]?.replace(/^\\.\\//, "").trim();
+    const rawHeading = current[0]?.trim() ?? "";
+    const heading = rawHeading.startsWith("./")
+      ? rawHeading.slice(2)
+      : rawHeading;
     if (
       heading &&
       includePaths.some(
@@ -226,6 +231,7 @@ function mapReferenceChunks(
       corpus.repositoryUrl +
       "@" +
       corpus.commit +
+      "/" +
       relativePathOrBasename +
       (chunk.startLine === -1
         ? ""
