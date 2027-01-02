@@ -64,14 +64,15 @@ export function buildTaskEvidenceQuery(prompt: string): string {
   const tokens = prompt.toLowerCase().match(/[\p{L}\p{N}_]+/gu) ?? [];
   const counts = new Map<string, number>();
   for (const token of tokens) {
-    if (token.length < 3 || STOP_WORDS.has(token)) continue;
+    if (token.length < 3 || token.length > 64 || STOP_WORDS.has(token)) continue;
     counts.set(token, (counts.get(token) ?? 0) + 1);
   }
   return [...counts.entries()]
     .sort((a, b) => b[1] - a[1] || b[0].length - a[0].length)
     .slice(0, 12)
     .map(([token]) => token)
-    .join(" ");
+    .join(" ")
+    .slice(0, 320);
 }
 
 function localPath(value: string): string | undefined {
