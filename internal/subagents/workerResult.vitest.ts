@@ -14,6 +14,9 @@ import {
   parseWorkerRunSnapshot,
   RESULT_CAPS,
   transitionWorker,
+  deriveAttemptId,
+  deriveRepairAttemptId,
+  stampWorkerAttempt,
   WorkerResult,
 } from "./workerResult";
 
@@ -55,6 +58,23 @@ describe("worker lifecycle transitions", () => {
 
   it("rejects skipping the queue", () => {
     expect(canTransitionWorker("queued", "completed")).toBe(false);
+  });
+});
+
+describe("attempt identity stamping gap-A", () => {
+  it("restamps a stale attemptId after worker and run remap, preserving repair turn", () => {
+    const worker: any = { workerId: "new-id", attempt: 1, attemptId: deriveRepairAttemptId("old-run", "old-id", 1, 2), result: { taskId: "old-id", attemptId: deriveRepairAttemptId("old-run", "old-id", 1, 2) } };
+    stampWorkerAttempt(worker, "new-run", 2);
+    expect(worker.attemptId).toBe(deriveRepairAttemptId("new-run", "new-id", 2, 2));
+    expect(worker.result.attemptId).toBe(worker.attemptId);
+    expect(worker.result.taskId).toBe("new-id");
+  });
+  it("keeps a matching repair attemptId", () => {
+    const id = deriveRepairAttemptId("run-1", "w1", 1, 1);
+    const worker: any = { workerId: "w1", attempt: 1, attemptId: id };
+    stampWorkerAttempt(worker, "run-1", 1);
+    expect(worker.attemptId).toBe(id);
+    expect(deriveAttemptId("run-1", "w1", 1)).not.toBe(id);
   });
 });
 
