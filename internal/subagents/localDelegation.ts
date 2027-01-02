@@ -524,7 +524,8 @@ export class LocalDelegationAdapter {
     const fingerprint = `${request.backend}\n${request.prompt}`;
     const fingerprintMap = this.options.scopeId ? LocalDelegationAdapter.sharedFingerprints : this.fingerprints;
     const priorFingerprint = fingerprintMap.get(key);
-    if (priorFingerprint && priorFingerprint !== fingerprint) {
+    if (priorFingerprint && priorFingerprint !== fingerprint &&
+        (this.externalTaskId(workerId) || this.inflightMap().has(key))) {
       return Promise.reject(new Error("Delegated worker already submitted with a different backend or prompt; duplicate submission refused."));
     }
     fingerprintMap.set(key, fingerprint);
