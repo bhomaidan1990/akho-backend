@@ -56,7 +56,8 @@ describe("deterministic verification (issue #19)", () => {
       ...base,
       claim: { completed: true },
     });
-    expect(bare.outcome).toBe("FAIL");
+    expect(bare.outcome).toBe("PASS");
+    expect(bare.checks.find((c) => c.id === "completion-claim")?.outcome).toBe("SKIPPED");
   });
 
   it("keeps PASS FAIL SKIPPED NOT RUN distinct for commands", async () => {
@@ -321,5 +322,17 @@ describe("Apply verification gate (issue #26)", () => {
     expect(assessApplyVerification(criticOnly, expected).applicable).toBe(
       false,
     );
+  });
+});
+
+describe("completion claim research plan #120", () => {
+  it("does not force manual resume when no required check is configured", async () => {
+    const report = await verifyDeterministically({ ...base, claim: { completed: true, summary: "research done" } });
+    expect(report.checks.find((c) => c.id === "completion-claim")?.outcome).toBe("SKIPPED");
+    expect(report.outcome).toBe("PASS");
+  });
+  it("still fails completion claim when a required check fails", async () => {
+    const report = await verifyDeterministically({ ...base, claim: { completed: true }, evidence: { requiredLocations: ["src/a.ts:1"], presentLocations: [] } });
+    expect(report.checks.find((c) => c.id === "completion-claim")?.outcome).toBe("FAIL");
   });
 });

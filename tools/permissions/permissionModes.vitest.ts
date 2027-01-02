@@ -63,7 +63,7 @@ describe("classifyToolRisk", () => {
     expect(classifyToolRisk("create_plan")).toBe("read");
     expect(classifyToolRisk("update_plan")).toBe("read");
     expect(classifyToolRisk("delegate_research")).toBe("read");
-    expect(classifyToolRisk("delegate_status")).toBe("write");
+    expect(classifyToolRisk("delegate_status")).toBe("read");
     expect(classifyToolRisk("terminal_session")).toBe("shell");
     expect(classifyToolRisk("interactive_terminal")).toBe("shell");
   });
@@ -938,5 +938,12 @@ describe("backend execution authorization", () => {
         toolModeAccess: { agent: ["read"] },
       }).policy,
     ).toBe("disabled");
+  });
+});
+
+describe("#131 delegate_status risk", () => {
+  it("inspect is read, cancel is write", () => {
+    expect(classifyToolRisk("delegate_status", { args: { action: "inspect" } })).toBe("read");
+    expect(classifyToolRisk("delegate_status", { args: { action: "cancel" } })).toBe("write");
   });
 });

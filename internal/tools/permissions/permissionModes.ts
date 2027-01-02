@@ -228,8 +228,11 @@ export interface PermissionInput {
 
 export function classifyToolRisk(
   toolName: string,
-  opts: { isMcp?: boolean; readonly?: boolean } = {},
+  opts: { isMcp?: boolean; readonly?: boolean; args?: Record<string, unknown> } = {},
 ): ToolRisk {
+  if (toolName === "delegate_status") {
+    return opts.args?.action === "cancel" || opts.args?.action === "retry" ? "write" : "read";
+  }
   const risk = toolRisk(toolName, opts);
   return risk === "unknown" && opts.readonly === true && !opts.isMcp
     ? "read"

@@ -638,6 +638,7 @@ export async function verifyDeterministically(
       const supported = checks.some(
         (check) => check.required && check.outcome === "PASS",
       );
+      const noRequiredChecks = !checks.some((check) => check.required);
       push({
         id: "completion-claim",
         type: "completion-claim",
@@ -646,7 +647,7 @@ export async function verifyDeterministically(
         startedAt,
         endedAt: now(),
         exitStatus: null,
-        outcome: blockers.length > 0 || !supported ? "FAIL" : "PASS",
+        outcome: blockers.length > 0 ? "FAIL" : supported ? "PASS" : noRequiredChecks ? "SKIPPED" : "FAIL",
         evidenceKind: "executed",
         output: input.claim.summary ?? "",
         outputTruncated: false,
@@ -657,9 +658,9 @@ export async function verifyDeterministically(
                 .map((check) => `${check.id} is ${check.outcome}`)
                 .join(", ")}.`
             : !supported
-              ? "Unsupported completion claim: no required check passed."
+              ? "Unsupported completion claim: no check passed."
               : undefined,
-        required: true,
+        required: !noRequiredChecks,
       });
     }
   }
