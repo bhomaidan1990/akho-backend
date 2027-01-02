@@ -63,6 +63,23 @@ export class SecretStoreFile implements SecretStore {
           const observed = statSync(this.lockFile);
           if (Date.now() - observed.mtimeMs > 10_000) {
             const before = readFileSync(this.lockFile, "utf8");
+            const ownerPid = Number(before.split(":")[0]);
+            let ownerAlive = false;
+            if (Number.isInteger(ownerPid) && ownerPid > 0) {
+              try {
+                process.kill(ownerPid, 0);
+                ownerAlive = true;
+              } catch (killError) {
+                ownerAlive =
+                  (killError as NodeJS.ErrnoException).code === "EPERM";
+              }
+            }
+            if (ownerAlive) {
+              if (Date.now() > deadline)
+                throw new Error("secret store is locked");
+              Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+              continue;
+            }
             const claim =
               this.lockFile +
               ".stale-" +
@@ -108,16 +125,31 @@ export class SecretStoreFile implements SecretStore {
     }
   }
   private key(): Buffer {
+    let text: string;
     try {
-      const raw = Buffer.from(
-        readFileSync(this.keyFile, "utf8").trim(),
-        "base64",
+      text = readFileSync(this.keyFile, "utf8").trim();
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      if (!this.legacyToken && Object.keys(this.read()).length > 0) {
+        throw new Error(
+          "secret store key is missing but encrypted secrets exist, refusing to generate a replacement key",
+        );
+      }
+      const key = randomBytes(32);
+      atomicWrite0600(this.keyFile, key.toString("base64") + "\n");
+      return key;
+    }
+    const raw = Buffer.from(text, "base64");
+    if (
+      !/^[A-Za-z0-9+/]+={0,2}$/.test(text) ||
+      raw.length !== 32 ||
+      raw.toString("base64") !== text
+    ) {
+      throw new Error(
+        "secret store key file is malformed, refusing to replace it, encrypted secrets preserved for recovery",
       );
-      if (raw.length === 32) return raw;
-    } catch {}
-    const key = randomBytes(32);
-    atomicWrite0600(this.keyFile, key.toString("base64") + "\n");
-    return key;
+    }
+    return raw;
   }
   private legacyKey(): Buffer | undefined {
     return this.legacyToken
@@ -170,6 +202,7 @@ export class SecretStoreFile implements SecretStore {
     );
   }
   private migrateLegacy(all: Record<string, string>): Record<string, string> {
+    this.key();
     const legacy = this.legacyKey();
     if (!legacy) return all;
     let changed = false;

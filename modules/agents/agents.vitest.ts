@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { AgentExecutor } from "./AgentExecutor";
+import { AgentLifecycle } from "./AgentLifecycle";
 import { AgentSession } from "./AgentSession";
 import { ConversationService } from "./ConversationService";
 
@@ -54,5 +55,27 @@ describe("agent module", () => {
       "a",
       "b",
     ]);
+  });
+
+  it("lifecycle handles synchronous and asynchronous start failures alike", async () => {
+    const errors: string[] = [];
+    const lifecycle = new AgentLifecycle((error) =>
+      errors.push((error as Error).message),
+    );
+    expect(() =>
+      lifecycle.start({
+        start: () => {
+          throw new Error("sync boom");
+        },
+      }),
+    ).not.toThrow();
+    lifecycle.start({
+      start: async () => {
+        throw new Error("async boom");
+      },
+    });
+    lifecycle.start(undefined);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(errors).toEqual(["sync boom", "async boom"]);
   });
 });

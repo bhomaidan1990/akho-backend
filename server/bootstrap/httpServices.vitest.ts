@@ -7,13 +7,17 @@ import { createHttpHandler } from "./httpServices";
 const TOKEN = "test-token";
 const ORIGIN = "http://127.0.0.1:8090";
 
-async function withServer(run: (port: number) => Promise<void>) {
+async function withServer(
+  run: (port: number) => Promise<void>,
+  overrides: Record<string, unknown> = {},
+) {
   const options = {
     host: "127.0.0.1",
     port: 0,
     token: TOKEN,
     allowedOrigins: [ORIGIN],
     allowedHosts: [],
+    ...overrides,
     ollamaUrl: "",
     sshConfigPath: "/nonexistent",
   };
@@ -239,5 +243,42 @@ describe("http pipeline", () => {
         ).status,
       ).toBe(401);
     });
+  });
+
+  it("reverse-proxy authority must be explicit, forwarded host never trusted", async () => {
+    await withServer(
+      async (port) => {
+        const proxied = await call(port, {
+          path: "/healthz",
+          headers: {
+            host: "127.0.0.1:18080",
+            "x-forwarded-host": "evil.example",
+            "x-forwarded-proto": "https",
+          },
+        });
+        expect(proxied.status).toBe(200);
+        const spoofed = await call(port, {
+          path: "/healthz",
+          headers: {
+            host: `evil.example:${port}`,
+            "x-forwarded-host": "127.0.0.1:18080",
+          },
+        });
+        expect(spoofed.status).toBe(403);
+        const mutation = await call(port, {
+          method: "POST",
+          path: "/api/nope",
+          headers: {
+            host: "127.0.0.1:18080",
+            "x-forwarded-host": "127.0.0.1:18080",
+            origin: "http://evil.example",
+            ...bearer,
+          },
+          body: "{}",
+        });
+        expect(mutation.status).toBe(403);
+      },
+      { allowedHosts: ["127.0.0.1:18080"] },
+    );
   });
 });
