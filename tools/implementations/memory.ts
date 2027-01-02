@@ -84,18 +84,31 @@ function memoryRecallOptions(args: unknown): MemoryRecallOptions {
   ) {
     throw new Error("minConfidence must be a number between 0 and 1.");
   }
+  const asOf = asOfArg(args);
   return {
     ...(scope ? { scope } : {}),
-    ...(asOfArg(args) === undefined ? {} : { asOf: asOfArg(args) }),
+    ...(asOf === undefined ? {} : { asOf }),
     ...(statusValue
       ? { evidenceStatus: statusValue as MemoryEvidenceStatus }
       : {}),
-    ...(["source", "sessionId", "taskId", "runId", "repository", "path"] as const)
-      .flatMap((key) => {
-        const value = getOptionalStringArg(args, key)?.trim();
-        return value ? [{ [key]: value }] : [];
-      })
-      .reduce((all, field) => Object.assign(all, field), {}),
+    ...(getOptionalStringArg(args, "source")
+      ? { source: getOptionalStringArg(args, "source") }
+      : {}),
+    ...(getOptionalStringArg(args, "sessionId")
+      ? { sessionId: getOptionalStringArg(args, "sessionId") }
+      : {}),
+    ...(getOptionalStringArg(args, "taskId")
+      ? { taskId: getOptionalStringArg(args, "taskId") }
+      : {}),
+    ...(getOptionalStringArg(args, "runId")
+      ? { runId: getOptionalStringArg(args, "runId") }
+      : {}),
+    ...(getOptionalStringArg(args, "repository")
+      ? { repository: getOptionalStringArg(args, "repository") }
+      : {}),
+    ...(getOptionalStringArg(args, "path")
+      ? { path: getOptionalStringArg(args, "path") }
+      : {}),
     ...(minConfidence === undefined ? {} : { minConfidence }),
   };
 }
