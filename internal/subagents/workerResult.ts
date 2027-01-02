@@ -221,6 +221,8 @@ export const workerResultSchema = z.object({
     .array(cappedString(RESULT_CAPS.blockerChars))
     .max(RESULT_CAPS.maxBlockers),
   truncated: z.boolean().optional(),
+  taskId: z.string().min(1).max(300).optional(),
+  attemptId: z.string().min(1).max(512).optional(),
   provenance: z
     .object({
       source: z.literal("local-swarm-mcp"),
