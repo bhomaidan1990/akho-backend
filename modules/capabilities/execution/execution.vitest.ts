@@ -36,6 +36,31 @@ describe("tool execution module", () => {
     expect(gate.allowed).toBe(true);
   });
 
+  it("observer failures never change execution or mask the original error", async () => {
+    for (const observe of [
+      () => {
+        throw new Error("observer boom");
+      },
+      () => Promise.reject(new Error("async observer boom")),
+    ]) {
+      const run = vi.fn(async () => 7);
+      await expect(
+        executeTool("read_file", run, observe as never),
+      ).resolves.toBe(7);
+      expect(run).toHaveBeenCalledOnce();
+      const original = new Error("tool boom");
+      await expect(
+        executeTool(
+          "read_file",
+          async () => {
+            throw original;
+          },
+          observe as never,
+        ),
+      ).rejects.toBe(original);
+    }
+  });
+
   it("executor emits start and result events", async () => {
     const stages: string[] = [];
     const value = await executeTool(
