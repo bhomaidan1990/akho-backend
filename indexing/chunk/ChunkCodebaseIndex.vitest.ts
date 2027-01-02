@@ -116,3 +116,47 @@ test("local-only reference indexing bypasses the remote chunk cache", async () =
     "REMOTE CACHE CONTENT",
   );
 });
+
+test("local-only reference refresh bypasses the connected remote chunk cache", async () => {
+  const directory = "file:///references/local-only";
+  const filepath = directory + "/src/reference.ts";
+  const getFromIndexCache = vi.fn(async () => ({
+    files: {},
+  }));
+  const client = {
+    connected: true,
+    getFromIndexCache,
+  } as unknown as IContinueServerClient;
+  const readFile = vi.fn(async () => "const localReference = true;\n");
+  const index = new ChunkCodebaseIndex(readFile, client, 128);
+  const tag = {
+    directory,
+    branch: "main@" + "d".repeat(40),
+    artifactId: index.artifactId,
+  };
+  const markComplete = vi.fn(async () => {});
+  const results = {
+    compute: [{ path: filepath, cacheKey: "local-only-reference" }],
+    addTag: [],
+    removeTag: [],
+    del: [],
+  };
+
+  for await (const _ of index.update(
+    tag,
+    results,
+    markComplete,
+    "reference-library",
+    { localOnly: true },
+  )) {
+    // Consume the local indexing operation.
+  }
+
+  expect(getFromIndexCache).not.toHaveBeenCalled();
+  expect(readFile).toHaveBeenCalledWith(filepath);
+  expect(markComplete).toHaveBeenCalledWith(
+    results.compute,
+    expect.anything(),
+  );
+});
+
