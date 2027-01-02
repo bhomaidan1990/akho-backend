@@ -233,12 +233,12 @@ export async function retrieveContextItemsFromEmbeddings(
     ? Math.max(1, Math.ceil(nFinal - workspaceNFinal))
     : 0;
 
-  async function searchLive(): Promise<ContextItem[]> {
+  async function searchLiveWorkspace(): Promise<ContextItem[]> {
     const query = liveSearchTerms(extras.fullInput).join("|");
     if (!query) return [];
     const raw = await extras.ide.getSearchResults(
       query,
-      Math.ceil(nFinal),
+      Math.ceil(workspaceNFinal),
       filterDirectory,
     );
     const { formatted } = formatGrepSearchResults(raw);
@@ -252,33 +252,47 @@ export async function retrieveContextItemsFromEmbeddings(
     const matches = formatted
       ? pruneStringFromBottom(extras.llm.model, workspaceBudget, formatted)
       : "";
-    const pinned = await searchPinnedReferenceCorpora(
-      extras,
-      query,
-      nFinal,
-      filterDirectory,
-      hasConfiguredReferences ? Math.max(256, Math.floor(budget * 0.25)) : budget,
-    );
-    return [
-      ...(matches
-        ? [
-            {
-              name: "Live code search",
-              description: "Keyword matches in the selected workspace files",
-              content:
-                "Live keyword matches" +
-                (matches.length < formatted.length ? " (truncated)" : "") +
-                ":\n" +
-                matches,
-            },
-          ]
-        : []),
-      ...pinned,
-    ];
+    return matches
+      ? [
+          {
+            name: "Live code search",
+            description: "Keyword matches in the active workspace",
+            content:
+              "Live keyword matches" +
+              (matches.length < formatted.length ? " (truncated)" : "") +
+              ":\n" +
+              matches,
+          },
+        ]
+      : [];
   }
 
   if (extras.config.disableIndexing) {
-    return searchLive();
+    const workspaceLive = await searchLiveWorkspace();
+    const referenceResolution =
+      !filterDirectory && extras.config.experimental?.referenceCorpora?.length
+        ? await resolvePinnedReferenceCorpora(
+            extras.ide,
+            extras.config.experimental.referenceCorpora,
+          )
+        : { ready: [], skipped: [] };
+    const budget = Math.min(
+      RETRIEVAL_PARAMS.llmSelectPromptTokenBudgetMax,
+      Math.floor(contextLength * RETRIEVAL_PARAMS.llmSelectContextBudgetRatio),
+    );
+    const referenceLive = await searchPinnedReferenceCorpora(
+      extras,
+      liveSearchTerms(extras.fullInput).join("|"),
+      referenceNFinal,
+      filterDirectory,
+      Math.max(256, Math.floor(budget * 0.25)),
+      referenceResolution.ready.map(corpusConfigFromResolved),
+    );
+    return [
+      ...workspaceLive,
+      ...referenceLive,
+      ...skippedReferenceContext(referenceResolution.skipped),
+    ];
   }
 
   const useReranking =
@@ -317,16 +331,15 @@ export async function retrieveContextItemsFromEmbeddings(
     includeEmbeddings,
   });
 
-  if (
+  // Preserve workspace live-search fallback without returning early:
+  // pinned reference corpora still need their own FTS/vector retrieval pass,
+  // even when the active workspace has no matching indexed chunks.
+  const workspaceLiveFallback =
     !results.length ||
     (!pipeline.hasIndexMatches &&
       !extras.config.experimental?.codebaseToolCallingOnly)
-  ) {
-    const live = await searchLive();
-    if (live.length || !results.length) {
-      return live;
-    }
-  }
+      ? await searchLiveWorkspace()
+      : [];
 
   const configuredReferences =
     extras.config.experimental?.referenceCorpora ?? [];
@@ -407,6 +420,7 @@ export async function retrieveContextItemsFromEmbeddings(
       content:
         "Use the above code to answer the following question. You should not reference any files outside of what is shown, unless they are commonly known files, like a .gitignore or package.json. Reference the filenames whenever possible. If there isn't enough information to answer the question, suggest where the user might look to learn more.",
     },
+    ...workspaceLiveFallback,
     ...results
       .sort((a, b) => a.filepath.localeCompare(b.filepath))
       .map((r) => {
