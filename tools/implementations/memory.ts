@@ -1,8 +1,17 @@
 // Design adapted from aaif-goose/goose (Apache-2.0), memory extension and
 // chatrecall. Reimplemented in TypeScript for Continue; no goose branding.
 import { ToolImpl } from ".";
-import { MAX_INJECTED_MEMORY_CHARS } from "../../modules/context/assembly";
-import type { MemoryScope } from "../../internal/contracts/memory";
+import {
+  MAX_INJECTED_MEMORY_CHARS,
+  MEMORY_EMBED_TIMEOUT_MS,
+} from "../../modules/context/assembly";
+import type {
+  MemoryRecallOptions,
+  MemoryScope,
+  MemoryEvidenceStatus,
+  MemoryFact,
+} from "../../internal/contracts/memory";
+import { defaultContextPorts } from "../../context/defaultContextPorts";
 import { detectSecret, getMemoryStore } from "../../memory/memoryStore";
 import historyManager from "../../util/history";
 import { getOptionalStringArg, getStringArg } from "../parseArgs";
@@ -43,6 +52,95 @@ function asOfArg(args: unknown): number | undefined {
     throw new Error("asOf must be an ISO-8601 timestamp.");
   }
   return parsed;
+}
+
+const MEMORY_EVIDENCE_STATUSES = [
+  "user_confirmed",
+  "model_proposed",
+  "agent_inferred",
+  "legacy_unverified",
+] as const;
+
+function memoryRecallOptions(args: unknown): MemoryRecallOptions {
+  const values = args as Record<string, unknown> | undefined;
+  const requestedScope = getOptionalStringArg(args, "scope")?.trim();
+  const scope = requestedScope
+    ? memoryScopeArg(values, true, true)
+    : undefined;
+  const statusValue = getOptionalStringArg(args, "evidenceStatus");
+  if (
+    statusValue &&
+    !MEMORY_EVIDENCE_STATUSES.includes(statusValue as MemoryEvidenceStatus)
+  ) {
+    throw new Error(
+      `evidenceStatus must be one of: ${MEMORY_EVIDENCE_STATUSES.join(", ")}.`,
+    );
+  }
+  const minimum = getOptionalStringArg(args, "minConfidence");
+  const minConfidence = minimum === undefined ? undefined : Number(minimum);
+  if (
+    minConfidence !== undefined &&
+    (!Number.isFinite(minConfidence) || minConfidence < 0 || minConfidence > 1)
+  ) {
+    throw new Error("minConfidence must be a number between 0 and 1.");
+  }
+  return {
+    ...(scope ? { scope } : {}),
+    ...(asOfArg(args) === undefined ? {} : { asOf: asOfArg(args) }),
+    ...(statusValue
+      ? { evidenceStatus: statusValue as MemoryEvidenceStatus }
+      : {}),
+    ...(["source", "sessionId", "taskId", "runId", "repository", "path"] as const)
+      .flatMap((key) => {
+        const value = getOptionalStringArg(args, key)?.trim();
+        return value ? [{ [key]: value }] : [];
+      })
+      .reduce((all, field) => Object.assign(all, field), {}),
+    ...(minConfidence === undefined ? {} : { minConfidence }),
+  };
+}
+
+async function semanticMemoryMatches(
+  query: string,
+  facts: MemoryFact[],
+): Promise<MemoryFact[]> {
+  if (!query.trim() || facts.length === 0) return [];
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const embed = defaultContextPorts().memory.embed;
+    const vectors = await Promise.race([
+      embed([query, ...facts.slice(0, 100).map(({ text }) => text)]),
+      new Promise<number[][]>((resolve) => {
+        timer = setTimeout(resolve, MEMORY_EMBED_TIMEOUT_MS, []);
+        timer.unref?.();
+      }),
+    ]);
+    if (vectors.length < 2) return [];
+    const [target, ...factVectors] = vectors;
+    if (!target?.length) return [];
+    return facts
+      .slice(0, factVectors.length)
+      .map((fact, index) => {
+        const vector = factVectors[index];
+        if (!vector || vector.length !== target.length) {
+          return { fact, score: -Infinity };
+        }
+        const score = vector.reduce(
+          (sum, value, dimension) => sum + value * target[dimension],
+          0,
+        );
+        return { fact, score };
+      })
+      .filter(({ score }) => score >= 0.25)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 8)
+      .map(({ fact }) => fact);
+  } catch {
+    // Semantic recall is an enhancement; lexical matches remain available.
+    return [];
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 function formatMemoryFact(fact: {
@@ -95,25 +193,28 @@ export const rememberFactImpl: ToolImpl = async (args, { ide }) => {
 
 export const recallMemoryImpl: ToolImpl = async (args, { ide }) => {
   const query = getOptionalStringArg(args, "query");
-  const requestedScope = getOptionalStringArg(args, "scope")?.trim();
-  const scope = requestedScope
-    ? memoryScopeArg({ ...((args ?? {}) as Record<string, unknown>), scope: requestedScope }, true, true)
-    : undefined;
-  const asOf = asOfArg(args);
-  const facts = (await getMemoryStore(ide)).recall(query, {
-    ...(scope ? { scope } : {}),
-    ...(asOf === undefined ? {} : { asOf }),
-  });
+  const filters = memoryRecallOptions(args);
+  const store = await getMemoryStore(ide);
+  const lexical = store.recall(query, filters);
+  const candidates = query ? store.recall(undefined, filters) : [];
+  const semantic = query
+    ? await semanticMemoryMatches(query, candidates)
+    : [];
+  const byId = new Map<string, MemoryFact>();
+  for (const fact of [...lexical, ...semantic, ...(query ? [] : candidates)]) {
+    if (!byId.has(fact.id)) byId.set(fact.id, fact);
+  }
+  const facts = [...byId.values()];
   return [
     {
       name: "Memory",
-      description: "Stored memory facts with source, evidence status and temporal validity",
+      description: "Local lexical and semantic memory results with source, evidence status and temporal validity",
       content:
         facts.length === 0
           ? "No matching facts in this scope and validity interval."
           : facts
               .map(formatMemoryFact)
-              .join("\n")
+              .join("\\n")
               .slice(0, MAX_INJECTED_MEMORY_CHARS),
     },
   ];
