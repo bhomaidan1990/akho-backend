@@ -168,10 +168,19 @@ async function callHttpTool(
   args: any,
   extras: ToolExtras,
 ): Promise<ContextItem[]> {
+  if (extras.abortSignal?.aborted) {
+    throw new Error("HTTP tool call was cancelled before dispatch; not submitted.");
+  }
   const response = await extras.fetch(url, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
+      "Idempotency-Key": `akho-${hashToolArguments({
+        url,
+        args,
+        sessionId: extras.sessionId ?? "no-session",
+        toolCallId: extras.toolCallId ?? "no-tool-call",
+      })}`,
     },
     body: JSON.stringify({
       arguments: args,
@@ -179,6 +188,11 @@ async function callHttpTool(
     signal: extras.abortSignal,
   });
 
+  if (extras.abortSignal?.aborted) {
+    throw new Error(
+      "HTTP tool call was cancelled after dispatch; outcome unknown, verify external state before any retry.",
+    );
+  }
   const data = await readJson(response, `Tool at ${url}`);
   if (
     !Array.isArray(data?.output) ||
@@ -715,10 +729,10 @@ async function callToolFromUri(
       // ambiguous failure is blocked before execution until a read-only
       // call on this server succeeds in this session.
       const sessionId = extras.sessionId;
+      const guardSessionId = sessionId ?? "__no_session__";
       const eventId = extras.toolCallId;
       if (
-        sessionId &&
-        mcpDuplicateGuard.isBlocked(sessionId, mcpId, toolName, originalArgs)
+        mcpDuplicateGuard.isBlocked(guardSessionId, mcpId, toolName, originalArgs)
       ) {
         const loop = recordMcpLoopFailure({
           sessionId,
@@ -747,8 +761,8 @@ async function callToolFromUri(
         );
       }
       const armGuardIfAmbiguous = (classification: McpErrorClassification) => {
-        if (sessionId && classification.sideEffectUnknown) {
-          mcpDuplicateGuard.arm(sessionId, mcpId, toolName, originalArgs);
+        if (classification.sideEffectUnknown) {
+          mcpDuplicateGuard.arm(guardSessionId, mcpId, toolName, originalArgs);
         }
       };
       // Capability gate (issue 446), backend enforcement for both
@@ -1000,8 +1014,8 @@ async function callToolFromUri(
         const readOnly =
           (name === toolName && extras.tool?.readonly === true) ||
           target?.annotations?.readOnlyHint === true;
-        if (sessionId && !readOnly) {
-          mcpDuplicateGuard.arm(sessionId, mcpId, name, args);
+        if (!readOnly) {
+          mcpDuplicateGuard.arm(guardSessionId, mcpId, name, args);
         }
       };
       if (extras.abortSignal?.aborted) {
@@ -1440,11 +1454,11 @@ async function callToolFromUri(
       }
       // A successful read-only call counts as state verification.
       if (
-        sessionId &&
+        extras.tool?.readonly === true ||
         client.tools.find((tool) => tool.name === toolName)?.annotations
           ?.readOnlyHint === true
       ) {
-        mcpDuplicateGuard.clearForServer(sessionId, mcpId);
+        mcpDuplicateGuard.clearForServer(guardSessionId, mcpId);
       }
 
       let mcpUiState: McpUiState | undefined = undefined;

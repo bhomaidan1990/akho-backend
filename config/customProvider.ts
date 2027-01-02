@@ -664,7 +664,9 @@ function toInfo(entry: any): CustomProviderModelInfo {
       entry.model,
       ...(genericLocal ? [] : [storedName]),
       ...(Array.isArray(entry.legacyModelIds) ? entry.legacyModelIds : []),
-    ],
+    ].filter(
+      (alias) => !route.localDefault || !isGenericLocalProviderName(alias),
+    ),
     model: entry.model,
     apiBase: route.apiBase ?? entry.apiBase,
     provider: route.provider,

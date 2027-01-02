@@ -114,6 +114,20 @@ export async function browserToolImpl(
     operation,
   });
 
+  const writeOperation = [
+    "click",
+    "fill",
+    "select",
+    "set-checked",
+    "press-key",
+    "action-plan",
+    "submit-form",
+    "run-javascript",
+    "scroll",
+  ].includes(operation.kind);
+  const abortMessage = writeOperation
+    ? "Browser write was cancelled after dispatch; outcome unknown, verify page state before any retry."
+    : "Browser request was cancelled";
   const abortSignal = extras.abortSignal;
   let abortHandler: (() => void) | undefined;
   let result: BrowserResult;
@@ -127,7 +141,7 @@ export async function browserToolImpl(
               void extras.ide
                 .browserCancel?.(request.requestId, request.continueSessionId)
                 .catch(() => undefined);
-              reject(new Error("Browser request was cancelled"));
+              reject(new Error(abortMessage));
             };
             abortSignal.addEventListener("abort", abortHandler, { once: true });
             if (abortSignal.aborted) abortHandler();
@@ -140,7 +154,7 @@ export async function browserToolImpl(
     }
   }
   if (abortSignal?.aborted) {
-    throw new Error("Browser request was cancelled");
+    throw new Error(abortMessage);
   }
   if (!result.ok) {
     throw new Error(

@@ -1,7 +1,8 @@
 import { expect, test, vi } from "vitest";
-import type { IContinueServerClient } from "../../continueServer/interface";
 import { getComputeDeleteAddRemove, SqliteDb } from "../refreshIndex";
 import { ChunkCodebaseIndex } from "./ChunkCodebaseIndex";
+
+type TestClient = ConstructorParameters<typeof ChunkCodebaseIndex>[1];
 
 vi.mock("../../llm/countTokens", () => ({ countTokensAsync: async () => 1 }));
 vi.mock("./code", () => ({ codeChunker: async function* () {} }));
@@ -13,7 +14,7 @@ test("chunkless syntax trees fall back to text and delete by path and branch", a
   const read = async () => "one\ntwo\nthree\nfour";
   const index = new ChunkCodebaseIndex(
     read,
-    { connected: false } as IContinueServerClient,
+    { connected: false } as unknown as TestClient,
     8,
   );
   const refresh = async (branch: string, paths: string[]) => {
@@ -79,7 +80,7 @@ test("local-only reference indexing bypasses the remote chunk cache", async () =
         ],
       },
     })),
-  } as unknown as IContinueServerClient;
+  } as unknown as TestClient;
   const read = async () => "local repository source\nwith two lines";
   const index = new ChunkCodebaseIndex(read, client, 64);
   const tag = {
@@ -126,7 +127,7 @@ test("local-only reference refresh bypasses the connected remote chunk cache", a
   const client = {
     connected: true,
     getFromIndexCache,
-  } as unknown as IContinueServerClient;
+  } as unknown as TestClient;
   const readFile = vi.fn(async () => "const localReference = true;\n");
   const index = new ChunkCodebaseIndex(readFile, client, 128);
   const tag = {

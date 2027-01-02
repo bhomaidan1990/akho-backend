@@ -196,6 +196,21 @@ describe("SubagentOrchestrator", () => {
     expect(unknown.workers[0].result?.status).toBe("blocked");
   });
 
+  it("expired fence blocks worker tool execution, late write never runs", async () => {
+    let executions = 0;
+    const { orchestrator } = makeOrchestrator(
+      [{ tool: "grep_search", args: { query: "callTool" } }, submitTurn],
+      { fence: () => false, executeTool: async () => { executions++; return "late write"; } },
+    );
+    const snapshot = await orchestrator.startRun(
+      [{ workerId: "w-expired", title: "Trace", prompt: "Find callTool" }],
+      { sessionId: "s-expired" },
+    );
+    expect(executions).toBe(0);
+    expect(snapshot.workers[0].status).toBe("unknown");
+    expect(snapshot.workers[0].result?.status).toBe("blocked");
+  });
+
   it("does not execute a repeated identical read, it forces submit with gathered evidence", async () => {
     let executions = 0;
     const { orchestrator } = makeOrchestrator(

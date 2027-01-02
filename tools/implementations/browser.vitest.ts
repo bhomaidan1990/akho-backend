@@ -196,3 +196,28 @@ test("browser console output and script results are marked as untrusted", async 
   assert.match(value, /untrusted/i);
   assert.match(value, /The script threw: Error: broken/);
 });
+
+test("aborting a browser write reports outcome unknown, never plain cancelled", async () => {
+  const controller = new AbortController();
+  const cancellations: unknown[] = [];
+  const result = browserToolImpl(
+    "browser_submit_form",
+    {
+      tabHandle: "7e0c3f49-16b2-44c9-85c1-a6d64d76f170",
+      formHandle: "8e0c3f49-16b2-44c9-85c1-a6d64d76f170",
+    },
+    toolExtras(
+      {
+        browserRequest: () => new Promise(() => undefined),
+        browserCancel: async (...args: unknown[]) => {
+          cancellations.push(args);
+          return { cancelled: true };
+        },
+      },
+      controller.signal,
+    ),
+  );
+  controller.abort();
+  await assert.rejects(result, /outcome unknown/i);
+  assert.equal(cancellations.length, 1);
+});

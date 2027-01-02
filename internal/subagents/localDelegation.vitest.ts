@@ -329,6 +329,7 @@ describe("LocalDelegationAdapter", () => {
     const callTool = vi.fn(async (tool: string) => {
       if (tool === "list_backends") return { backends: [{ name: "test" }] };
       if (tool === "spawn_task") return { task_id: "ext-2" };
+      if (tool === "task_status") return { state: "cancelled" };
       return {};
     });
     const adapter = new LocalDelegationAdapter(callTool);
@@ -492,6 +493,7 @@ it("cancel during submit cancels the external task once", async () => {
         release = resolve;
       });
     }
+    if (tool === "task_status") return { state: "cancelled" };
     return {};
   });
   const submitted = adapter.submit("w-race", {
@@ -634,6 +636,7 @@ describe("local delegation gate and recovery", () => {
         if (cancelCalls === 1) throw new Error("cancel unavailable");
         return {};
       }
+      if (tool === "task_status") return { state: "cancelled" };
       throw new Error(tool);
     });
     await adapter.submit("w-cancel-retry", {
@@ -727,6 +730,84 @@ describe("external fencing #96", () => {
     }, {}, { fencingToken: { holderId: "h2", generation: 2 }, currentGeneration: () => 2 });
     await adapter2.submit("w-cancel-2", { ...req });
     await expect(adapter2.cancel("w-cancel-2")).resolves.toBe(true);
+  });
+  it("half-configured fencing fails closed, never submits", async () => {
+    const calls: string[] = [];
+    const tokenOnly = new LocalDelegationAdapter(async (tool) => { calls.push(tool); return { backends: [{ name: "alpha" }] }; }, {}, { fencingToken: { holderId: "h1", generation: 1 } });
+    await expect(tokenOnly.submit("w-half-token", { ...req })).rejects.toThrow(/fencing/);
+    const generationOnly = new LocalDelegationAdapter(async (tool) => { calls.push(tool); return { backends: [{ name: "alpha" }] }; }, {}, { currentGeneration: () => 1 });
+    await expect(generationOnly.submit("w-half-gen", { ...req })).rejects.toThrow(/fencing/);
+    expect(calls).not.toContain("spawn_task");
+    expect(() => assertExternalFenceCurrent({ holderId: "h", generation: 1 }, undefined, "submit")).toThrow(/fencing/);
+    expect(() => assertExternalFenceCurrent(undefined, 1, "commit")).toThrow(/fencing/);
+  });
+  it("cancel without token is verified against external state", async () => {
+    let externalState = "running";
+    const adapter = new LocalDelegationAdapter(async (tool) => {
+      if (tool === "list_backends") return { backends: [{ name: "alpha" }] };
+      if (tool === "spawn_task") return { task_id: "ext-cancel-notoken" };
+      if (tool === "cancel_task") return {};
+      if (tool === "task_status") return { state: externalState };
+      return {};
+    });
+    await adapter.submit("w-cancel-notoken", { ...req });
+    await expect(adapter.cancel("w-cancel-notoken")).resolves.toBe(false);
+    externalState = "cancelled";
+    await expect(adapter.cancel("w-cancel-notoken")).resolves.toBe(true);
+  });
+  it("wait and status carry fencing_token to external commit path", async () => {
+    const seen: Array<[string, unknown]> = [];
+    const adapter = new LocalDelegationAdapter(async (tool, args) => {
+      seen.push([tool, args]);
+      if (tool === "list_backends") return { backends: [{ name: "alpha" }] };
+      if (tool === "spawn_task") return { task_id: "ext-token-paths" };
+      if (tool === "wait_task") return { state: "completed", backend: "alpha", result: "summary text here" };
+      if (tool === "task_status") return { state: "completed" };
+      return {};
+    }, {}, { fencingToken: { holderId: "h1", generation: 4 }, currentGeneration: () => 4 });
+    const result = await adapter.execute("w-token-paths", { ...req });
+    expect(result.ok).toBe(true);
+    await adapter.status("w-token-paths");
+    for (const tool of ["spawn_task", "wait_task", "task_status"]) {
+      expect(seen.find(([name]) => name === tool)?.[1]).toMatchObject({
+        fencing_token: { holderId: "h1", generation: 4 },
+      });
+    }
+  });
+  it("spawn_task carries a stable idempotency_key for the same submission", async () => {
+    const seen: any[] = [];
+    const make = () => new LocalDelegationAdapter(async (tool, args) => {
+      if (tool === "list_backends") return { backends: [{ name: "alpha" }] };
+      seen.push(args); return { task_id: "ext-idem" };
+    }, {}, { scopeId: "run-idem:attempt-1" });
+    await make().submit("w-idem", { ...req });
+    await make().submit("w-idem", { ...req });
+    expect(seen).toHaveLength(1);
+    expect(typeof seen[0].idempotency_key).toBe("string");
+    expect(seen[0].idempotency_key.length).toBeGreaterThan(16);
+  });
+  it("unknown spawn outcome refuses blind resubmission, no second spawn_task", async () => {
+    let spawns = 0;
+    const adapter = new LocalDelegationAdapter(async (tool) => {
+      if (tool === "list_backends") return { backends: [{ name: "alpha" }] };
+      spawns++; throw new Error("connection closed after dispatch");
+    }, {}, { scopeId: "run-unknown:attempt-1" });
+    await expect(adapter.submit("w-unknown", { ...req })).rejects.toThrow(/connection closed/);
+    await expect(adapter.submit("w-unknown", { ...req })).rejects.toThrow(/unknown|duplicate/i);
+    expect(spawns).toBe(1);
+  });
+  it("generation change during spawn_task cancels late external task, outcome unknown", async () => {
+    let generation = 1;
+    const calls: string[] = [];
+    const adapter = new LocalDelegationAdapter(async (tool) => {
+      calls.push(tool);
+      if (tool === "list_backends") return { backends: [{ name: "alpha" }] };
+      if (tool === "spawn_task") { generation = 2; return { task_id: "ext-late-gen" }; }
+      if (tool === "task_status") return { state: "cancelled" };
+      return {};
+    }, {}, { fencingToken: { holderId: "h1", generation: 1 }, currentGeneration: () => generation });
+    await expect(adapter.submit("w-late-gen", { ...req })).rejects.toThrow(/unknown|Stale/i);
+    expect(calls).toContain("cancel_task");
   });
   it("uncertain durable state refuses duplicate submission", async () => {
     const adapter = new LocalDelegationAdapter(async () => ({}), {}, { durableState: { uncertain: true } });
