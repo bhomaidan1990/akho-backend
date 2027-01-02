@@ -776,10 +776,12 @@ export class WorkerJournal {
     endpointId?: string;
     modelId?: string;
   }): WorkerEvent | undefined {
-    if (!input.requestId?.trim()) return undefined;
+    const requestId = input.requestId?.trim().slice(0, 200);
+    if (!requestId) return undefined;
     const duplicate = this.readAll().some((event) =>
       event.type === "inference_request" && event.runId === input.runId &&
-      event.workerId === input.taskId && event.payload.requestId === input.requestId!.trim());
+      event.workerId === input.taskId && event.attemptId === input.attemptId &&
+      event.payload.requestId === requestId);
     if (duplicate) return undefined;
     return this.append({
       runId: input.runId,
@@ -789,7 +791,7 @@ export class WorkerJournal {
       type: "inference_request",
       payload: {
         taskId: input.taskId,
-        requestId: input.requestId.trim().slice(0, 200),
+        requestId,
         ...(input.endpointId ? { endpointId: input.endpointId } : {}),
         ...(input.modelId ? { modelId: input.modelId } : {}),
       },

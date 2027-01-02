@@ -173,7 +173,7 @@ describe("LlamaRack provider", () => {
           // consume
         }
       });
-      expect(seen).toEqual(["req-header-1", "chatcmpl-1"]);
+      expect(seen).toEqual(["req-header-1"]);
     } finally {
       server.close();
     }

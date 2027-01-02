@@ -1,6 +1,6 @@
 import { ModelRole } from "../config/yaml-schema";
 import { fetchwithRequestOptions } from "./openai-adapters/fetch";
-import { extractInferenceRequestId, inferenceRequestContext } from "../internal/llm/localInference";
+import { extractInferenceRequestId, noteInferenceRequestId, resetInferenceRequestTurn } from "../internal/llm/localInference";
 import { findLlmInfo } from "./llm-info";
 import {
   BaseLlmApi,
@@ -485,6 +485,7 @@ export abstract class BaseLLM implements ILLM {
 
   private async parseError(resp: any): Promise<Error> {
     let text = await resp.text();
+    try { this.noteRequestId(extractInferenceRequestId({ body: JSON.parse(text) })); } catch { /* not JSON */ }
 
     if (resp.status === 404 && !resp.url.includes("/v1")) {
       let parsedError: any;
@@ -552,10 +553,10 @@ export abstract class BaseLLM implements ILLM {
     return error;
   }
 
-  noteRequestId(requestId: string | undefined): void {
-    if (!requestId || this.lastRequestId === requestId) return;
+  noteRequestId(requestId: string | undefined, source: "header" | "body" = "body"): void {
+    if (!requestId) return;
     this.lastRequestId = requestId;
-    inferenceRequestContext.getStore()?.onRequestId(requestId);
+    noteInferenceRequestId(requestId, source);
   }
 
   fetch(url: RequestInfo | URL, init?: RequestInit): Promise<Response> {
@@ -568,7 +569,7 @@ export abstract class BaseLLM implements ILLM {
           { ...this.requestOptions },
         );
         const requestId = extractInferenceRequestId({ headers: resp.headers });
-        if (requestId) this.noteRequestId(requestId);
+        if (requestId) this.noteRequestId(requestId, "header");
 
         // Error mapping to be more helpful
         if (!resp.ok) {
@@ -1478,6 +1479,7 @@ export abstract class BaseLLM implements ILLM {
   ): AsyncGenerator<ChatMessage, PromptLog> {
     const startedAt = performance.now();
     this.lastRequestId = undefined;
+    resetInferenceRequestTurn();
     const { messages, window, prompt, completionOptions, logEnabled } =
       await this.prepareChatRequest(
         _messages,

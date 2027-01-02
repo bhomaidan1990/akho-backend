@@ -173,6 +173,24 @@ export function extractInferenceRequestId(input: {
   return undefined;
 }
 
-export const inferenceRequestContext = new AsyncLocalStorage<{
+export interface InferenceRequestStore {
   onRequestId: (requestId: string) => void;
-}>();
+  seen?: Set<string>;
+  headerSeen?: boolean;
+}
+export const inferenceRequestContext = new AsyncLocalStorage<InferenceRequestStore>();
+export function noteInferenceRequestId(requestId: string | undefined, source: "header" | "body" = "body"): void {
+  const id = requestId?.trim().slice(0, 200);
+  const store = inferenceRequestContext.getStore();
+  if (!id || !store) return;
+  store.seen ??= new Set();
+  if (source === "body" && store.headerSeen) return;
+  if (store.seen.has(id)) return;
+  store.seen.add(id);
+  if (source === "header") store.headerSeen = true;
+  store.onRequestId(id);
+}
+export function resetInferenceRequestTurn(): void {
+  const store = inferenceRequestContext.getStore();
+  if (store) { store.seen = new Set(); store.headerSeen = false; }
+}

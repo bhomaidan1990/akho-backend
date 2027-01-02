@@ -8,6 +8,7 @@ import { BodyInit, RequestInit, Response } from "node-fetch";
 import { getAgentOptions } from "./getAgentOptions.js";
 import patchedFetch from "./node-fetch-patch.js";
 import { getProxy, shouldBypassProxy } from "./util.js";
+import { extractInferenceRequestId, noteInferenceRequestId } from "../../../internal/llm/localInference";
 
 const { http, https } = (followRedirects as any).default;
 
@@ -187,6 +188,7 @@ export async function fetchwithRequestOptions(
       await logResponse(resp);
     }
 
+    noteInferenceRequestId(extractInferenceRequestId({ headers: resp.headers }), "header");
     if (!resp.ok) {
       const requestId = resp.headers.get("x-request-id");
       if (requestId) {

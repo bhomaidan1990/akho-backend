@@ -510,6 +510,7 @@ class OpenAI extends BaseLLM {
     });
 
     for await (const value of streamSse(response)) {
+      this.noteRequestId(extractInferenceRequestId({ body: value }));
       if (value.choices?.[0]?.text && value.finish_reason !== "eos") {
         yield value.choices[0].text;
       }
