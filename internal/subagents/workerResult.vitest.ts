@@ -673,4 +673,14 @@ describe("#131 lifecycle and trim", () => {
     expect(result.truncatedFindings).toBeGreaterThan(0);
     expect(result.findings.some((f) => f.evidence.some((e) => e.verified))).toBe(true);
   });
+  it("initial finding cap prefers verified and records dropped count", () => {
+    const findings = [
+      ...Array.from({ length: 12 }, (_, i) => ({ claim: `unverified ${i}`, evidence: [{ path: `u${i}.ts`, observation: "o", verified: false }] })),
+      { claim: "verified last", evidence: [{ path: "v.ts", observation: "o", verified: true }] },
+    ];
+    const result = capWorkerResult({ schemaVersion: 1, status: "completed", summary: "s", filesRead: [], blockers: [], findings } as never);
+    expect(result.findings.some((f) => f.claim === "verified last")).toBe(true);
+    expect(result.truncated).toBe(true);
+    expect(result.truncatedFindings).toBe(1);
+  });
 });

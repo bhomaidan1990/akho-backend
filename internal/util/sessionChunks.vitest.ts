@@ -180,6 +180,17 @@ describe("sessionChunks", () => {
     expect(transfers.pendingCharCount).toBe(0);
   });
 
+  it("duplicate chunk counts as transfer activity", () => {
+    let now = 1_000;
+    const transfers = new SessionTransfers({ ttlMs: 100, now: () => now });
+    const full = "x".repeat(SESSION_CHUNK_CHARS);
+    transfers.addChunk("s1", "t1", chunk(0, 2, full));
+    now += 90;
+    transfers.addChunk("s1", "t1", chunk(0, 2, full));
+    now += 90;
+    expect(transfers.pendingTransfers).toBe(1);
+  });
+
   it("rejects malformed chunks", () => {
     const transfers = new SessionTransfers();
     expect(() => transfers.addChunk("s1", "t1", chunk(2, 2, "x"))).toThrow(

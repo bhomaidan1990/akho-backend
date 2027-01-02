@@ -617,3 +617,89 @@ describe("#133 repair caps and accidental write", () => {
     expect(r.continuationObjectives).toBeUndefined();
   });
 });
+
+describe("#133 continuation batch dependency order", () => {
+  it("orders dependencies before dependents across batches", () => {
+    const subtasks = [
+      task("dependent", ["foundation"]),
+      ...Array.from({ length: 24 }, (_, i) => task(`filler-${i}`)),
+      task("foundation"),
+    ];
+    const prepared = prepareDecompositionPlan(plan(subtasks));
+    const all = prepared.plans.flatMap((p: any) => p.subtasks);
+    const ids = all.map((t: any) => t.id);
+    expect(ids.indexOf("foundation")).toBeLessThan(ids.indexOf("dependent"));
+    expect(all.find((t: any) => t.id === "dependent")).toBeDefined();
+  });
+
+  it("rejects a cycle spanning continuation batches instead of dropping its edges", () => {
+    const subtasks = [
+      task("cycle-a", ["cycle-b"]),
+      ...Array.from({ length: 24 }, (_, i) => task("filler-" + i)),
+      task("cycle-b", ["cycle-a"]),
+      task("after-cycle", ["cycle-a"]),
+    ];
+    const prepared = prepareDecompositionPlan(plan(subtasks));
+    expect(prepared.rejectedSubtasks.map((t) => t.id)).toEqual(
+      expect.arrayContaining(["cycle-a", "cycle-b", "after-cycle"]),
+    );
+    const all = prepared.plans.flatMap((p: any) => p.subtasks);
+    expect(all.map((t: any) => t.id)).not.toEqual(
+      expect.arrayContaining(["cycle-a", "cycle-b", "after-cycle"]),
+    );
+    for (const batch of prepared.plans) {
+      expect(validateDecompositionPlan(batch, { maxContextTokens: 1000000, maxToolCalls: 500, maxTimeSeconds: 10000 }).ok).toBe(true);
+    }
+  });
+  it("propagates rejected and missing prerequisites through multi-level chains", () => {
+    const subtasks = [
+      task("write-root", [], { kind: "write", mode: "write", writeCapabilities: ["edit_file"] }),
+      task("after-write", ["write-root"]),
+      task("after-after-write", ["after-write"]),
+      task("missing-root", ["does-not-exist"]),
+      task("after-missing", ["missing-root"]),
+      task("after-after-missing", ["after-missing"]),
+      task("self-dep", ["self-dep"]),
+      task("independent-a"),
+      task("independent-b"),
+    ];
+    const prepared = prepareDecompositionPlan(plan(subtasks));
+    expect(prepared.rejectedSubtasks.map((t) => t.id)).toEqual(
+      expect.arrayContaining([
+        "write-root",
+        "after-write",
+        "after-after-write",
+        "missing-root",
+        "after-missing",
+        "after-after-missing",
+        "self-dep",
+      ]),
+    );
+    expect(
+      prepared.rejectedSubtasks.find((t) => t.id === "missing-root")?.reason,
+    ).toContain("missing subtask does-not-exist");
+    const all = prepared.plans.flatMap((p: any) => p.subtasks);
+    expect(all.map((t: any) => t.id)).toEqual(
+      expect.arrayContaining(["independent-a", "independent-b"]),
+    );
+    expect(all.map((t: any) => t.id)).not.toEqual(
+      expect.arrayContaining(["after-write", "after-missing", "self-dep"]),
+    );
+  });
+
+  it("blocks dependents of a rejected prerequisite across continuation batches", () => {
+    const subtasks = [
+      ...Array.from({ length: 24 }, (_, i) => task(`filler-${i}`)),
+      task("late-write", [], { kind: "write", mode: "write", writeCapabilities: ["edit_file"] }),
+      task("late-dependent", ["late-write"]),
+      task("late-dependent-2", ["late-dependent"]),
+    ];
+    const prepared = prepareDecompositionPlan(plan(subtasks));
+    expect(prepared.rejectedSubtasks.map((t) => t.id)).toEqual(
+      expect.arrayContaining(["late-write", "late-dependent", "late-dependent-2"]),
+    );
+    const all = prepared.plans.flatMap((p: any) => p.subtasks);
+    expect(all).toHaveLength(24);
+    expect(all.map((t: any) => t.id)).not.toContain("late-dependent");
+  });
+});

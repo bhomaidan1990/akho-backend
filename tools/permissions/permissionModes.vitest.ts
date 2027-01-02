@@ -564,9 +564,9 @@ describe("fail-closed defaults (slice 3D)", () => {
     expect(d.reason).toBe("invalid-policy-deny");
   });
 
-  it("sanitizePermissionMode: missing=smart, invalid=manual", () => {
-    expect(sanitizePermissionMode(undefined)).toBe("smart");
-    expect(sanitizePermissionMode(null)).toBe("smart");
+  it("sanitizePermissionMode: missing=manual, invalid=manual", () => {
+    expect(sanitizePermissionMode(undefined)).toBe("manual");
+    expect(sanitizePermissionMode(null)).toBe("manual");
     expect(sanitizePermissionMode("autonomous")).toBe("autonomous");
     expect(sanitizePermissionMode("AUTONOMOUS")).toBe("manual");
     expect(sanitizePermissionMode(42)).toBe("manual");
@@ -969,5 +969,13 @@ describe("#131 delegate_status risk", () => {
   it("inspect is read, cancel is write", () => {
     expect(classifyToolRisk("delegate_status", { args: { action: "inspect" } })).toBe("read");
     expect(classifyToolRisk("delegate_status", { args: { action: "cancel" } })).toBe("write");
+  });
+  it("smart mode asks for delegate_status cancel, auto for inspect", () => {
+    const cancel = decidePermission(base({ toolName: "delegate_status", args: { action: "cancel" } }));
+    expect(cancel.risk).toBe("write");
+    expect(cancel.policy).toBe("allowedWithPermission");
+    const inspect = decidePermission(base({ toolName: "delegate_status", args: { action: "inspect" } }));
+    expect(inspect.risk).toBe("read");
+    expect(inspect.policy).toBe("allowedWithoutPermission");
   });
 });

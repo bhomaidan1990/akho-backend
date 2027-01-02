@@ -138,7 +138,10 @@ export class SessionTransfers {
     }
     const existing = entry?.parts.get(chunk.index);
     if (existing !== undefined) {
-      if (existing === chunk.data) return undefined;
+      if (existing === chunk.data) {
+        if (entry) entry.updatedAt = this.now();
+        return undefined;
+      }
       this.releaseSave(transferId);
       throw new Error("Invalid session chunk");
     }

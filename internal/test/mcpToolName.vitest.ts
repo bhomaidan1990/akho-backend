@@ -24,6 +24,12 @@ describe("closestMcpToolName (issue 439)", () => {
     ).toBeUndefined();
     expect(closestMcpToolName("", ["list_items"])).toBeUndefined();
   });
+
+  it("never suggests a different short tool name", () => {
+    expect(closestMcpToolName("ls", ["rm", "cp"])).toBeUndefined();
+    expect(closestMcpToolName("get", ["set", "put"])).toBeUndefined();
+    expect(closestMcpToolName("read", ["reed"])).toBeUndefined();
+  });
 });
 
 describe("formatMcpToolNameList (issue 439)", () => {

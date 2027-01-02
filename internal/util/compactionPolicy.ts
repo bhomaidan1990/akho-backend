@@ -187,8 +187,13 @@ export function summarizeOldToolOutputs(
   const toolIndexes = messages
     .map((m, i) => (m.role === "tool" ? i : -1))
     .filter((i) => i >= 0);
+  // An explicit token budget bounds every tool output, including the
+  // recent ones kept verbatim by default. Evidence and contextRequired
+  // messages stay preserved by the checks below either way.
   const summarizable = new Set(
-    toolIndexes.slice(0, Math.max(0, toolIndexes.length - keepRecent)),
+    options?.maxTokens !== undefined
+      ? toolIndexes
+      : toolIndexes.slice(0, Math.max(0, toolIndexes.length - keepRecent)),
   );
 
   let summarizedCount = 0;
