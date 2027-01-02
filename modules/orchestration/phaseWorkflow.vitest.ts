@@ -7,11 +7,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { WorkerJournal } from "../../subagents/journal";
 import type { SubtaskRunner } from "../../subagents/sequentialExecutor";
 import {
-  LANGGRAPH_SPIKE_PINS,
-  LANGGRAPH_SPIKE_VERDICT,
-} from "./langgraphSpike";
-import {
-  LANGGRAPH_SPIKE_DEFAULT_ENABLED,
+  PHASE_WORKFLOW_ENGINE,
   MemoryPhaseClaimStore,
   SqlitePhaseClaimStore,
   type PhaseName,
@@ -156,27 +152,18 @@ function harness(
   };
 }
 
-type Mode = "native" | "langgraph";
-
 function run(
-  mode: Mode,
   h: Harness,
   input: PhaseWorkflowInput,
   resumeDecision?: { approved: boolean; decisionId: string },
 ): Promise<PhaseWorkflowResult> {
-  return runPhaseWorkflow(input, h.deps, {
-    langGraphSpike: mode === "langgraph",
-    checkpointPath: h.checkpointPath,
-    resumeDecision,
-  });
+  return runPhaseWorkflow(input, h.deps, { resumeDecision });
 }
 
-describe.each(["native", "langgraph"] as Mode[])(
-  "phase workflow transitions (%s)",
-  (mode) => {
+describe("phase workflow transitions (native)", () => {
     it("runs inventory, synthesize, validate, approval, execute, review in order and passes", async () => {
       const h = harness();
-      const result = await run(mode, h, { runId: `pass-${mode}` });
+      const result = await run(h, { runId: `pass-native` });
       expect(result.status).toBe("passed");
       expect(result.phases).toEqual([
         "inventory",
@@ -186,21 +173,21 @@ describe.each(["native", "langgraph"] as Mode[])(
         "executePlan",
         "finalReview",
       ]);
-      expect(result.inventoryRef).toBe(`inventory:pass-${mode}`);
-      expect(result.executionRef).toBe(`plan-execution:pass-${mode}:v1:a1`);
+      expect(result.inventoryRef).toBe(`inventory:pass-native`);
+      expect(result.executionRef).toBe(`plan-execution:pass-native:v1:a1`);
       expect(h.counts.executeRunner).toBe(2);
     });
 
     it("replans with a new plan version and attempt identity when review fails, then passes", async () => {
       const h = harness({ reviewPasses: [false, true] });
-      const result = await run(mode, h, {
-        runId: `replan-${mode}`,
+      const result = await run(h, {
+        runId: `replan-native`,
         maxReplans: 1,
       });
       expect(result.status).toBe("passed");
       expect(result.planVersion).toBe(2);
       expect(result.attempt).toBe(2);
-      expect(result.attemptId).toBe(`replan-${mode}:v2:a2`);
+      expect(result.attemptId).toBe(`replan-native:v2:a2`);
       expect(h.counts.inventory).toBe(1);
       expect(h.counts.synthesizePlan).toBe(2);
       expect(h.counts.executeRunner).toBe(4);
@@ -208,16 +195,16 @@ describe.each(["native", "langgraph"] as Mode[])(
 
     it("stops at replan-exhausted and invalid-graph without executing past the bound", async () => {
       const exhausted = harness({ reviewPasses: [false, false] });
-      const exhaustedResult = await run(mode, exhausted, {
-        runId: `exhausted-${mode}`,
+      const exhaustedResult = await run(exhausted, {
+        runId: `exhausted-native`,
         maxReplans: 1,
       });
       expect(exhaustedResult.status).toBe("replan-exhausted");
       expect(exhaustedResult.attempt).toBe(2);
 
       const invalid = harness({ invalidFirst: true });
-      const invalidResult = await run(mode, invalid, {
-        runId: `invalid-${mode}`,
+      const invalidResult = await run(invalid, {
+        runId: `invalid-native`,
         maxReplans: 0,
       });
       expect(invalidResult.status).toBe("invalid-graph");
@@ -227,15 +214,15 @@ describe.each(["native", "langgraph"] as Mode[])(
 
     it("waits for human approval, then resumes exactly once on duplicate resume", async () => {
       const h = harness();
-      const input = { runId: `approval-${mode}`, requireApproval: true };
-      const waiting = await run(mode, h, input);
+      const input = { runId: `approval-native`, requireApproval: true };
+      const waiting = await run(h, input);
       expect(waiting.status).toBe("awaiting-approval");
       expect(h.counts.executeRunner).toBe(0);
       const decision = { approved: true, decisionId: "decision-1" };
-      const resumed = await run(mode, h, input, decision);
+      const resumed = await run(h, input, decision);
       expect(resumed.status).toBe("passed");
       expect(h.counts.executeRunner).toBe(2);
-      const duplicate = await run(mode, h, input, {
+      const duplicate = await run(h, input, {
         approved: false,
         decisionId: "decision-2-flip-attempt",
       });
@@ -246,10 +233,8 @@ describe.each(["native", "langgraph"] as Mode[])(
 
     it("rejects without executing when approval is denied", async () => {
       const h = harness();
-      const result = await run(
-        mode,
-        h,
-        { runId: `rejected-${mode}`, requireApproval: true },
+      const result = await run(h,
+        { runId: `rejected-native`, requireApproval: true },
         { approved: false, decisionId: "decision-no" },
       );
       expect(result.status).toBe("rejected");
@@ -258,10 +243,10 @@ describe.each(["native", "langgraph"] as Mode[])(
 
     it("recovers after a crash in final review without re-executing workers", async () => {
       const h = harness({ failReviewOnce: true });
-      const input = { runId: `crash-${mode}` };
-      await expect(run(mode, h, input)).rejects.toThrow(/simulated crash/);
+      const input = { runId: `crash-native` };
+      await expect(run(h, input)).rejects.toThrow(/simulated crash/);
       expect(h.counts.executeRunner).toBe(2);
-      const recovered = await run(mode, h, input);
+      const recovered = await run(h, input);
       expect(recovered.status).toBe("passed");
       expect(h.counts.executeRunner).toBe(2);
       expect(h.counts.synthesizePlan).toBe(1);
@@ -269,10 +254,10 @@ describe.each(["native", "langgraph"] as Mode[])(
 
     it("deduplicates concurrent duplicate submissions", async () => {
       const h = harness();
-      const input = { runId: `concurrent-${mode}` };
+      const input = { runId: `concurrent-native` };
       const [first, second] = await Promise.all([
-        run(mode, h, input),
-        run(mode, h, input),
+        run(h, input),
+        run(h, input),
       ]);
       expect(first.status).toBe("passed");
       expect(second.status).toBe("passed");
@@ -280,72 +265,14 @@ describe.each(["native", "langgraph"] as Mode[])(
       expect(h.counts.executeRunner).toBe(2);
       expect(h.counts.synthesizePlan).toBe(1);
     });
-  },
-);
+});
 
-describe("langgraph spike specifics", () => {
-  it("is opt-in, default off, pinned, and verdict DROP", () => {
-    expect(LANGGRAPH_SPIKE_DEFAULT_ENABLED).toBe(false);
-    expect(LANGGRAPH_SPIKE_VERDICT).toBe("DROP");
-    expect(LANGGRAPH_SPIKE_PINS.langgraph).toBe("1.8.2");
-    expect(LANGGRAPH_SPIKE_PINS.checkpointSqlite).toBe("1.1.1");
-    expect(LANGGRAPH_SPIKE_PINS.license).toBe("MIT");
-  });
-
-  it("requires an explicit checkpoint path when opted in", async () => {
-    const h = harness();
-    await expect(
-      runPhaseWorkflow({ runId: "no-checkpoint" }, h.deps, {
-        langGraphSpike: true,
-      }),
-    ).rejects.toThrow(/checkpointPath/);
-  });
-
-  it("restarts the approval node on interrupt resume but records one decision and executes once", async () => {
-    const h = harness();
-    const input = { runId: "interrupt-restart", requireApproval: true };
-    await run("langgraph", h, input);
-    const entriesBeforeResume = h.phaseEntries.filter(
-      (phase) => phase === "humanApproval",
-    ).length;
-    const result = await run("langgraph", h, input, {
-      approved: true,
-      decisionId: "decision-restart",
-    });
-    const entriesAfterResume = h.phaseEntries.filter(
-      (phase) => phase === "humanApproval",
-    ).length;
-    expect(result.status).toBe("passed");
-    expect(entriesBeforeResume).toBe(1);
-    expect(entriesAfterResume).toBe(2);
-    expect(h.counts.executeRunner).toBe(2);
-  });
-
-  it("recovers checkpoint and claims across a simulated process restart at approval", async () => {
-    const first = harness({ persistentClaims: true });
-    const input = { runId: "restart-approval", requireApproval: true };
-    const waiting = await run("langgraph", first, input);
-    expect(waiting.status).toBe("awaiting-approval");
-    const second = harness({ persistentClaims: true });
-    second.deps.claims = new SqlitePhaseClaimStore(first.claimsPath);
-    const resumed = await runPhaseWorkflow(input, second.deps, {
-      langGraphSpike: true,
-      checkpointPath: first.checkpointPath,
-      resumeDecision: { approved: true, decisionId: "decision-after-restart" },
-    });
-    expect(resumed.status).toBe("passed");
-    expect(second.counts.inventory).toBe(0);
-    expect(second.counts.synthesizePlan).toBe(0);
-    expect(second.counts.executeRunner).toBe(2);
-  });
-
-  it("fails closed when a phase claim was left incomplete by a crash", async () => {
-    const h = harness();
-    h.deps.claims!.claim("phase:claimed-crash:v1:a1:synthesizePlan");
-    await expect(
-      run("langgraph", h, { runId: "claimed-crash" }),
-    ).rejects.toThrow(/refusing to repeat/);
-    expect(h.counts.synthesizePlan).toBe(0);
-    expect(h.counts.executeRunner).toBe(0);
+describe("native-only phase workflow", () => {
+  it("has no LangGraph dependency or spike entrypoint", () => {
+    expect(PHASE_WORKFLOW_ENGINE).toBe("native");
+    const pkg = JSON.parse(fs.readFileSync(path.join(process.cwd(), "package.json"), "utf8"));
+    const deps = { ...pkg.dependencies, ...pkg.devDependencies };
+    expect(Object.keys(deps).filter((name) => name.includes("langchain") || name.includes("langgraph"))).toEqual([]);
+    expect(fs.existsSync(path.join(process.cwd(), "modules/orchestration/langgraphSpike.ts"))).toBe(false);
   });
 });

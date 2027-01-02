@@ -8,8 +8,7 @@ export default defineConfig({
   ssr: {
     external: [
       "@vscode/sqlite3",
-      "better-sqlite3",
-      "@lancedb/lancedb",
+          "@lancedb/lancedb",
       "onnxruntime-node",
       "@napi-rs/canvas",
     ],
