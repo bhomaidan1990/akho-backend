@@ -145,11 +145,13 @@ describe("local delegation plan runner", () => {
       const release: any = () => true;
       release.signal = new AbortController().signal;
       release.isCurrent = () => current[Math.min(checks++, current.length - 1)];
+      release.heartbeat = () => {};
       const runner = createLocalDelegationSubtaskRunner({
         nativeRunner: vi.fn(async () => { throw new Error("native should not run"); }),
         callTool,
         journal: { append: (event: any) => events.push(event), readAll: () => events } as any,
         runId: "run-stale-lease",
+        backend: "test",
         scheduler: { acquire: async () => release } as any,
       });
       const outcome = await runner({

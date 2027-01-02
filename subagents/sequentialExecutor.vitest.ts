@@ -9,7 +9,7 @@ import { WorkerResult } from "../internal/subagents/workerResult";
 import {
   buildSubtaskPrompt,
   createPhaseASubtaskRunner,
-  executeSequentialPlan,
+  executeSequentialPlan as executeSequentialPlanRaw,
   SequentialPlanExecutor,
   SubtaskRunner,
 } from "./sequentialExecutor";
@@ -70,6 +70,19 @@ function goodResult(pathName = "backend/a.ts"): WorkerResult {
 }
 
 const usage = { contextTokens: 500, toolCalls: 2, tokens: 300, wallMs: 40 };
+
+function identified(runner: SubtaskRunner): SubtaskRunner {
+  return async (args) => {
+    const outcome = await runner(args);
+    if (!outcome.result.taskId && !outcome.result.attemptId) {
+      outcome.result = { ...outcome.result, taskId: args.subtask.id, attemptId: args.attemptId };
+    }
+    return outcome;
+  };
+}
+
+const executeSequentialPlan: typeof executeSequentialPlanRaw = (args) =>
+  executeSequentialPlanRaw({ ...args, runSubtask: identified(args.runSubtask) });
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -227,6 +240,23 @@ describe("executeSequentialPlan", () => {
     expect(result.repairHistory).toHaveLength(2);
   });
 
+  it("missing or stale result identity is rejected, never stamped gap-G", async () => {
+    let aCalls = 0;
+    const runner: SubtaskRunner = async ({ subtask, attemptId }) => {
+      if (subtask.id !== "a") return { result: { ...goodResult(), taskId: subtask.id, attemptId }, usage };
+      aCalls++;
+      if (aCalls === 1) return { result: goodResult(), usage };
+      if (aCalls === 2) return { result: { ...goodResult(), taskId: "a", attemptId: "attempt:stale" }, usage };
+      return { result: { ...goodResult(), taskId: "a", attemptId }, usage };
+    };
+    const result = await executeSequentialPlanRaw({ enabled: true, planInput: planInput(), runSubtask: runner });
+    const a = result.records.find((r) => r.id === "a");
+    expect(aCalls).toBe(3);
+    expect(a?.status).toBe("completed");
+    expect(a?.repairTurns).toBe(2);
+    expect(a?.result?.attemptId).toContain(":repair:2");
+  });
+
   it("repair can succeed on the second bounded attempt", async () => {
     let aCalls = 0;
     const attemptIds: string[] = [];
@@ -278,7 +308,7 @@ describe("executeSequentialPlan", () => {
     const executor = new SequentialPlanExecutor({
       plan: validation.plan,
       order: validation.order,
-      runSubtask: async ({ subtask }) => {
+      runSubtask: identified(async ({ subtask }) => {
         calls++;
         if (subtask.id === "a") {
           return {
@@ -287,7 +317,7 @@ describe("executeSequentialPlan", () => {
           };
         }
         return { result: goodResult(), usage };
-      },
+      }),
     });
     await executor.run();
     const callsAfterRun = calls;
@@ -382,7 +412,7 @@ describe("executeSequentialPlan", () => {
     const executor = new SequentialPlanExecutor({
       plan: validation.plan,
       order: validation.order,
-      runSubtask: async ({ subtask }) => {
+      runSubtask: identified(async ({ subtask }) => {
         if (subtask.id === "a" && ++aAttempts === 1) {
           return {
             result: {
@@ -397,7 +427,7 @@ describe("executeSequentialPlan", () => {
           };
         }
         return { result: goodResult(), usage };
-      },
+      }),
     });
     expect(executor.cancelSubtask("c")).toBe(true);
     const first = await executor.run();

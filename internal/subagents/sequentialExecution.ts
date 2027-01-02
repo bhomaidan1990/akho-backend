@@ -161,18 +161,21 @@ export function checkTypedWorkerResult(
   envelope?: TaskEnvelope,
 ): ResultCheck {
   const errors: string[] = [];
-  if (envelope) {
-    if (envelope.taskId !== subtask.id) {
-      errors.push(`subtask ${subtask.id}: envelope taskId ${envelope.taskId} does not match`);
-    }
-    if (result.taskId !== undefined && result.taskId !== envelope.taskId) {
-      errors.push(`subtask ${subtask.id}: result taskId ${result.taskId} does not match envelope`);
-    }
-    if (result.attemptId !== undefined && result.attemptId !== envelope.attemptId) {
-      errors.push(`subtask ${subtask.id}: result attemptId does not match envelope attempt`);
-    }
-    if (result.provenance?.attemptId !== undefined && result.provenance.attemptId !== envelope.attemptId) {
+  if (envelope && envelope.taskId !== subtask.id) {
+    errors.push(`subtask ${subtask.id}: envelope taskId ${envelope.taskId} does not match`);
+  }
+  if (result.taskId !== (envelope?.taskId ?? subtask.id)) {
+    errors.push(`subtask ${subtask.id}: result taskId ${result.taskId ?? "missing"} does not match envelope`);
+  }
+  if (!result.attemptId || (envelope && result.attemptId !== envelope.attemptId)) {
+    errors.push(`subtask ${subtask.id}: result attemptId ${result.attemptId ?? "missing"} does not match envelope attempt`);
+  }
+  if (result.provenance) {
+    if (result.provenance.attemptId !== (envelope?.attemptId ?? result.attemptId)) {
       errors.push(`subtask ${subtask.id}: result provenance attemptId does not match envelope attempt`);
+    }
+    if (!result.provenance.externalTaskId) {
+      errors.push(`subtask ${subtask.id}: result provenance externalTaskId is missing`);
     }
   }
   if (result.status !== "completed") {

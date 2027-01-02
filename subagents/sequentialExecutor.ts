@@ -952,16 +952,15 @@ export class SequentialPlanExecutor {
         } catch (error) {
           const message =
             error instanceof Error ? error.message : String(error);
-          outcome = {
-            result: emptyWorkerResult(
+          const failedResult = emptyWorkerResult(
               controller.signal.aborted ? "cancelled" : "failed",
               controller.signal.aborted
                 ? "Cancelled by the user."
                 : "Worker failed.",
               [message.slice(0, 400)],
-            ),
-            usage: { ...ZERO_USAGE },
-          };
+            );
+          Object.assign(failedResult, { taskId: id, attemptId: envelope.attemptId });
+          outcome = { result: failedResult, usage: { ...ZERO_USAGE } };
         }
         record.usage = {
           contextTokens:
@@ -976,8 +975,6 @@ export class SequentialPlanExecutor {
               : (record.usage.costUsd ?? 0) + (outcome.usage.costUsd ?? 0),
         };
         this.addUsage(outcome.usage);
-        Object.assign(outcome.result, { taskId: id, attemptId: deriveRepairAttemptId(this.runId, id, record.attempt, record.repairTurns) });
-        if (outcome.worker) stampWorkerAttempt(outcome.worker, this.runId, record.attempt, deriveRepairAttemptId(this.runId, id, record.attempt, record.repairTurns));
         if (fence && !fence()) {
           record.status = "unknown";
           record.decisionReason = "Worker lease expired without heartbeat; outcome unknown, never completed.";
@@ -1021,7 +1018,8 @@ export class SequentialPlanExecutor {
         this.emit();
         const check = checkTypedWorkerResult(outcome.result, subtask, envelope);
         if (check.ok) {
-          outcome.result = { ...outcome.result, taskId: envelope.taskId, attemptId: envelope.attemptId, artifacts: outcome.result.artifacts ?? [], tests: outcome.result.tests ?? [] };
+          if (outcome.worker) stampWorkerAttempt(outcome.worker, this.runId, record.attempt, envelope.attemptId);
+          outcome.result = { ...outcome.result, artifacts: outcome.result.artifacts ?? [], tests: outcome.result.tests ?? [] };
           record.result = outcome.result;
           finishRepair(
             outcome.result.status === "completed" ? "repaired" : "blocked",
@@ -1226,10 +1224,11 @@ export function createPhaseASubtaskRunner(deps: {
         { sessionId: deps.sessionId, parentSignal: signal },
       );
       const worker = snapshot.workers[0];
+      const rawResult = worker.result ?? emptyWorkerResult("failed", "Worker returned no result.");
       return {
-        result:
-          worker.result ??
-          emptyWorkerResult("failed", "Worker returned no result."),
+        result: !rawResult.taskId && !rawResult.attemptId
+          ? { ...rawResult, taskId: subtask.id, attemptId }
+          : rawResult,
         usage: {
           contextTokens: worker.contextTokens,
           toolCalls: worker.toolsCalled.filter(
