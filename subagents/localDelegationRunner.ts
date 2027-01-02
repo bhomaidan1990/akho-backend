@@ -682,6 +682,7 @@ export function createLocalDelegationSubtaskRunner(deps: {
   deviceId?: string;
   instanceId?: string;
   modelId?: string;
+  backend?: string;
   journal?: WorkerJournal;
   runId: string;
   sessionId?: string;
@@ -699,7 +700,7 @@ export function createLocalDelegationSubtaskRunner(deps: {
       ? undefined
       : deps.resolveEndpoint?.(request.kind, prior.endpointId) ??
       (deps.resolveCallTool || deps.callTool
-        ? { endpointId: prior.endpointId ?? deps.endpointId ?? "local-swarm-mcp", deviceId: prior.deviceId ?? deps.deviceId, instanceId: prior.instanceId ?? deps.instanceId, modelId: prior.modelId ?? deps.modelId, callTool: (deps.resolveCallTool ? deps.resolveCallTool() : deps.callTool)! }
+        ? { endpointId: prior.endpointId ?? deps.endpointId ?? "local-swarm-mcp", deviceId: prior.deviceId ?? deps.deviceId, instanceId: prior.instanceId ?? deps.instanceId, modelId: prior.modelId ?? deps.modelId, backend: deps.backend, callTool: (deps.resolveCallTool ? deps.resolveCallTool() : deps.callTool)! }
         : undefined);
     if (!probe?.callTool) {
       if (prior.externalTaskId || prior.uncertain) {
