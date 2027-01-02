@@ -137,6 +137,17 @@ export class MessageIde implements IDE {
     await this.request("writeFile", { path: fileUri, contents });
   }
 
+  async writeManagedPlanFile(
+    fileUri: string,
+    contents: string,
+  ): Promise<void> {
+    await this.request("writeManagedPlanFile", { path: fileUri, contents });
+  }
+
+  async deleteManagedPlanFile(fileUri: string): Promise<void> {
+    await this.request("deleteManagedPlanFile", { path: fileUri });
+  }
+
   async removeFile(fileUri: string): Promise<void> {
     await this.request("removeFile", { path: fileUri });
   }

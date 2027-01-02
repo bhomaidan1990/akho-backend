@@ -21,6 +21,8 @@ import { redactSecrets } from "../internal/util/errorReport";
 import {
   deriveAttemptId,
   normalizeWorkerFleetContext,
+  workerResultSchema,
+  WorkerResult,
   workerFleetProvenance,
   WorkerFleetProvenance,
   WorkerRoutingTrace,
@@ -783,7 +785,9 @@ export class WorkerJournal {
     // that fails either validation is dropped, never stored raw.
     const plan =
       input.plan &&
-      (validateDecompositionPlan(input.plan).ok ||
+      (validateDecompositionPlan(input.plan, undefined, {
+        allowSingleReadTask: true,
+      }).ok ||
         validateDecompositionPlan(input.plan, undefined, {
           allowWriteTasks: true,
         }).ok)
@@ -1238,6 +1242,7 @@ export interface ReconciledWorker {
   scheduling?: WorkerSchedulingState;
   routing?: WorkerRoutingTrace;
   fleet?: WorkerFleetProvenance;
+  result?: WorkerResult;
 }
 
 function parseFleet(value: unknown): WorkerFleetProvenance | undefined {
@@ -1254,6 +1259,7 @@ function parseFleet(value: unknown): WorkerFleetProvenance | undefined {
   }
   return workerFleetProvenance({
     agentId: raw.agentId,
+    attemptId: typeof raw.attemptId === "string" ? raw.attemptId : undefined,
     task: raw.task,
     status: (typeof raw.status === "string" ? raw.status : "queued") as never,
     machine: typeof raw.machine === "string" ? raw.machine : undefined,
@@ -1589,6 +1595,7 @@ export function reconcileJournal(journal: WorkerJournal): ReconciledRun[] {
             existing.scheduling =
               parseScheduling(entry.scheduling) ?? existing.scheduling;
             existing.fleet = parseFleet(entry.fleet) ?? existing.fleet;
+            existing.result = (workerResultSchema.safeParse(entry.result).success ? workerResultSchema.parse(entry.result) : undefined) ?? existing.result;
             const routing = parseRouting(entry.routing);
             existing.routing = routing
               ? {
@@ -1633,6 +1640,7 @@ export function reconcileJournal(journal: WorkerJournal): ReconciledRun[] {
               scheduling: parseScheduling(entry.scheduling),
               routing: parseRouting(entry.routing),
               fleet: parseFleet(entry.fleet),
+              result: workerResultSchema.safeParse(entry.result).success ? workerResultSchema.parse(entry.result) : undefined,
             });
           }
         }
@@ -1660,7 +1668,11 @@ export function reconcileJournal(journal: WorkerJournal): ReconciledRun[] {
         typeof planHash === "string" &&
         planHash
       ) {
-        const planValidation = validateDecompositionPlan(event.payload.plan);
+        const planValidation = validateDecompositionPlan(
+          event.payload.plan,
+          undefined,
+          { allowSingleReadTask: true },
+        );
         const version: ReconciledPlanVersion = {
           planVersion,
           planHash,

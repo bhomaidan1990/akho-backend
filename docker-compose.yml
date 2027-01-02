@@ -14,7 +14,6 @@ services:
       AKHO_HOST_PATH: ${AKHO_HOST_MOUNT:-/}
       AKHO_SSH_CONFIG: /akho-home/.ssh/config
       HOME: /akho-home
-      OLLAMA_URL: ${OLLAMA_URL:-}
       AKHO_LLAMARACK_URL: ${AKHO_LLAMARACK_URL:-}
     env_file:
       - path: .env

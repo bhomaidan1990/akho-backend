@@ -528,7 +528,7 @@ describe("AsyncRunRegistry review fixes", () => {
     ]);
     const found = registry.inspect("ref-restored");
     expect(found?.settled).toBe(true);
-    expect(found?.snapshot?.workers[0].status).toBe("interrupted");
+    expect(found?.snapshot?.workers[0].status).toBe("unknown");
     expect(found?.snapshot?.workers[0].result?.status).toBe("blocked");
     expect(registry.cancel("ref-restored", "w1")).toBe(false);
     expect(registry.retry("ref-restored")).toBeUndefined();
@@ -555,7 +555,7 @@ describe("AsyncRunRegistry review fixes", () => {
     registry.restoreReconciled(reconciled("queued") as never);
     expect(registry.size).toBe(1);
     expect(registry.inspect("ref-restored")?.snapshot?.workers[0].status).toBe(
-      "interrupted",
+      "unknown",
     );
     registry.restoreReconciled(reconciled("completed") as never);
     expect(registry.size).toBe(1);
@@ -835,4 +835,57 @@ describe("attempt identity (issue #45)", () => {
     expect(retryRef?.attemptIds.w1).not.toBe(duplicate.attemptIds.w1);
     expect(starts).toBe(2);
   });
+  test("stale attempt result cannot overwrite current attempt gap-B", async () => {
+    const registry = new AsyncRunRegistry();
+    let resolveRun: (s: WorkerRunSnapshot) => void = () => undefined;
+    const ref = registry.launch({ workerIds: ["w1"], attempt: 2, start: () => new Promise<WorkerRunSnapshot>((resolve) => { resolveRun = resolve; }), cancelWorker: () => true });
+    const current = snapshot("running"); current.workers[0].attempt = 2; current.workers[0].attemptId = deriveAttemptId("run-1", "w1", 2);
+    registry.update(ref.runRef, current);
+    const stale = snapshot("completed"); stale.workers[0].attempt = 1; stale.workers[0].attemptId = deriveAttemptId("run-1", "w1", 1);
+    registry.update(ref.runRef, stale);
+    const seen = registry.inspect(ref.runRef)?.snapshot?.workers[0];
+    expect(seen?.status).toBe("running");
+    expect(seen?.attemptId).toBe(deriveAttemptId("run-1", "w1", 2));
+    resolveRun(current);
+  });
+
+  test("journal recovery unknown-operation and verifying restore unknown, not interrupted gap-B", () => {
+    const registry = new AsyncRunRegistry();
+    const run = (runId: string, classification: string, status: string) => ({ runId, attempt: 1, createdAt: 1, settled: false, classification, reason: "test reason", unresolvedOperations: [], planVersions: [], checkProvenanceRefs: [], checkRecords: [], repairHistory: [], replanCount: 0, pendingApproval: false, unresolvedDiffIds: [], workers: [{ workerId: "w1", title: "t", status }] }) as never;
+    registry.restoreReconciled([run("run-unknown-op", "unknown-operation", "running"), run("run-verifying", "unrecoverable", "verifying"), run("run-resumable", "interrupted-resumable", "running")]);
+    expect(registry.inspect("run-unknown-op")?.snapshot?.workers[0].status).toBe("unknown");
+    expect(registry.inspect("run-verifying")?.snapshot?.workers[0].status).toBe("unknown");
+    expect(registry.inspect("run-resumable")?.snapshot?.workers[0].status).toBe("interrupted");
+    expect(registry.retryEligibility("run-unknown-op").eligible).toBe(false);
+  });
+
+  test("async startup failure before snapshot resolves claim gap-C", async () => {
+    const events: any[] = [];
+    const journal = fakeJournal(events);
+    let starts = 0;
+    const start = () => { starts++; return starts === 1 ? Promise.reject(new Error("async startup boom")) : new Promise<WorkerRunSnapshot>(() => undefined); };
+    const registry = new AsyncRunRegistry({ journal: journal as never });
+    const ref = registry.launch({ idempotencyKey: "s:async-fail", workerIds: ["w1"], start, cancelWorker: () => true });
+    await expect(registry.promiseFor(ref.runRef)).rejects.toThrow("async startup boom");
+    expect(events.map((e) => e.type)).toEqual(["dispatch_claim", "dispatch_claim_resolved"]);
+    expect(events[1].payload.state).toBe("startup_failed");
+    const retry = new AsyncRunRegistry({ journal: journal as never }).launch({ idempotencyKey: "s:async-fail", workerIds: ["w1"], start, cancelWorker: () => true });
+    expect(retry.duplicate).toBe(false);
+    expect(starts).toBe(2);
+  });
+
+  test("long idempotency key claim survives payload cap gap-C", () => {
+    const events: any[] = [];
+    const journal = fakeJournal(events);
+    const key = `session:plan:${"x".repeat(5000)}`;
+    let starts = 0;
+    const start = () => { starts++; return new Promise<WorkerRunSnapshot>(() => undefined); };
+    const first = new AsyncRunRegistry({ journal: journal as never }).launch({ idempotencyKey: key, workerIds: ["w1"], start, cancelWorker: () => true });
+    expect(JSON.stringify(events[0].payload).length).toBeLessThan(2000);
+    const dup = new AsyncRunRegistry({ journal: journal as never }).launch({ idempotencyKey: key, workerIds: ["w1"], start, cancelWorker: () => true });
+    expect(dup.duplicate).toBe(true);
+    expect(dup.runRef).toBe(first.runRef);
+    expect(starts).toBe(1);
+  });
+
 });

@@ -185,7 +185,10 @@ export function normalizeClaimedPath(value: unknown): string | undefined {
     normalized.startsWith("/") ||
     normalized.startsWith("~") ||
     /^[a-zA-Z]:/.test(normalized) ||
-    normalized.split("/").includes("..")
+    normalized.split("/").includes("..") ||
+    normalized === ".continue" ||
+    normalized === ".continue/plans" ||
+    normalized.startsWith(".continue/plans/")
   ) {
     return undefined;
   }

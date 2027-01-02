@@ -2,6 +2,29 @@ import { parse } from "shell-quote";
 import { ToolPolicy } from "../../internal/tools/terminalSecurity/index";
 import { isSecurityConcern } from "../../indexing/ignore";
 
+const MANAGED_PLAN_PATH = /(^|[\\/])\.continue[\\/]plans([\\/]|$)/;
+const MUTATING_COMMANDS = new Set([
+  "rm",
+  "rmdir",
+  "mv",
+  "cp",
+  "install",
+  "ln",
+  "tee",
+  "truncate",
+  "chmod",
+  "chown",
+  "touch",
+  "mkdir",
+  "shred",
+  "unlink",
+]);
+
+function isManagedPlanArg(arg: string): boolean {
+  const target = arg.split("=").at(-1) ?? arg;
+  return MANAGED_PLAN_PATH.test(target.replace(/^\.\//, ""));
+}
+
 const CREDENTIAL_PATHS =
   /(^|\/)(\.continue|Continue Desktop|\.config\/(gcloud|gh))(\/|$)|(^|\/)(secrets\.json|\.netrc|\.npmrc|\.pypirc|\.git-credentials|credentials|environ)$/;
 
@@ -217,6 +240,10 @@ function evaluateTokens(
     // Check if token is an operator
     if (isOperator(token)) {
       if (token.op.includes(">")) {
+        const target = tokens[i + 1];
+        if (typeof target === "string" && isManagedPlanArg(target)) {
+          return "disabled";
+        }
         mostRestrictivePolicy = getMostRestrictive(
           mostRestrictivePolicy,
           "allowedWithPermission",
@@ -402,6 +429,19 @@ function evaluateSingleCommand(
   // The first token is the command
   const baseCommand = commandTokens[0].toLowerCase();
   const args = commandTokens.slice(1);
+
+  const commandName = baseCommand.split(/[\\/]/).at(-1) ?? baseCommand;
+  const mutatesManagedPlan =
+    args.some(isManagedPlanArg) &&
+    (MUTATING_COMMANDS.has(commandName) ||
+      commandName === "dd" ||
+      ((commandName === "sed" || commandName === "perl") &&
+        args.some((arg) => arg === "-i" || arg.startsWith("-i"))) ||
+      (commandName === "git" &&
+        ["rm", "mv", "checkout", "restore", "clean"].includes(args[0] ?? "")));
+  if (mutatesManagedPlan) {
+    return "disabled";
+  }
 
   // Check for critical commands that should always be disabled
   if (isCriticalCommand(baseCommand, args)) {
