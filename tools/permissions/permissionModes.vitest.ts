@@ -168,13 +168,25 @@ describe("classifyToolRisk", () => {
   });
 
   it("requires a fresh user approval for Agent-Reach browser-session and quota consent in every mode", () => {
-    for (const flag of ["allowBrowserSessionReuse", "allowQuotaUse"]) {
+    const requests = [
+      {
+        flag: "allowBrowserSessionReuse",
+        channel: "bilibili",
+        action: "subtitle",
+      },
+      {
+        flag: "allowQuotaUse",
+        channel: "youtube",
+        action: "transcribe",
+      },
+    ];
+    for (const { flag, channel, action } of requests) {
       const requested = decidePermission(
         base({
           mode: "autonomous",
           autonomousOptedIn: true,
           toolName: "agent_reach_research",
-          args: { channel: "bilibili", action: "subtitle", [flag]: true },
+          args: { channel, action, [flag]: true },
           basePolicy: "allowedWithPermission",
           defaultToolPolicy: "allowedWithPermission",
           rules: [rule({ toolName: "agent_reach_research", decision: "allow" })],
