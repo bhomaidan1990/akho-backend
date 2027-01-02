@@ -33,7 +33,7 @@ import { realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { killProcessTree } from "../../runtime/engine/processTree";
+import { killProcessTree } from "../../runtime/engine/processTree.ts";
 
 export { killProcessTree };
 
