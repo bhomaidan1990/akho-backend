@@ -14,28 +14,19 @@ const corpus: PinnedReferenceCorpusConfig = {
 };
 
 function createIde(overrides: Record<string, string> = {}) {
-  const subprocess = vi.fn(async (command: string) => {
-    if (command.includes("--show-toplevel")) {
-      return [overrides.root ?? "/work/akho-backend", ""] as [string, string];
-    }
-    if (command.endsWith("rev-parse HEAD")) {
-      return [overrides.head ?? commit, ""] as [string, string];
-    }
-    if (command.includes("remote get-url")) {
-      return [
-        overrides.remote ?? "https://github.com/example/akho-backend.git",
-        "",
-      ] as [string, string];
-    }
-    if (command.includes("status --porcelain")) {
-      return [overrides.status ?? "", ""] as [string, string];
-    }
-    if (command.includes("branch --show-current")) {
-      return [overrides.branch ?? "devel", ""] as [string, string];
-    }
-    return ["", "unsupported command"];
-  });
-  return { subprocess } as unknown as IDE & { subprocess: typeof subprocess };
+  const inspectPinnedReferenceRepository = vi.fn(async () => ({
+    rootPath: overrides.root ?? "/work/akho-backend",
+    commit: overrides.head ?? commit,
+    origin:
+      overrides.remote ?? "https://github.com/example/akho-backend.git",
+    status: overrides.status ?? "",
+    branch: overrides.branch ?? "devel",
+  }));
+  return {
+    inspectPinnedReferenceRepository,
+  } as unknown as IDE & {
+    inspectPinnedReferenceRepository: typeof inspectPinnedReferenceRepository;
+  };
 }
 
 describe("pinned reference corpora", () => {
@@ -58,10 +49,9 @@ describe("pinned reference corpora", () => {
       ],
       skipped: [],
     });
-    expect(ide.subprocess).toHaveBeenCalledTimes(5);
-    expect(ide.subprocess).not.toHaveBeenCalledWith(
-      expect.stringMatching(/fetch|pull|clone|checkout/),
-      expect.anything(),
+    expect(ide.inspectPinnedReferenceRepository).toHaveBeenCalledTimes(1);
+    expect(ide.inspectPinnedReferenceRepository).toHaveBeenCalledWith(
+      "file:///work/akho-backend",
     );
   });
 
@@ -151,19 +141,23 @@ describe("pinned reference corpora", () => {
       );
       expect(result.ready).toEqual([]);
     }
-    expect(ide.subprocess).not.toHaveBeenCalled();
+    expect(ide.inspectPinnedReferenceRepository).not.toHaveBeenCalled();
   });
 
   it("fails closed when git verification times out or returns an error", async () => {
     const timeoutIde = {
-      subprocess: vi.fn(() => new Promise<[string, string]>(() => {})),
+      inspectPinnedReferenceRepository: vi.fn(() =>
+        Promise.reject(new Error("Git inspection timed out")),
+      ),
     } as unknown as IDE;
     const timeout = await resolvePinnedReferenceCorpora(timeoutIde, [corpus]);
     expect(timeout.ready).toEqual([]);
     expect(timeout.skipped[0].reason).toBe("verification_timeout");
 
     const broken = createIde();
-    vi.mocked(broken.subprocess).mockResolvedValue(["", "fatal: not a git repository"]);
+    vi.mocked(broken.inspectPinnedReferenceRepository).mockRejectedValue(
+      new Error("fatal: not a git repository"),
+    );
     const failed = await resolvePinnedReferenceCorpora(broken, [corpus]);
     expect(failed.ready).toEqual([]);
     expect(failed.skipped[0].reason).toBe("not_a_repository");
@@ -177,6 +171,6 @@ describe("pinned reference corpora", () => {
     }));
     const result = await resolvePinnedReferenceCorpora(ide, oversized);
     expect(result.ready).toHaveLength(16);
-    expect(ide.subprocess).toHaveBeenCalledTimes(16 * 5);
+    expect(ide.inspectPinnedReferenceRepository).toHaveBeenCalledTimes(16);
   });
 });
