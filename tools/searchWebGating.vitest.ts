@@ -40,5 +40,5 @@ test("Agent-Reach research tool is opt-in and disabled by default", async () => 
   );
   expect(research).toBeDefined();
   expect(research?.defaultToolPolicy).toBe("allowedWithPermission");
-  expect(research?.readonly).toBe(false);
+  expect(research?.readonly).toBe(true);
 });
