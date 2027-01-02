@@ -176,6 +176,7 @@ function formatMemoryFact(fact: {
     path?: string;
     startLine?: number;
     endLine?: number;
+    quote?: string;
     taskId?: string;
     runId?: string;
   };
@@ -184,9 +185,10 @@ function formatMemoryFact(fact: {
   const reference = source?.repository
     ? ` ref=${source.repository}${source.commit ? `@${source.commit}` : ""}${source.path ? `:${source.path}` : ""}${source.startLine ? `:${source.startLine}${source.endLine && source.endLine !== source.startLine ? `-${source.endLine}` : ""}` : ""}`
     : "";
+  const quote = source?.quote ? `; quote=${source.quote.slice(0, 240)}` : "";
   const from = fact.validFrom !== undefined ? new Date(fact.validFrom).toISOString() : "unknown";
   const to = fact.validTo !== undefined ? new Date(fact.validTo).toISOString() : "current";
-  return `- [${fact.id}; status=${fact.evidenceStatus ?? "legacy_unverified"}; confidence=${(fact.confidence ?? 0.5).toFixed(2)}; source=${source?.kind ?? "unknown"}; valid=${from}..${to}${reference}${source?.sessionTitle ? `; session=${source.sessionTitle}` : ""}${source?.taskId ? `; task=${source.taskId}` : ""}${source?.runId ? `; run=${source.runId}` : ""}] ${fact.text}`;
+  return `- [${fact.id}; status=${fact.evidenceStatus ?? "legacy_unverified"}; confidence=${(fact.confidence ?? 0.5).toFixed(2)}; source=${source?.kind ?? "unknown"}; valid=${from}..${to}${reference}${source?.sessionTitle ? `; session=${source.sessionTitle}` : ""}${source?.taskId ? `; task=${source.taskId}` : ""}${source?.runId ? `; run=${source.runId}` : ""}${quote}] ${fact.text}`;
 }
 
 export const rememberFactImpl: ToolImpl = async (args, { ide, sessionId }) => {
