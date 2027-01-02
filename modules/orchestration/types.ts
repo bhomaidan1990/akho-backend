@@ -6,6 +6,7 @@ export interface AgentTask {
   acceptanceCriteria: string[];
   requiredCapabilities: string[];
   kind?: "read" | "write";
+  status?: "pending" | "completed";
   requiresVision?: boolean;
   contextBudgetTokens?: number;
 }

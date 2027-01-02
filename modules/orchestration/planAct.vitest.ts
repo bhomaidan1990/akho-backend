@@ -35,4 +35,35 @@ describe("plan markdown boundary", () => {
       ),
     ).toThrow();
   });
+
+  it("preserves completion, acceptance, capabilities, kind, and context", () => {
+    const plan = parsePlanMarkdown(`# Demo
+
+- [x] a: First task
+  - acceptance: tests pass; evidence cited
+  - capabilities: read_file, grep_search
+- [ ] b: Implement it (depends: a)
+  - acceptance: behavior verified
+  - capabilities: read_file, edit_file
+  - kind: write
+  - context: Keep the existing permission gate.
+  - vision: true
+`);
+    expect(plan.tasks[0].status).toBe("completed");
+    expect(plan.tasks[0].acceptanceCriteria).toEqual([
+      "tests pass",
+      "evidence cited",
+    ]);
+    expect(plan.tasks[0].requiredCapabilities).toEqual([
+      "read_file",
+      "grep_search",
+    ]);
+    expect(plan.tasks[1].status).toBe("pending");
+    expect(plan.tasks[1].kind).toBe("write");
+    expect(plan.tasks[1].requiresVision).toBe(true);
+    expect(plan.tasks[1].acceptanceCriteria).toEqual(["behavior verified"]);
+    expect(plan.tasks[1].prompt).toContain(
+      "Keep the existing permission gate.",
+    );
+  });
 });
